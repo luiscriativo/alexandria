@@ -23,7 +23,7 @@ const KINDS = ['comic', 'manga', 'book', 'magazine'];
 const KIND_LABEL = { comic: 'HQ', manga: 'Mangá', book: 'Livro', magazine: 'Revista' };
 
 /** De onde veio cada dado (mostrado no Admin; o leitor ignora). */
-const META_SOURCES = ['file', 'filename', 'comicinfo', 'googlebooks', 'openlibrary', 'claude', 'manual'];
+const META_SOURCES = ['file', 'filename', 'comicinfo', 'googlebooks', 'openlibrary', 'claude', 'manual', 'catalog'];
 
 // Mensagem do canal com um arquivo
 const FileRef = z.object({

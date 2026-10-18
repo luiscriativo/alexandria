@@ -1,4 +1,4 @@
-// Ponte segura entre a interface e o processo principal (Pergamus Admin).
+// Ponte segura entre a interface e o processo principal (Alexandria Admin).
 'use strict';
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
@@ -8,7 +8,7 @@ const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'busy',
   'catalog', 'catalog:status', 'queue:job', 'queue:removed', 'queue:reset', 'queue:summary',
-  'import:progress', 'import:draft', 'claude:progress',
+  'import:progress', 'import:state', 'claude:progress',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -48,41 +48,36 @@ contextBridge.exposeInMainWorld('api', {
     resolveConflict: (choice) => invoke('catalog:resolveConflict', choice),
   },
   importer: {
+    pickFiles: () => invoke('import:pickFiles'),
     pickFolder: () => invoke('import:pickFolder'),
-    start: (folder) => invoke('import:start', folder),
-    current: () => invoke('import:current'),
-    cancel: () => invoke('import:cancel'),
-    ops: (ops) => invoke('import:ops', ops),
-    meta: (patch) => invoke('import:meta', patch),
-    suggest: (opts) => invoke('import:suggest', opts),
+    add: (paths) => invoke('import:add', paths),
+    state: () => invoke('import:state'),
+    clear: () => invoke('import:clear'),
+    remove: (ids) => invoke('import:remove', ids),
+    update: (id, patch) => invoke('import:update', id, patch),
+    bulk: (ids, patch) => invoke('import:bulk', ids, patch),
+    setCover: (id, source) => invoke('import:setCover', id, source),
+    suggest: (ids) => invoke('import:suggest', ids),
     stopSuggest: () => invoke('import:stopSuggest'),
-    answer: (qid, i) => invoke('import:answer', qid, i),
-    undoSuggestion: () => invoke('import:undoSuggestion'),
-    setCover: (hash) => invoke('import:setCover', hash),
-    coverFromFile: () => invoke('import:coverFromFile'),
-    commit: () => invoke('import:commit'),
-    openSource: (rel) => invoke('import:openSource', rel),
+    commit: (ids) => invoke('import:commit', ids),
+    reveal: (id) => invoke('import:reveal', id),
   },
-  tools: {
-    addFiles: (lessonId) => invoke('tool:addFiles', lessonId),
-    includeIgnored: (rel, lessonId) => invoke('tool:includeIgnored', rel, lessonId),
-    zip: (lessonId, itemIds, name) => invoke('tool:zip', lessonId, itemIds, name),
-    pdf: (lessonId, itemIds, mode) => invoke('tool:pdf', lessonId, itemIds, mode),
-    allHtmlToPdf: () => invoke('tool:allHtmlToPdf'),
+  meta: { lookup: (query) => invoke('meta:lookup', query) },
+  work: {
+    update: (id, patch) => invoke('work:update', id, patch),
+    bulk: (ids, patch) => invoke('work:bulk', ids, patch),
+    setCover: (id, source) => invoke('work:setCover', id, source),
+    remove: (ids, opts) => invoke('work:delete', ids, opts),
+    retry: (ids) => invoke('work:retry', ids),
+    replaceFile: (id) => invoke('work:replaceFile', id),
+    suggest: (id) => invoke('work:suggest', id),
+    stopSuggest: () => invoke('work:stopSuggest'),
+    source: (id) => invoke('work:source', id),
+    revealSource: (id) => invoke('work:revealSource', id),
   },
-  course: {
-    update: (id, patch) => invoke('course:update', id, patch),
-    ops: (id, ops, opts) => invoke('course:ops', id, ops, opts),
-    remove: (id, opts) => invoke('course:delete', id, opts),
-    pickCover: (id) => invoke('course:pickCover', id),
-    setCover: (id, source) => invoke('course:setCover', id, source),
-    retryPending: (id) => invoke('course:retryPending', id),
-    source: (id) => invoke('course:source', id),
-    openSource: (id) => invoke('course:openSource', id),
-    addFiles: (id, lessonId) => invoke('course:addFiles', id, lessonId),
-  },
+  series: { setInfo: (name, info) => invoke('series:setInfo', name, info) },
   claude: { find: () => invoke('claude:find'), pick: () => invoke('claude:pick') },
-  media: { limits: () => invoke('media:limits') },
+  limits: () => invoke('limits'),
   queue: {
     list: () => invoke('queue:list'),
     cancel: (id) => invoke('queue:cancel', id),

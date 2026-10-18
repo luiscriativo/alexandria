@@ -6,20 +6,19 @@ const path = require('path');
 const { CatalogStore } = require('../src/main/catalog-store');
 const { UploadQueue, uploadLimit } = require('../src/main/upload-queue');
 const { parseCatalog, serializeCatalog } = require('../src/main/shared/catalog');
-const { messagesToDelete, asCourse, deleteInBatches } = require('../src/main/channel-cleanup');
+const { messagesToDelete, deleteInBatches } = require('../src/main/channel-cleanup');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pergamus-admin-'));
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-admin-'));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 4000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('tempo esgotado'); await wait(10); } };
 
 /** Canal falso em memória: catálogo + mensagens. */
-function fakeChannel() {
+function fakeChannel({ slow = 5 } = {}) {
   return {
     catalog: null, // { data, messageId }
     writes: 0,
     failWrite: false,
     nextId: 100,
-    sent: [],
     files: [],
     deleted: [],
     async readCatalog() { return this.catalog ? { ...this.catalog, editDate: 1 } : null; },
@@ -30,90 +29,83 @@ function fakeChannel() {
       this.catalog = { data, messageId: id, caption };
       return id;
     },
-    async sendVideo(file, { onProgress, signal }) {
-      for (let i = 1; i <= 4; i++) { if (signal?.aborted) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); await wait(5); onProgress?.({ fraction: i / 4 }); }
+    async sendFile(file, { fileName, mimeType, caption, onProgress, signal }) {
+      for (let i = 1; i <= 3; i++) { if (signal?.aborted) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); await wait(slow); onProgress?.({ fraction: i / 3 }); }
       const id = ++this.nextId;
-      this.sent.push(id);
-      return { messageId: id, size: fs.statSync(file).size, mimeType: 'video/mp4', width: 640, height: 480 };
-    },
-    async sendFile(file, { fileName, mimeType, onProgress, signal }) {
-      for (let i = 1; i <= 3; i++) { if (signal?.aborted) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); await wait(5); onProgress?.({ fraction: i / 3 }); }
-      const id = ++this.nextId;
-      this.files.push({ id, file, fileName, mimeType, bytes: fs.readFileSync(file) });
+      this.files.push({ id, file, fileName, mimeType, caption, bytes: fs.readFileSync(file) });
       return { messageId: id, size: fs.statSync(file).size, mimeType, name: fileName };
     },
-    docs: [],
-    async sendDocument(buf, name, caption) { const id = ++this.nextId; this.docs.push({ id, name, caption }); return { messageId: id }; },
     async deleteMessages(ids) { this.deleted.push(...ids); },
   };
 }
 
 const remote = (ch) => parseCatalog(ch.catalog.data).catalog;
-const newCourse = (title = 'Curso', items = [{ id: 'i1', kind: 'video' }]) => ({
-  title, modules: [{ id: 'm1', title: 'Módulo', lessons: [{ id: 'l1', title: 'Aula 1', items }] }],
-});
+const newWork = (title = 'Tex', extra = {}) => ({ kind: 'comic', format: 'cbz', title, series: 'Tex', number: '1', ...extra });
 
-test('catálogo: canal vazio, primeiro curso publica a revisão 1 (compactado)', async () => {
+test('catálogo: canal vazio, a primeira obra publica a revisão 1 (compactado)', async () => {
   const ch = fakeChannel();
   const s = new CatalogStore({ dir: tmp(), telegram: ch, getChannelId: () => '1', publishDelayMs: 10 });
   assert.equal((await s.load()).state, 'empty');
-  s.saveCourse(newCourse('Pão Caseiro'));
-  assert.equal(s.publicStatus().dirty, true);
-  await wait(40);
+  const w = s.saveWork(newWork('O Vale da Morte', { year: 1975 }));
+  assert.ok(w.id && w.addedAt);
+  assert.equal(w.file, null);
+  await until(() => ch.writes === 1);
   await s.publishing;
+  const c = remote(ch);
+  assert.equal(c.revision, 1);
+  assert.equal(c.works[0].title, 'O Vale da Morte');
   assert.equal(ch.catalog.data[0], 0x1f, 'gzip');
-  const r = remote(ch);
-  assert.equal(r.revision, 1);
-  assert.equal(r.courses[0].title, 'Pão Caseiro');
-  assert.match(ch.catalog.caption, /1 curso, 1 aula/);
-  assert.equal(s.publicStatus().state, 'synced');
+  assert.match(ch.catalog.caption, /Catálogo do Alexandria — não apague/);
+  assert.match(ch.catalog.caption, /1 obra/);
 });
 
-test('catálogo: validação recusa curso sem título sem gravar nada', async () => {
+test('catálogo: validação recusa obra sem título sem gravar nada', async () => {
   const s = new CatalogStore({ dir: tmp(), telegram: fakeChannel(), getChannelId: () => '1', publishDelayMs: 1e6 });
   await s.load();
-  assert.throws(() => s.saveCourse(newCourse('')), /título/);
-  assert.equal(s.catalog.courses.length, 0);
+  assert.throws(() => s.saveWork(newWork('')), /título é obrigatório/);
+  assert.throws(() => s.saveWorks([newWork('ok'), newWork('', { format: 'doc' })]), /não pôde ser salva/);
+  assert.equal(s.catalog.works.length, 0);
 });
 
-test('catálogo: dados do curso, edição de estrutura e arquivo ligado ao item', async () => {
+test('catálogo: várias obras de uma vez, edição de campos, arquivo ligado e descrição da série', async () => {
   const s = new CatalogStore({ dir: tmp(), telegram: fakeChannel(), getChannelId: () => '1', publishDelayMs: 1e6 });
   await s.load();
-  const c = s.saveCourse(newCourse());
-  s.updateCourse(c.id, { author: 'Ana', modules: [], hacker: 1 });
-  assert.equal(s.getCourse(c.id).author, 'Ana');
-  assert.equal(s.getCourse(c.id).modules.length, 1, 'updateCourse não mexe nas aulas');
-  s.editCourse(c.id, (copy) => { copy.modules[0].lessons[0].title = 'Primeira'; });
-  assert.equal(s.getCourse(c.id).modules[0].lessons[0].title, 'Primeira');
-  assert.throws(() => s.editCourse(c.id, (copy) => { copy.title = ''; }), /título/, 'edição inválida não grava');
-  const target = { courseId: c.id, lessonId: 'l1', itemId: 'i1' };
-  assert.equal(s.attachFile(target, { messageId: 7, size: 10, mimeType: 'video/mp4', name: 'a.mp4' }, { durationSec: 61.6 }), true);
-  const it = s.getCourse(c.id).modules[0].lessons[0].items[0];
-  assert.equal(it.file.messageId, 7);
-  assert.equal(it.durationSec, 62);
-  assert.equal(s.attachFile({ ...target, itemId: 'nao' }, { messageId: 8 }), false);
-  s.removeCourse(c.id);
-  assert.equal(s.getCourse(c.id), null);
+  const [a, b] = s.saveWorks([newWork('A'), newWork('B', { number: '2' })]);
+  assert.equal(s.catalog.works.length, 2);
+  const u = s.updateWork(a.id, { title: 'A nova', file: { messageId: 9 }, cover: { messageId: 3, width: 0, height: 0 } });
+  assert.equal(u.title, 'A nova');
+  assert.equal(u.file, null, 'updateWork não mexe no arquivo');
+  assert.equal(u.cover.messageId, 3);
+  assert.equal(s.attachFile(b.id, { messageId: 50, size: 10, mimeType: 'application/vnd.comicbook+zip', name: 'b.cbz' }, { pages: 22 }), true);
+  assert.equal(s.getWork(b.id).file.messageId, 50);
+  assert.equal(s.getWork(b.id).pages, 22);
+  assert.equal(s.attachFile('sumiu', { messageId: 1 }), false);
+  s.setSeriesInfo('Tex', { description: 'Faroeste italiano.', publisher: 'Bonelli' });
+  s.setSeriesInfo('tex', { description: 'Ranger do Texas.' });
+  assert.deepEqual(s.catalog.series.map((x) => x.description), ['Ranger do Texas.']);
+  s.removeWork(a.id);
+  assert.equal(s.catalog.works.length, 1);
+  assert.throws(() => s.updateWork(a.id, { title: 'x' }), /não existe mais/);
 });
 
 test('catálogo: outro computador publicou → conflito, e as duas saídas funcionam', async () => {
   const ch = fakeChannel();
   const s = new CatalogStore({ dir: tmp(), telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
   await s.load();
-  const mine = s.saveCourse(newCourse('Meu'));
-  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 5, updatedAt: new Date().toISOString(), courses: [] }), messageId: 7 };
+  const mine = s.saveWork(newWork('Meu'));
+  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 5, updatedAt: new Date().toISOString(), works: [] }), messageId: 7 };
   const st = await s.publish();
   assert.equal(st.state, 'conflict');
-  assert.throws(() => s.saveCourse(newCourse('x')), /conflito/);
+  assert.throws(() => s.saveWork(newWork('x')), /conflito/);
   s.resolveConflict('local');
   await s.publish();
   assert.equal(remote(ch).revision, 6);
-  assert.equal(remote(ch).courses[0].id, mine.id);
-  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 9, updatedAt: new Date().toISOString(), courses: [] }), messageId: 7 };
-  s.saveCourse(newCourse('Outro'));
+  assert.equal(remote(ch).works[0].id, mine.id);
+  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 9, updatedAt: new Date().toISOString(), works: [] }), messageId: 7 };
+  s.saveWork(newWork('Outro'));
   await s.publish();
   s.resolveConflict('remote');
-  assert.equal(s.catalog.courses.length, 0);
+  assert.equal(s.catalog.works.length, 0);
 });
 
 test('catálogo: sem internet guarda local e publica ao reabrir', async () => {
@@ -121,7 +113,7 @@ test('catálogo: sem internet guarda local e publica ao reabrir', async () => {
   const dir = tmp();
   const s = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
   await s.load();
-  s.saveCourse(newCourse('Offline'));
+  s.saveWork(newWork('Offline'));
   ch.failWrite = true;
   const st = await s.publish();
   assert.equal(st.state, 'error');
@@ -132,184 +124,121 @@ test('catálogo: sem internet guarda local e publica ao reabrir', async () => {
   await s2.load();
   await wait(30);
   await s2.publishing;
-  assert.equal(remote(ch).courses[0].title, 'Offline');
+  assert.equal(remote(ch).works[0].title, 'Offline');
 });
 
-test('limpeza do canal: apaga o que só o curso removido usava', async () => {
-  const keep = { id: 'k', cover: null, modules: [{ id: 'm', lessons: [{ id: 'l', items: [{ id: 'i', kind: 'video', file: { messageId: 20 }, subtitles: [] }] }] }] };
-  const gone = { id: 'g', cover: { messageId: 1 }, modules: [{ id: 'm', lessons: [{ id: 'l2', items: [{ id: 'a', kind: 'video', file: { messageId: 10 }, subtitles: [{ messageId: 11 }] }, { id: 'b', kind: 'pdf', file: { messageId: 20 } }, { id: 'c', kind: 'text', file: null }] }] }] };
-  const r = messagesToDelete([gone], { courses: [keep] });
-  assert.deepEqual(r.ids.sort((a, b) => a - b), [1, 10, 11]);
-  assert.equal(r.kept, 1);
-  assert.deepEqual([...messagesToDelete([asCourse({ items: [{ id: 'z', file: { messageId: 5 }, subtitles: [] }] })], { courses: [] }).ids], [5]);
+test('limpeza do canal: apaga o que só a obra removida usava', async () => {
+  const keep = { id: 'k', cover: { messageId: 1 }, file: { messageId: 20 } };
+  const gone = { id: 'g', cover: { messageId: 1 }, file: { messageId: 10 } };
+  const r = messagesToDelete([gone], { works: [keep] });
+  assert.deepEqual(r.ids, [10]);
+  assert.equal(r.kept, 1, 'a capa é a mesma da outra edição');
+  assert.deepEqual(messagesToDelete([{ id: 'x', cover: null, file: null }], { works: [] }).ids, []);
   const ch = fakeChannel();
   const out = await deleteInBatches(ch, Array.from({ length: 250 }, (_, i) => i + 1));
   assert.equal(out.deleted, 250);
+  const bad = { deleteMessages: async (ids) => { if (ids[0] === 101) throw new Error('FLOOD'); } };
+  const part = await deleteInBatches(bad, Array.from({ length: 250 }, (_, i) => i + 1));
+  assert.equal(part.deleted, 150);
+  assert.equal(part.failed, 100);
 });
 
 // ── Fila ─────────────────────────────────────────────────────────────────
 
-function fakeMedia({ plan = 'ok', slow = 0, convertedSize = null, subtitle = false, oversize = null } = {}) {
-  const info = { formats: ['mov', 'mp4'], durationSec: 120, streams: [], videos: [{ index: 0, codec: 'h264', width: 640, height: 480 }], audios: [{ index: 1, codec: 'aac', channels: 2, lang: 'por' }], subtitles: [], valid: true };
-  return {
-    normalizeChoice: (c) => c,
-    pdfPageCount: () => 3,
-    async analyzeFile(file) { return { path: file, name: path.basename(file), info, audios: info.audios, subtitles: [], externals: [], isMp4: true, faststart: true, durationSec: 120 }; },
-    defaultChoice() { return { audios: [1], subtitles: subtitle ? [{ source: 'external', path: 'x.srt' }] : [], burn: null, notes: [] }; },
-    buildPlan(_i, _a, choice, settings) {
-      const fit = settings.forceFit ? { videoKbps: 500, height: 360 } : null;
-      return {
-        mode: fit ? 'transcode' : plan, modeText: 'teste', fit, oversize: settings.forceFit ? { action: 'fit', text: 'ajustado' } : oversize,
-        video: { action: 'copy', from: 'a', to: 'b' }, audio: { action: 'copy', from: 'a', to: 'b' }, subtitle: { action: 'none', from: '', to: '' },
-        audios: [{ index: 1, lang: 'por', label: 'Português', title: '', primary: true }],
-        subtitles: (choice.subtitles || []).map(() => ({ action: 'soft', lang: 'por', label: 'Português' })), burn: null,
-        out: { width: 640, height: 480 }, estimateBytes: 1000,
-      };
-    },
-    async prepareSubtitles(_in, p, workDir) {
-      fs.mkdirSync(workDir, { recursive: true });
-      return { vtts: p.subtitles.map((s, i) => { const file = path.join(workDir, `l${i}.vtt`); fs.writeFileSync(file, 'WEBVTT\n'); return { file, lang: s.lang, label: s.label }; }) };
-    },
-    convertCalls: 0,
-    async convert(input, output, p, { onProgress, signal, maxBytes }) {
-      this.convertCalls++;
-      for (let i = 1; i <= 5; i++) { if (signal.aborted) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); await wait(slow || 5); onProgress({ fraction: i / 5, speed: 2 }); }
-      if (convertedSize && maxBytes && !p.fit && convertedSize > maxBytes) throw Object.assign(new Error('TOO_BIG'), { tooBig: convertedSize });
-      fs.mkdirSync(path.dirname(output), { recursive: true });
-      fs.copyFileSync(input, output);
-      return output;
-    },
-    async thumbnail() { return null; },
-  };
-}
-
-async function setup(opts, { settings = {} } = {}) {
+async function setup({ slow = 5 } = {}) {
   const dir = tmp();
-  const ch = fakeChannel();
+  const ch = fakeChannel({ slow });
   const store = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
   await store.load();
-  const video = path.join(dir, 'aula.ts');
-  fs.writeFileSync(video, Buffer.alloc(2048));
-  const mediaImpl = fakeMedia(opts);
-  const q = new UploadQueue({ dir, telegram: ch, store, captionFor: () => '📚 Curso — Aula', isPremium: () => false, getSettings: () => settings, mediaImpl });
-  const course = store.saveCourse(newCourse('Curso', [{ id: 'v', kind: 'video' }, { id: 'p', kind: 'pdf' }, { id: 'z', kind: 'file' }]));
-  const target = (itemId) => ({ courseId: course.id, lessonId: 'l1', itemId });
-  const itemOf = (id) => store.getCourse(course.id).modules[0].lessons[0].items.find((i) => i.id === id);
-  return { dir, ch, store, q, video, mediaImpl, course, target, itemOf };
+  const q = new UploadQueue({ dir, telegram: ch, store, captionFor: (job) => `💬 ${job.label}`, isPremium: () => false });
+  const [comic, folderWork] = store.saveWorks([newWork('Tex nº 1'), newWork('Almanaque', { kind: 'magazine' })]);
+  const file = path.join(dir, 'tex.cbz');
+  fs.writeFileSync(file, Buffer.alloc(4096, 1));
+  const folder = path.join(dir, 'Almanaque 1983');
+  fs.mkdirSync(folder);
+  for (const n of ['pag 2.jpg', 'pag 10.jpg', '00 capa.jpg']) fs.writeFileSync(path.join(folder, n), n);
+  fs.writeFileSync(path.join(folder, 'leia.txt'), 'scan by x');
+  return { dir, ch, store, q, comic, folderWork, file, folder };
 }
 
-test('fila: vídeo é convertido, enviado e ligado ao item da aula', async () => {
-  const { ch, q, video, target, itemOf } = await setup({ plan: 'transcode' });
-  const stages = new Set();
-  q.on('job', (j) => stages.add(j.stage));
+test('fila: obra vai como documento, com nome, tipo e legenda, e é ligada ao catálogo', async () => {
+  const { ch, store, q, comic, file } = await setup();
   q.setPaused(false);
-  const [job] = q.add([{ kind: 'video', file: video, target: target('v') }]);
-  await until(() => job.stage === 'done');
-  assert.deepEqual([...stages], ['waiting', 'analyzing', 'converting', 'uploading', 'done']);
-  const it = itemOf('v');
-  assert.equal(it.file.messageId, ch.sent[0]);
-  assert.equal(it.file.name, 'aula.mp4');
-  assert.equal(it.durationSec, 120);
+  q.add([{ file, name: 'Tex nº 001 - O Vale (1975).cbz', mimeType: 'application/vnd.comicbook+zip', workId: comic.id, label: 'Tex nº 1' }]);
+  await until(() => q.list()[0].stage === 'done');
+  assert.equal(ch.files[0].fileName, 'Tex nº 001 - O Vale (1975).cbz');
+  assert.equal(ch.files[0].mimeType, 'application/vnd.comicbook+zip');
+  assert.equal(ch.files[0].caption, '💬 Tex nº 1');
+  assert.equal(store.getWork(comic.id).file.messageId, ch.files[0].id);
+  assert.match(q.list()[0].detail, /publicado/);
 });
 
-test('fila: PDF vai como documento, com o tipo certo e as páginas', async () => {
-  const { ch, q, dir, target, itemOf } = await setup();
-  const pdf = path.join(dir, 'Apostila.pdf');
-  fs.writeFileSync(pdf, '%PDF-1.4 teste');
+test('fila: pasta de imagens vira CBZ (só as imagens, em ordem) antes de enviar', async () => {
+  const { ch, store, q, folderWork, folder } = await setup();
   q.setPaused(false);
-  const [job] = q.add([{ kind: 'file', file: pdf, target: target('p') }]);
-  await until(() => job.stage === 'done');
-  assert.equal(ch.files[0].mimeType, 'application/pdf');
-  assert.deepEqual(itemOf('p').file, { messageId: ch.files[0].id, size: 14, mimeType: 'application/pdf', name: 'Apostila.pdf' });
-  assert.equal(itemOf('p').pages, 3);
-});
-
-test('fila: pasta de código é compactada em .zip antes de enviar', async () => {
-  const { ch, q, dir, target, itemOf } = await setup();
-  const proj = path.join(dir, 'Projeto final');
-  fs.mkdirSync(path.join(proj, 'src'), { recursive: true });
-  fs.writeFileSync(path.join(proj, 'main.py'), 'print(1)');
-  fs.writeFileSync(path.join(proj, 'src', 'util.py'), 'x = 1');
   const stages = new Set();
   q.on('job', (j) => stages.add(j.stage));
-  q.setPaused(false);
-  const [job] = q.add([{ kind: 'bundle', file: proj, size: 0, target: target('z') }]);
-  await until(() => ['done', 'error'].includes(job.stage));
-  assert.equal(job.stage, 'done', job.error);
+  q.add([{ file: folder, pack: true, name: 'Almanaque (1983).cbz', mimeType: 'application/vnd.comicbook+zip', workId: folderWork.id, label: 'Almanaque' }]);
+  await until(() => q.list()[0].stage === 'done');
   assert.ok(stages.has('packing'));
-  assert.equal(ch.files[0].fileName, 'Projeto final.zip');
-  assert.equal(ch.files[0].bytes.readUInt32LE(0), 0x04034b50, 'é um zip');
-  assert.equal(itemOf('z').file.mimeType, 'application/zip');
+  const bytes = ch.files[0].bytes;
+  assert.equal(bytes.readUInt32LE(0), 0x04034b50, 'é um zip');
+  const names = [...bytes.toString('latin1').matchAll(/(00 capa|pag \d+)\.jpg/g)].map((m) => m[0]);
+  assert.deepEqual([...new Set(names)], ['00 capa.jpg', 'pag 2.jpg', 'pag 10.jpg']);
+  assert.ok(!bytes.toString('latin1').includes('leia.txt'));
+  assert.ok(store.getWork(folderWork.id).file);
 });
 
-test('fila: cancelar no meio da conversão não envia nada', async () => {
-  const { ch, q, video, target, itemOf } = await setup({ plan: 'transcode', slow: 40 });
+test('fila: cancelar no meio não liga nada; arquivo sumido → erro claro; retomar funciona', async () => {
+  const { store, q, comic, folderWork, file } = await setup({ slow: 80 });
   q.setPaused(false);
-  const [job] = q.add([{ kind: 'video', file: video, target: target('v') }]);
-  await until(() => job.stage === 'converting');
+  const [job] = q.add([{ file, name: 'a.cbz', workId: comic.id, label: 'A' }]);
+  await until(() => job.stage === 'uploading');
   q.cancel(job.id);
   await until(() => job.stage === 'canceled');
-  await wait(50);
-  assert.equal(ch.sent.length, 0);
-  assert.equal(itemOf('v').file, null);
+  assert.equal(store.getWork(comic.id).file, null);
+  const missing = path.join(path.dirname(file), 'sumiu.cbz');
+  const [j2] = q.add([{ file: missing, size: 10, name: 'b.cbz', workId: folderWork.id, label: 'B' }]);
+  await until(() => j2.stage === 'error');
+  assert.match(j2.error, /não existe mais/);
+  q.retry(job.id);
+  await until(() => job.stage === 'done', 6000);
+  assert.ok(store.getWork(comic.id).file);
 });
 
-test('fila: arquivo sumiu → erro claro; a fila segue com o próximo; retomar funciona', async () => {
-  const { q, video, target } = await setup();
+test('fila: obra apagada no meio do envio → o arquivo enviado sai do canal', async () => {
+  const { ch, store, q, comic, file } = await setup({ slow: 40 });
   q.setPaused(false);
-  const [a, b] = q.add([{ kind: 'video', file: video, target: target('v') }, { kind: 'video', file: video, target: target('v') }]);
-  fs.renameSync(video, `${video}.movido`);
-  await until(() => a.stage === 'error' && b.stage === 'error');
-  assert.match(a.error, /não existe mais|não encontrado/);
-  fs.renameSync(`${video}.movido`, video);
-  q.retry(a.id);
-  await until(() => a.stage === 'done');
-});
-
-test('fila: aula removida no meio → envia, mas avisa que não ligou', async () => {
-  const { q, video, target, store, course } = await setup({ plan: 'transcode', slow: 20 });
-  q.setPaused(false);
-  const [job] = q.add([{ kind: 'video', file: video, target: target('v') }]);
-  await until(() => job.stage === 'converting');
-  store.removeCourse(course.id);
+  const [job] = q.add([{ file, name: 'a.cbz', workId: comic.id, label: 'A' }]);
+  await until(() => job.stage === 'uploading');
+  store.removeWork(comic.id);
   await until(() => job.stage === 'done');
-  assert.match(job.detail, /removida/);
+  assert.match(job.detail, /apagada/);
+  await until(() => ch.deleted.includes(job.messageId));
 });
 
-test('fila: o que estava no meio ao fechar volta como interrompido', async () => {
-  const { dir, store, video, ch } = await setup();
-  fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify([{ id: 'x', kind: 'video', file: video, name: 'aula.ts', size: 1, target: { courseId: 'c' }, stage: 'packing', percent: 40 }]));
-  const q = new UploadQueue({ dir, telegram: ch, store, captionFor: () => '', mediaImpl: fakeMedia() });
-  assert.equal(q.list()[0].stage, 'interrupted');
+test('fila: o que estava no meio ao fechar volta como interrompido; pausa até o canal abrir', async () => {
+  const { dir, ch, store, q, comic, file } = await setup();
+  q.add([{ file, name: 'a.cbz', workId: comic.id, label: 'A' }]);
+  await wait(30);
+  assert.equal(q.list()[0].stage, 'waiting', 'começa pausada');
+  q.list()[0].stage = 'uploading';
+  q.flush();
+  const q2 = new UploadQueue({ dir, telegram: ch, store, captionFor: () => '', isPremium: () => false });
+  assert.equal(q2.list()[0].stage, 'interrupted');
+  assert.equal(q2.summary().interrupted, 1);
 });
 
-test('fila: legenda separada é enviada e ligada ao vídeo', async () => {
-  const { ch, q, video, target, itemOf } = await setup({ subtitle: true });
+test('fila: arquivo acima do limite do Telegram → erro explicado', async () => {
+  const { q, comic, file } = await setup();
+  assert.equal(uploadLimit(false), 2000 * 1024 * 1024);
+  assert.equal(uploadLimit(true), 4000 * 1024 * 1024);
+  const big = file.replace('tex', 'grande');
+  fs.writeFileSync(big, '');
+  fs.truncateSync(big, uploadLimit(false) + 1);
   q.setPaused(false);
-  const [job] = q.add([{ kind: 'video', file: video, target: target('v') }]);
-  await until(() => job.stage === 'done');
-  assert.equal(ch.docs.length, 1);
-  assert.deepEqual(itemOf('v').subtitles, [{ messageId: ch.docs[0].id, lang: 'por', label: 'Português' }]);
-});
-
-test('fila: arquivo (não vídeo) acima do limite do Telegram → erro explicado', async () => {
-  const { q, dir, target } = await setup();
-  const big = path.join(dir, 'grande.zip');
-  const fd = fs.openSync(big, 'w');
-  fs.ftruncateSync(fd, uploadLimit(false) + 10);
-  fs.closeSync(fd);
-  q.setPaused(false);
-  const [job] = q.add([{ kind: 'file', file: big, target: target('z') }]);
+  const [job] = q.add([{ file: big, name: 'g.cbz', workId: comic.id, label: 'G' }]);
   await until(() => job.stage === 'error');
   assert.match(job.error, /acima do limite/);
-  fs.rmSync(big, { force: true });
-});
-
-test('fila: vídeo grande demais refaz sozinho numa taxa que cabe', async () => {
-  const { q, video, target, mediaImpl } = await setup({ plan: 'transcode', convertedSize: 3 * 1024 ** 3 }, { settings: { oversize: 'fit' } });
-  q.setPaused(false);
-  const [job] = q.add([{ kind: 'video', file: video, target: target('v') }]);
-  await until(() => ['done', 'error'].includes(job.stage));
-  assert.equal(job.stage, 'done', job.error);
-  assert.equal(mediaImpl.convertCalls, 2);
+  assert.match(job.error, /Premium/);
 });

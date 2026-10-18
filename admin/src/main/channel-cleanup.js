@@ -1,19 +1,14 @@
-// Apagar do canal o que um curso (ou uma aula, ou um item) usava: arquivos, legendas e capa.
-// Nunca apaga uma mensagem que outro curso do catálogo ainda usa.
+// Apagar do canal o que uma obra usava (arquivo e capa). Nunca apaga uma mensagem que outra
+// obra do catálogo ainda usa (a mesma capa pode servir a duas edições, por exemplo).
 'use strict';
 
 const { referencedMessageIds } = require('./shared/catalog-view');
 
-/** Mensagens a apagar: as do que saiu, menos as que o catálogo restante ainda usa. */
-function messagesToDelete(removedCourses, remainingCatalog) {
-  const stillUsed = referencedMessageIds(remainingCatalog || { courses: [] });
-  const all = [...referencedMessageIds(removedCourses)];
+/** Mensagens a apagar: as das obras que saíram, menos as que o catálogo restante ainda usa. */
+function messagesToDelete(removedWorks, remainingCatalog) {
+  const stillUsed = referencedMessageIds(remainingCatalog || { works: [] });
+  const all = [...referencedMessageIds(removedWorks)];
   return { ids: all.filter((id) => !stillUsed.has(id)), kept: all.filter((id) => stillUsed.has(id)).length };
-}
-
-/** "Curso" de mentira só com as aulas/itens que saíram (para apagar só eles). */
-function asCourse({ lessons = [], items = [], cover = null }) {
-  return { id: 'x', cover, modules: [{ id: 'x', lessons: [...lessons, { id: 'y', items }] }] };
 }
 
 /**
@@ -39,4 +34,4 @@ async function deleteInBatches(telegram, ids, { onProgress = () => {}, batch = 1
   return { deleted, failed, error };
 }
 
-module.exports = { messagesToDelete, asCourse, deleteInBatches };
+module.exports = { messagesToDelete, deleteInBatches };

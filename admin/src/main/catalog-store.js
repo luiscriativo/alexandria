@@ -9,8 +9,8 @@
 const path = require('path');
 const { EventEmitter } = require('events');
 const { readJson, writeJsonAtomic } = require('./shared/store');
-const { parseCatalog, serializeCatalog, emptyCatalog, nowIso, newId, validateCourse } = require('./shared/catalog');
-const { catalogStats, findLesson } = require('./shared/catalog-view');
+const { parseCatalog, serializeCatalog, emptyCatalog, nowIso, newId, validateWork } = require('./shared/catalog');
+const { catalogStats } = require('./shared/catalog-view');
 const { friendlyError, userError } = require('./shared/errors');
 const { plural } = require('./shared/format');
 
@@ -128,72 +128,72 @@ class CatalogStore extends EventEmitter {
     return result;
   }
 
-  getCourse(id) { return this.catalog?.courses.find((c) => c.id === id) || null; }
+  getWork(id) { return this.catalog?.works.find((w) => w.id === id) || null; }
 
-  /** Cria ou substitui um curso inteiro (valida antes de gravar). */
-  saveCourse(input) {
+  /** Cria ou substitui uma obra inteira (valida antes de gravar). */
+  saveWork(input) {
     return this.mutate((cat) => {
       const now = nowIso();
-      const existing = input.id ? cat.courses.find((c) => c.id === input.id) : null;
+      const existing = input.id ? cat.works.find((w) => w.id === input.id) : null;
       const merged = existing
         ? { ...existing, ...input, addedAt: existing.addedAt, updatedAt: now }
-        : { modules: [], ...input, id: input.id || newId(), addedAt: now, updatedAt: now };
-      const v = validateCourse(merged);
+        : { ...input, id: input.id || newId(), addedAt: now, updatedAt: now };
+      const v = validateWork(merged);
       if (!v.ok) throw userError(`Não foi possível salvar: ${v.error}`, 'INVALID');
-      if (existing) cat.courses[cat.courses.indexOf(existing)] = v.course; else cat.courses.push(v.course);
-      return v.course;
+      if (existing) cat.works[cat.works.indexOf(existing)] = v.work; else cat.works.push(v.work);
+      return v.work;
     });
   }
 
-  /** Muda campos do curso (título, autor, capa…) sem mexer nas aulas. */
-  updateCourse(id, patch) {
-    const c = this.getCourse(id);
-    if (!c) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-    const allowed = ['title', 'author', 'category', 'year', 'description', 'tags', 'cover'];
-    const clean = {};
-    for (const k of allowed) if (k in (patch || {})) clean[k] = patch[k];
-    return this.saveCourse({ ...c, ...clean });
+  /** Várias obras de uma vez (uma publicação só). Devolve as obras salvas, na ordem. */
+  saveWorks(inputs) {
+    // Valida todas antes de gravar: uma inválida não deixa as outras pela metade
+    const now = nowIso();
+    const valid = inputs.map((input) => {
+      const v = validateWork({ ...input, id: input.id || newId(), addedAt: now, updatedAt: now });
+      if (!v.ok) throw userError(`"${input.title || 'obra'}" não pôde ser salva: ${v.error}`, 'INVALID');
+      return v.work;
+    });
+    return this.mutate((cat) => { cat.works.push(...valid); return valid; });
   }
 
-  /** Edita uma cópia do curso (estrutura, textos) e grava se continuar válido. */
-  editCourse(id, fn) {
-    const c = this.getCourse(id);
-    if (!c) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-    const copy = JSON.parse(JSON.stringify(c));
-    const result = fn(copy);
-    this.saveCourse(copy);
-    return result;
+  /** Muda campos de uma obra (metadados, capa) sem mexer no arquivo. */
+  updateWork(id, patch) {
+    const w = this.getWork(id);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    const clean = { ...patch };
+    for (const k of ['id', 'file', 'addedAt', 'fingerprint', 'sourceName']) delete clean[k];
+    return this.saveWork({ ...w, ...clean });
   }
 
-  removeCourse(id) {
+  removeWork(id) {
     return this.mutate((cat) => {
-      const i = cat.courses.findIndex((x) => x.id === id);
-      if (i < 0) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-      return cat.courses.splice(i, 1)[0];
+      const i = cat.works.findIndex((x) => x.id === id);
+      if (i < 0) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+      return cat.works.splice(i, 1)[0];
     });
   }
 
-  /** Item de uma aula (ou null se o curso/aula/item saiu do catálogo). */
-  findItem(target) {
-    const c = this.getCourse(target.courseId);
-    const found = c && findLesson(c, target.lessonId);
-    const item = found?.lesson.items.find((i) => i.id === target.itemId);
-    return item ? { course: c, lesson: found.lesson, item } : null;
+  /** Descrição de uma série (opcional; a série em si vem do campo "series" das obras). */
+  setSeriesInfo(name, info) {
+    return this.mutate((cat) => {
+      const key = String(name || '').trim().toLowerCase();
+      cat.series = (cat.series || []).filter((s) => s.name.trim().toLowerCase() !== key);
+      if (info && (info.description || info.publisher)) cat.series.push({ name: String(name).trim(), description: String(info.description || '').slice(0, 3000), publisher: String(info.publisher || '').slice(0, 160) });
+    });
   }
 
   /**
-   * Liga um arquivo (já enviado ao canal) a um item de aula. extra: { durationSec, width,
-   * height, pages, subtitles }. Devolve false se o destino sumiu nesse meio-tempo.
+   * Liga o arquivo (já enviado ao canal) à obra. extra: { pages }. Devolve false se a obra
+   * saiu do catálogo nesse meio-tempo.
    */
-  attachFile(target, file, extra = {}) {
-    if (!this.findItem(target)) return false;
+  attachFile(workId, file, extra = {}) {
+    if (!this.getWork(workId)) return false;
     this.mutate((cat) => {
-      const c = cat.courses.find((x) => x.id === target.courseId);
-      const it = findLesson(c, target.lessonId).lesson.items.find((i) => i.id === target.itemId);
-      it.file = file;
-      for (const k of ['durationSec', 'width', 'height', 'pages']) if (extra[k]) it[k] = Math.round(extra[k]);
-      if (Array.isArray(extra.subtitles)) it.subtitles = extra.subtitles;
-      c.updatedAt = nowIso();
+      const w = cat.works.find((x) => x.id === workId);
+      w.file = file;
+      if (extra.pages) w.pages = Math.round(extra.pages);
+      w.updatedAt = nowIso();
     });
     return true;
   }
@@ -247,7 +247,7 @@ class CatalogStore extends EventEmitter {
       const data = serializeCatalog(next);
       const s = catalogStats(next);
       const when = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-      const caption = `📚 Catálogo do Pergamus — não apague esta mensagem.\nAtualizado em ${when} · ${plural(s.courses, 'curso', 'cursos')}, ${plural(s.lessons, 'aula', 'aulas')}.`;
+      const caption = `📚 Catálogo do Alexandria — não apague esta mensagem.\nAtualizado em ${when} · ${plural(s.works, 'obra', 'obras')} (${plural(s.comics + s.manga + s.magazines, 'HQ/revista', 'HQs/revistas')}, ${plural(s.books, 'livro', 'livros')}).`;
       const messageId = await this.telegram.writeCatalog(data, caption, w.messageId);
       w.messageId = messageId;
       w.baseRevision = next.revision;

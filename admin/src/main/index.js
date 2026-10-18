@@ -1,4 +1,4 @@
-// Pergamus Admin — processo principal do app de cadastro de cursos.
+// Alexandria Admin — processo principal do app de catalogação.
 'use strict';
 
 const { app, dialog, shell } = require('electron');
@@ -9,41 +9,37 @@ const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
-const { catalogStats, categories, tagsOf, findLesson, normalize } = require('./shared/catalog-view');
+const { catalogStats, categories, tagsOf, publishers, seriesList, normalize, sortKey, displayTitle, numberLabel, KIND_LABEL } = require('./shared/catalog-view');
+const { KINDS } = require('./shared/schema');
+const { MIME, FORMAT_LABEL } = require('./shared/formats');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { CatalogStore } = require('./catalog-store');
 const { UploadQueue, uploadLimit } = require('./upload-queue');
+const { Imaging } = require('./imaging');
 const importer = require('./importer');
-const { applyOps, shortIds } = require('./plan-ops');
+const md = require('./metadata');
 const claude = require('./claude');
 const covers = require('./covers');
-const tools = require('./tools');
-const media = require('./media');
 const cleanup = require('./channel-cleanup');
 
 applyDevProfile();
 // Identidade no Windows (barra de tarefas e notificações). A versão de desenvolvimento
 // (electron.exe) usa outra, senão o Windows mostra o ícone do Electron no lugar do app.
-if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'io.github.luiscriativo.pergamus-admin' : 'io.github.luiscriativo.pergamus-admin.dev');
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'io.github.luiscriativo.alexandria-admin' : 'io.github.luiscriativo.alexandria-admin.dev');
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 const core = new AppCore({
-  appName: 'Pergamus Admin',
+  appName: 'Alexandria Admin',
   defaults: {
-    theme: 'dark', quality: 'balanced', maxHeight: 1080, speed: 'fast', audioBitrate: 160, oversize: 'fit',
-    claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 400, imageCount: 10, claudeInstructions: '', lastFolder: '',
+    theme: 'light', onlineLookup: true,
+    claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '',
   },
   settingsRules: {
-    quality: (v) => { if (!['high', 'balanced', 'small'].includes(v)) throw new Error('Qualidade inválida'); return v; },
-    maxHeight: (v) => { const n = Number(v); if (![0, 2160, 1080, 720, 480].includes(n)) throw new Error('Resolução inválida'); return n; },
-    speed: (v) => { if (!['fast', 'medium', 'slow'].includes(v)) throw new Error('Velocidade inválida'); return v; },
-    oversize: (v) => { if (!['fit', 'ask'].includes(v)) throw new Error('Opção inválida'); return v; },
-    audioBitrate: (v) => { const n = Number(v); if (![128, 160, 192, 256].includes(n)) throw new Error('Taxa de áudio inválida'); return n; },
+    onlineLookup: (v) => !!v,
     claudeOn: (v) => !!v,
     claudePath: (v) => { const p = String(v || '').trim(); if (p && !fs.existsSync(p)) throw new Error('Esse arquivo não existe.'); return p; },
     claudeModel: (v) => String(v || '').trim().slice(0, 60),
-    descriptionMax: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 120 || n > 1500) throw new Error('Use um tamanho entre 120 e 1500 caracteres.'); return n; },
-    imageCount: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 3 || n > 20) throw new Error('Use entre 3 e 20 imagens.'); return n; },
+    descriptionMax: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 200 || n > 2000) throw new Error('Use um tamanho entre 200 e 2000 caracteres.'); return n; },
     claudeInstructions: (v) => String(v || '').slice(0, 1000),
   },
   rendererDir: path.join(__dirname, '..', 'renderer'),
@@ -51,28 +47,35 @@ const core = new AppCore({
   icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
   window: { width: 1440, height: 900, minWidth: 1100, minHeight: 700 },
   extraChecks: () => adminChecks(),
-  isBusy: () => (queue?.isBusy() ? 'Há arquivos sendo enviados.' : null),
+  isBusy: () => (queue?.isBusy() ? 'Há obras sendo enviadas.' : null),
 });
 
-const convertSettings = () => ({ quality: core.settings.get('quality'), maxHeight: core.settings.get('maxHeight'), speed: core.settings.get('speed'), audioBitrate: core.settings.get('audioBitrate'), oversize: core.settings.get('oversize') });
 const isPremium = () => !!core.telegram.status?.user?.premium;
 const claudeExe = () => claude.findClaude(core.settings.get('claudePath'));
 let store;
 let queue;
-let sources; // courseId → pasta de origem (só neste computador)
+let imaging;
+let sources; // workId → { path, pack } (de onde veio o arquivo, só neste computador)
 let quitConfirmed = false;
 
 const userDir = (...p) => path.join(app.getPath('userData'), ...p);
-const suggestionsDir = () => userDir('sugestoes');
+const coverDir = () => userDir('capas');
+const works = () => store?.catalog?.works || [];
 
-// ── Legendas das mensagens no canal (para quem abrir o canal no Telegram) ─
+// ── Legenda das mensagens no canal (para quem abrir o canal no Telegram) ──
+
+const KIND_EMOJI = { comic: '💬', manga: '🎎', book: '📖', magazine: '📰' };
+
+function captionOf(w) {
+  const num = numberLabel(w);
+  const head = `${KIND_EMOJI[w.kind] || '📚'} ${displayTitle(w)}`;
+  const sub = [w.series && !displayTitle(w).startsWith(w.series) ? `${w.series}${num ? ` ${num}` : ''}` : '', (w.authors || []).join(', '), w.publisher, w.year].filter(Boolean).join(' · ');
+  return sub ? `${head}\n${sub}` : head;
+}
 
 function captionFor(job) {
-  const found = store.findItem(job.target);
-  if (!found) return job.label;
-  const { course, lesson, item } = found;
-  const extra = item.title && item.title !== lesson.title ? ` · ${item.title}` : '';
-  return `📚 ${course.title} — ${lesson.title}${extra}`;
+  const w = store.getWork(job.target?.workId);
+  return w ? captionOf(w) : job.label;
 }
 
 // ── Diagnóstico extra ────────────────────────────────────────────────────
@@ -80,28 +83,23 @@ function captionFor(job) {
 async function adminChecks() {
   const checks = [];
   const add = (group, id, label, state, detail, fix) => checks.push({ group, id, label, state, detail, fix });
-  try {
-    const v = await media.ffmpegVersion();
-    add('Ferramentas', 'ffmpeg', 'Conversor de vídeo (ffmpeg)', 'ok', `Versão ${v}.`, null);
-  } catch (err) {
-    add('Ferramentas', 'ffmpeg', 'Conversor de vídeo (ffmpeg)', 'error', friendlyError(err), null);
-  }
   const exe = claudeExe();
-  if (!core.settings.get('claudeOn')) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Desligadas em Configurações › Claude.', { id: 'settings:claude', label: 'Configurar' });
-  else if (!exe) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Não encontrei o Claude Code (claude). Sem ele dá para cadastrar tudo, só que sem capa, descrição e revisão automáticas.', { id: 'settings:claude', label: 'Configurar' });
+  if (!core.settings.get('claudeOn')) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Desligadas em Configurações › Metadados.', { id: 'settings:metadata', label: 'Configurar' });
+  else if (!exe) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Não encontrei o Claude Code (claude). Sem ele dá para cadastrar tudo, só que sem a pesquisa automática dos dados.', { id: 'settings:metadata', label: 'Configurar' });
   else {
     const v = claude.claudeVersion(exe);
-    add('Ferramentas', 'claude', 'Sugestões com o Claude', v ? 'ok' : 'warn', v ? `Claude Code ${v} (${exe}).` : `Encontrado em ${exe}, mas não respondeu ao "--version".`, v ? null : { id: 'settings:claude', label: 'Configurar' });
+    add('Ferramentas', 'claude', 'Sugestões com o Claude', v ? 'ok' : 'warn', v ? `Claude Code ${v} (${exe}).` : `Encontrado em ${exe}, mas não respondeu ao "--version".`, v ? null : { id: 'settings:metadata', label: 'Configurar' });
   }
+  add('Ferramentas', 'lookup', 'Busca em Google Books e Open Library', core.settings.get('onlineLookup') ? 'ok' : 'warn', core.settings.get('onlineLookup') ? 'Ligada (sem conta, só o título/ISBN da obra é enviado).' : 'Desligada em Configurações › Metadados.', null);
   const ch = core.telegram.channelInfo;
   if (ch && core.telegram.channel) {
-    add('Telegram', 'admin', 'Permissão para publicar', ch.canPost ? 'ok' : 'error', ch.canPost ? 'Esta conta pode postar no canal.' : 'Esta conta não é administradora do canal: não consegue publicar.', ch.canPost ? null : { id: 'settings:channel', label: 'Escolher outro canal' });
+    add('Telegram', 'admin', 'Permissão para publicar', ch.canPost ? 'ok' : 'error', ch.canPost ? 'Esta conta pode postar no canal.' : 'Esta conta não é administradora do canal: não consegue publicar.', ch.canPost ? null : { id: 'settings:telegram', label: 'Escolher outro canal' });
   }
   if (store) {
     const st = store.publicStatus();
     const map = {
       synced: ['ok', `Publicado (revisão ${st.revision})${st.publishedAt ? ` às ${new Date(st.publishedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}.`],
-      empty: ['warn', 'O canal ainda não tem catálogo: ele é criado ao enviar o primeiro curso.'],
+      empty: ['warn', 'O canal ainda não tem catálogo: ele é criado ao enviar a primeira obra.'],
       pending: ['busy', 'Alterações aguardando publicação…'],
       publishing: ['busy', 'Publicando…'],
       error: ['error', st.error || 'Falha ao publicar.'],
@@ -112,7 +110,7 @@ async function adminChecks() {
     }[st.state] || ['warn', st.state];
     if (store.catalog) {
       const s = catalogStats(store.catalog);
-      map[1] += ` ${plural(s.courses, 'curso', 'cursos')}, ${plural(s.lessons, 'aula', 'aulas')}.`;
+      map[1] += ` ${plural(s.works, 'obra', 'obras')} em ${plural(s.series, 'série', 'séries')}.`;
     }
     add('Catálogo', 'catalog', 'Catálogo no canal', map[0], map[1], st.state === 'error' || st.state === 'offline' ? { id: 'publish', label: 'Publicar agora' } : null);
     if (store.catalog) {
@@ -120,402 +118,473 @@ async function adminChecks() {
       try { bytes = serializeCatalog(store.catalog).length; } catch { /* catálogo inválido: o item acima já avisa */ }
       if (bytes) {
         const lv = catalogSizeStatus(bytes);
-        const detail = lv.level === 'ok' ? `${formatBytes(bytes)} compactado. Publica e abre rápido no Pergamus.`
-          : `${formatBytes(bytes)} compactado. Ainda funciona, mas cada publicação demora mais e o Pergamus baixa o arquivo todo a cada novidade.`;
+        const detail = lv.level === 'ok' ? `${formatBytes(bytes)} compactado. Publica e abre rápido no Alexandria.`
+          : `${formatBytes(bytes)} compactado. Ainda funciona, mas cada publicação demora mais e o Alexandria baixa o arquivo todo a cada novidade.`;
         add('Catálogo', 'catalog-size', 'Tamanho do catálogo', lv.state, detail, null);
       }
+      const pending = works().filter((w) => !w.file && !queue?.pendingFor(w.id));
+      if (pending.length) add('Catálogo', 'pending', 'Obras sem arquivo', 'warn', `${plural(pending.length, 'obra está', 'obras estão')} no catálogo sem o arquivo (envio que falhou ou foi cancelado).`, { id: 'retry-pending', label: 'Reenviar' });
     }
   }
   if (queue) {
     const q = queue.summary();
     add('Catálogo', 'queue', 'Envios', q.errors || q.interrupted ? 'warn' : 'ok',
-      q.active ? `${plural(q.active, 'arquivo', 'arquivos')} na fila.` : q.errors || q.interrupted ? `${plural(q.errors + q.interrupted, 'envio precisa', 'envios precisam')} de atenção.` : 'Nada pendente.',
+      q.active ? `${plural(q.active, 'obra na fila', 'obras na fila')}.` : q.errors || q.interrupted ? `${plural(q.errors + q.interrupted, 'envio precisa', 'envios precisam')} de atenção.` : 'Nada pendente.',
       q.errors || q.interrupted ? { id: 'retry-uploads', label: 'Tentar de novo' } : null);
   }
   return checks;
 }
 
-// ── Importação de um curso ───────────────────────────────────────────────
+// ── Metadados: limpeza e grafias do acervo ───────────────────────────────
 
-/** Item de aula (rascunho) a partir de um arquivo escolhido à mão. Pastas viram .zip (allowDir). */
-function draftItemFromPath(p, root, allowDir = false) {
-  const st = fs.statSync(p);
-  const name = path.basename(p);
-  const inRoot = root && path.resolve(p).startsWith(path.resolve(root) + path.sep);
-  const rel = inRoot ? path.relative(root, p).split(path.sep).join('/') : '';
-  const id = crypto.randomUUID();
-  if (st.isDirectory()) {
-    if (!allowDir) return null;
-    const size = require('./zip').listFiles(p).reduce((n, f) => n + fs.statSync(f.abs).size, 0);
-    return { id, kind: 'file', title: importer.cleanTitle(name), rel, path: p, size, ext: 'zip', bundle: true, subtitles: [] };
-  }
-  const kind = importer.classify(name);
-  if (!kind) return null;
-  const ext = importer.extOf(name);
-  const k = kind === 'subtitle' ? 'file' : kind === 'text' && st.size > 2 * 1024 * 1024 ? 'file' : kind;
-  return { id, kind: k, title: importer.cleanTitle(name, { isFile: true }), rel, path: p, size: st.size, ext, needsConvert: k === 'video' && !['mp4', 'm4v'].includes(ext), subtitles: [] };
-}
+const TEXT_FIELDS = { title: 300, originalTitle: 300, series: 200, number: 24, publisher: 160, language: 8, isbn: 20, category: 80, description: 5000 };
+const LIST_FIELDS = { authors: 40, artists: 40, translators: 40 };
 
-/** Lê o texto dos itens de texto adicionados à mão. */
-async function fillDraftTexts(items) {
-  for (const it of items) if (it.kind === 'text' && it.path) it.text = await require('./richtext').fileToMarkdown(it.path).catch(() => '');
-  return items;
-}
-
-/** A importação em andamento (uma por vez). */
-let session = null;
-
-function publicDraft() {
-  if (!session) return null;
-  const d = session.draft;
-  return {
-    ...d,
-    stats: importer.draftStats(d),
-    suggestion: session.suggestion,
-    questions: session.questions,
-    covers: session.covers,
-    cover: session.cover,
-    claude: session.claude,
-    hasBefore: !!session.before,
-    duplicateOf: session.duplicateOf,
-  };
-}
-
-const sendDraft = () => core.send('import:draft', publicDraft());
-
-async function startImport(folder) {
-  if (!folder || !fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw userError('Escolha uma pasta que exista.', 'NOT_FOUND');
-  cancelImport();
-  core.settings.set({ lastFolder: path.dirname(folder) });
-  const ac = new AbortController();
-  session = { id: crypto.randomUUID(), draft: null, suggestion: null, questions: [], covers: [], cover: null, claude: { state: 'idle', log: [] }, ac, before: null };
-  const mine = session;
-  covers.cleanSuggestions(suggestionsDir());
-  core.send('import:progress', { stage: 'scanning', files: 0, dirs: 0, bytes: 0, folder });
-  const draft = await importer.importFolder(folder, {
-    signal: ac.signal,
-    onProgress: (p) => core.send('import:progress', { stage: 'scanning', ...p, folder }),
-  });
-  if (session !== mine) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
-  session.draft = draft;
-  // Mesmo nome de pasta ou mesmo título (sem ligar para maiúsculas e acentos): provavelmente já foi enviado
-  const same = (a, b) => !!a && !!b && normalize(a) === normalize(b);
-  const existing = store?.catalog?.courses.find((c) => same(c.sourceName, draft.sourceName) || same(c.title, draft.title));
-  session.duplicateOf = existing ? { id: existing.id, title: existing.title } : null;
-  if (draft.coverPath) {
-    try { session.cover = await covers.prepareLocalImage(draft.coverPath, suggestionsDir()); session.covers.push(session.cover); session.coverPicked = true; } catch { /* sem capa */ }
-  }
-  core.send('import:progress', { stage: 'done' });
-  return publicDraft();
-}
-
-function cancelImport() {
-  if (!session) return;
-  session.ac.abort();
-  session.claudeAc?.abort();
-  session = null;
-}
-
-function requireSession() {
-  if (!session?.draft) throw userError('Nenhum curso sendo importado. Escolha a pasta de novo.', 'NO_SESSION');
-  return session;
-}
-
-/** Sugestões do Claude: metadados, capa e revisão da estrutura. */
-async function suggest({ moreImages = false } = {}) {
-  const s = requireSession();
-  if (s.claude.state === 'running') return publicDraft();
-  const exe = claudeExe();
-  const ac = new AbortController();
-  s.claudeAc = ac;
-  s.claude = { state: 'running', log: [], startedAt: Date.now(), mode: moreImages ? 'images' : 'all' };
-  sendDraft();
-  const progress = (text) => {
-    if (session !== s) return;
-    s.claude.log = [...s.claude.log.slice(-30), text];
-    core.send('claude:progress', { text, log: s.claude.log });
-  };
-  const opts = {
-    categories: categories(store?.catalog?.courses || []).map((c) => c.name),
-    tags: tagsOf(store?.catalog?.courses || []).map((t) => t.name),
-    descriptionMax: core.settings.get('descriptionMax'),
-    imageCount: core.settings.get('imageCount'),
-    instructions: core.settings.get('claudeInstructions'),
-  };
-  try {
-    progress('Abrindo o Claude Code…');
-    const ids = shortIds(s.draft.modules);
-    let prompt = claude.buildPrompt(s.draft, ids.short, opts);
-    if (moreImages) {
-      prompt = [
-        `Curso: "${s.draft.title}"${s.draft.author ? ` de ${s.draft.author}` : ''} (pasta "${s.draft.sourceName}").`,
-        `Quero apenas MAIS IMAGENS para a capa: até ${opts.imageCount} URLs diretas de imagens com boa resolução (thumbnail/banner do curso, página de vendas, foto do instrutor) e até 4 páginas.`,
-        'Devolva title, author, description, category, tags, operations, questions e summary vazios.',
-        s.covers.length ? `Não repita estas (já tenho):\n${s.covers.map((c) => `- ${c.url}`).filter((l) => l !== '- ').join('\n')}` : '',
-        'Use só URLs que você realmente viu. Seja rápido.',
-      ].join('\n');
-    }
-    const raw = await claude.runClaude({ exe, prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), onProgress: progress, signal: ac.signal });
-    if (session !== s) return null;
-    const sug = claude.cleanSuggestion(raw, { descriptionMax: opts.descriptionMax });
-    if (!moreImages) {
-      s.before = s.before || JSON.parse(JSON.stringify({ draft: s.draft }));
-      const d = s.draft;
-      // O que você já editou à mão não é trocado pela sugestão
-      const free = (k) => !s.edited?.has(k);
-      if (sug.title && free('title')) d.title = sug.title;
-      if (sug.author && free('author')) d.author = sug.author;
-      if (sug.description && free('description')) d.description = sug.description;
-      const canon = canonicalMeta({ category: sug.category, tags: sug.tags });
-      if (canon.category && free('category')) d.category = canon.category;
-      if (canon.tags.length && free('tags')) d.tags = canon.tags;
-      const r = applyOps(d, ids.translate(sug.operations));
-      s.suggestion = { summary: sug.summary, applied: r.applied, skipped: r.skipped, at: Date.now() };
-      s.questions = sug.questions.map((q, i) => ({ id: `q${i}`, text: q.text, options: q.options.map((o) => ({ label: o.label, operations: ids.translate(o.operations) })), answered: null }));
-    }
-    s.claude = { state: 'images', log: s.claude.log };
-    sendDraft();
-    progress(sug.images.length || sug.pages.length ? 'Baixando as imagens sugeridas…' : 'Nenhuma imagem encontrada.');
-    const seen = new Set(s.covers.map((c) => c.hash));
-    const n = await covers.fetchCandidates({
-      images: sug.images, pages: sug.pages, dir: suggestionsDir(), signal: ac.signal, seenHashes: seen,
-      onFound: (c) => {
-        if (session !== s) return;
-        s.covers.push(c);
-        // Escolhe sozinho a melhor candidata (maior, com formato de capa) até o usuário escolher
-        if (!s.coverPicked) s.cover = bestCover(s.covers);
-        sendDraft();
-      },
-    });
-    if (session !== s) return null;
-    s.claude = { state: 'done', log: s.claude.log, images: n };
-    sendDraft();
-    return publicDraft();
-  } catch (err) {
-    if (session !== s) return null;
-    s.claude = { state: isCancel(err) ? 'idle' : 'error', log: s.claude.log, error: isCancel(err) ? null : friendlyError(err) };
-    sendDraft();
-    if (!isCancel(err)) throw err;
-    return publicDraft();
-  } finally {
-    if (session === s) s.claudeAc = null;
-  }
-}
-
-/** Candidata com mais cara de capa: grande e sem formato extremo (faixas finas, ícones). */
-function bestCover(list) {
-  const score = (c) => {
-    const ratio = c.width / Math.max(1, c.height);
-    const shape = ratio >= 0.55 && ratio <= 1.9 ? 1 : 0.35;
-    return Math.min(c.width * c.height, 1600 * 1600) * shape;
-  };
-  return [...list].sort((a, b) => score(b) - score(a))[0] || null;
-}
-
-function answerQuestion(qid, optionIndex) {
-  const s = requireSession();
-  const q = s.questions.find((x) => x.id === qid);
-  if (!q || q.answered != null) return publicDraft();
-  const opt = q.options[optionIndex];
-  if (!opt) return publicDraft();
-  applyOps(s.draft, opt.operations);
-  q.answered = optionIndex;
-  return publicDraft();
-}
-
-function undoSuggestion() {
-  const s = requireSession();
-  if (!s.before) return publicDraft();
-  s.draft = s.before.draft;
-  s.before = null;
-  s.suggestion = null;
-  s.questions = [];
-  return publicDraft();
-}
-
-const META_FIELDS = ['title', 'author', 'category', 'year', 'description', 'tags'];
-
+/** Patch vindo da interface → campos válidos (o resto é ignorado). */
 function cleanMeta(patch) {
   const out = {};
-  for (const k of META_FIELDS) {
-    if (!(k in (patch || {}))) continue;
-    const v = patch[k];
-    if (k === 'year') { const n = Number(v); out.year = v === '' || v == null ? null : (Number.isInteger(n) && n >= 1950 && n <= 2100 ? n : null); } else if (k === 'tags') {
-      // "#Python, python , web" → ['Python', 'web']: sem # e sem repetir a mesma tag com outra grafia
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (k in TEXT_FIELDS) {
+      let t = String(v ?? '').trim().slice(0, TEXT_FIELDS[k]);
+      if (k === 'description') t = t.replace(/\r\n/g, '\n');
+      else t = t.replace(/\s+/g, ' ');
+      if (k === 'language') t = t.toLowerCase().slice(0, 2);
+      if (k === 'isbn') t = md.cleanIsbn(t) || t.replace(/[^0-9Xx-]/g, '');
+      if (k === 'number') t = t.replace(/^(n[º°o]?\.?|#)\s*/i, '').replace(/^0+(?=\d)/, '');
+      out[k] = t;
+    } else if (k in LIST_FIELDS) {
+      const list = Array.isArray(v) ? v : String(v || '').split(/[,;\n]/);
+      out[k] = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))].slice(0, LIST_FIELDS[k]);
+    } else if (k === 'tags') {
+      // "#Faroeste, faroeste , bonelli" → ['Faroeste', 'bonelli']: sem # e sem repetir a mesma tag com outra grafia
       const seen = new Set();
-      out.tags = (Array.isArray(v) ? v : String(v).split(/[,;\n]/)).map((t) => String(t).trim().replace(/^#+/, '').trim()).filter((t) => {
+      out.tags = (Array.isArray(v) ? v : String(v || '').split(/[,;\n]/)).map((t) => String(t).trim().replace(/^#+/, '').trim()).filter((t) => {
         const key = t.toLocaleLowerCase('pt-BR');
         if (!t || seen.has(key)) return false;
         seen.add(key);
         return true;
-      }).slice(0, 10);
+      }).slice(0, 20);
+    } else if (k === 'year') {
+      const n = Number(v);
+      out.year = v === '' || v == null ? null : (Number.isInteger(n) && n >= 1450 && n <= 2100 ? n : null);
+    } else if (k === 'month') {
+      const n = Number(v);
+      out.month = v === '' || v == null ? null : (Number.isInteger(n) && n >= 1 && n <= 12 ? n : null);
+    } else if (k === 'volume') {
+      const n = Number(v);
+      out.volume = v === '' || v == null ? null : (Number.isInteger(n) && n >= 0 && n <= 9999 ? n : null);
+    } else if (k === 'kind') {
+      if (KINDS.includes(v)) out.kind = v;
+    } else if (k === 'rtl') {
+      out.rtl = !!v;
+    } else if (k === 'links') {
+      out.links = (Array.isArray(v) ? v : String(v || '').split(/\s+/)).map((u) => String(u).trim()).filter((u) => /^https?:\/\/\S+$/i.test(u) && u.length <= 500).slice(0, 8);
     }
-    else out[k] = String(v ?? '').trim();
   }
   return canonicalMeta(out);
 }
 
-/** Categoria e tags com a grafia que já existe no canal ("fotografia" vira "Fotografia"), para não duplicar. */
+/** Série do acervo com o mesmo nome (sem ligar para acentos, maiúsculas e artigo: "Cavaleiro de Prata" = "O Cavaleiro de Prata"). */
+function knownSeries(name, list = works()) {
+  if (!name) return null;
+  return seriesList(list).find((s) => s.key === normalize(name) || sortKey(s.name) === sortKey(name))?.name || null;
+}
+
+/** Série, editora, gênero e tags com a grafia que já existe no acervo ("bonelli" vira "Bonelli"). */
 function canonicalMeta(meta) {
-  const courses = store?.catalog?.courses || [];
-  if (meta.category) {
-    const hit = categories(courses).find((c) => normalize(c.name) === normalize(meta.category));
-    if (hit) meta.category = hit.name;
-  }
+  const list = works();
+  const pick = (facetList, value) => facetList.find((x) => normalize(x.name) === normalize(value))?.name || value;
+  if (meta.category) meta.category = pick(categories(list), meta.category);
+  if (meta.publisher) meta.publisher = pick(publishers(list), meta.publisher);
+  if (meta.series) meta.series = knownSeries(meta.series, list) || meta.series;
   if (Array.isArray(meta.tags) && meta.tags.length) {
-    const known = new Map(tagsOf(courses).map((t) => [normalize(t.name), t.name]));
+    const known = new Map(tagsOf(list).map((t) => [normalize(t.name), t.name]));
     meta.tags = meta.tags.map((t) => known.get(normalize(t)) || t);
   }
   return meta;
 }
 
-/** Vira curso no catálogo + fila de envio dos arquivos. */
-async function commitImport() {
+// ── Importação ───────────────────────────────────────────────────────────
+
+/** A importação em andamento (uma por vez, várias obras). */
+let session = null;
+
+function newSession() {
+  session = { id: crypto.randomUUID(), drafts: [], skipped: [], scan: null, claude: { state: 'idle', log: [] }, ac: new AbortController(), claudeAc: null, edited: new Map() };
+  return session;
+}
+
+function duplicateOf(d) {
+  const same = (a, b) => !!a && !!b && normalize(a) === normalize(b);
+  const w = works().find((x) => (d.fingerprint && x.fingerprint === d.fingerprint) || same(x.sourceName, d.name)
+    || (d.meta.series && d.meta.number && same(x.series, d.meta.series) && same(x.number, d.meta.number) && (x.volume ?? null) === (d.meta.volume ?? null)));
+  return w ? { id: w.id, title: displayTitle(w), exact: !!d.fingerprint && w.fingerprint === d.fingerprint } : null;
+}
+
+function publicState() {
+  if (!session) return null;
+  return {
+    id: session.id,
+    scan: session.scan,
+    skipped: session.skipped.slice(0, 200),
+    claude: session.claude,
+    drafts: session.drafts.map((d) => ({ ...d, duplicateOf: duplicateOf(d), edited: [...(session.edited.get(d.id) || [])] })),
+  };
+}
+
+const sendState = () => core.send('import:state', publicState());
+
+function requireSession() {
+  if (!session) throw userError('Nenhuma importação em andamento. Escolha os arquivos de novo.', 'NO_SESSION');
+  return session;
+}
+
+function draftById(id) {
+  const d = requireSession().drafts.find((x) => x.id === id);
+  if (!d) throw userError('Esta obra não está mais na lista.', 'NOT_FOUND');
+  return d;
+}
+
+const saveCover = (input) => covers.prepareImage(input, coverDir(), imaging, { source: 'arquivo' });
+
+/** Acrescenta arquivos/pastas à importação: acha as obras e analisa uma a uma (a lista vai aparecendo). */
+async function addToImport(paths) {
+  const s = session || newSession();
+  const list = (paths || []).filter((p) => typeof p === 'string' && p);
+  if (!list.length) return publicState();
+  core.settings.set({ lastFolder: path.dirname(list[0]) });
+  s.scan = { stage: 'scanning', found: 0, scanned: 0, done: 0, total: 0 };
+  sendState();
+  const { entries, skipped } = importer.scanPaths(list, { signal: s.ac.signal, onProgress: (p) => { s.scan = { ...s.scan, ...p }; core.send('import:progress', s.scan); } });
+  s.skipped.push(...skipped.map((x) => ({ ...x, name: path.basename(x.path) })));
+  const known = new Set(s.drafts.map((d) => path.resolve(d.path).toLowerCase()));
+  const fresh = entries.filter((e) => !known.has(path.resolve(e.path).toLowerCase()));
+  s.scan = { stage: 'analyzing', found: entries.length, done: 0, total: fresh.length };
+  sendState();
+  for (const e of fresh) {
+    if (session !== s) return null;
+    core.send('import:progress', { ...s.scan, current: e.name });
+    const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal });
+    if (session !== s) return null;
+    fitToCatalog(d);
+    s.drafts.push(d);
+    s.scan = { ...s.scan, done: s.scan.done + 1 };
+    sendState();
+  }
+  s.scan = null;
+  sendState();
+  return publicState();
+}
+
+/**
+ * Acerta a obra recém-analisada com o que já existe no acervo: série e editora com a mesma
+ * grafia; "Almanaque do Riso 1983" sem série, mas com o nome de uma série do acervo, entra nela
+ * (com a editora e o tipo das outras edições, se faltarem).
+ */
+function fitToCatalog(d) {
+  const m = d.meta;
+  if (!m.series && m.title) {
+    const s = knownSeries(m.title);
+    if (s) { m.series = s; d.sources.series = d.sources.title || 'filename'; }
+  }
+  const before = m.series;
+  canonicalMeta(m);
+  const series = m.series && seriesList(works()).find((x) => x.name === m.series);
+  if (series) {
+    if (!m.publisher && series.publisher) { m.publisher = series.publisher; d.sources.publisher = 'catalog'; }
+    if (!d.sources.kind && series.kind && d.format && !['epub', 'mobi', 'azw3', 'fb2'].includes(d.format)) m.kind = series.kind;
+    if (before !== m.series) d.notes.push(`Entrou na série "${m.series}", que já está no acervo.`);
+    // Título igual à série: "Série nº X" já basta
+    if (normalize(m.title) === normalize(before) || sortKey(m.title) === sortKey(m.series)) m.title = m.series;
+  }
+}
+
+function clearImport() {
+  if (!session) return;
+  session.ac.abort();
+  session.claudeAc?.abort();
+  session = null;
+  cleanCovers();
+}
+
+/** Apaga as capas preparadas que nenhuma obra da importação usa mais. */
+function cleanCovers() {
+  const keep = (session?.drafts || []).map((d) => d.cover?.file).filter(Boolean);
+  covers.cleanSuggestions(coverDir(), keep);
+}
+
+/** Muda campos de uma obra da importação; o que é mexido à mão o Claude não troca depois. */
+function updateDraft(id, patch) {
+  const d = draftById(id);
+  const clean = cleanMeta(patch);
+  Object.assign(d.meta, clean);
+  const edited = session.edited.get(id) || new Set();
+  for (const k of Object.keys(clean)) { edited.add(k); d.sources[k] = 'manual'; }
+  session.edited.set(id, edited);
+  return d;
+}
+
+/** Sugestões do Claude para as obras escolhidas (todas, se nenhuma). */
+async function suggest(ids) {
   const s = requireSession();
-  const d = s.draft;
-  if (!d.title.trim()) throw userError('Dê um título ao curso antes de enviar.', 'NO_TITLE');
-  const visible = d.modules.flatMap((m) => m.lessons.filter((l) => !l.hidden));
-  if (!visible.length) throw userError('Não há nenhuma aula para enviar (todas estão ocultas ou vazias).', 'EMPTY');
+  if (s.claude.state === 'running') return publicState();
+  const targets = (ids?.length ? s.drafts.filter((d) => ids.includes(d.id)) : s.drafts).filter((d) => !d.error);
+  if (!targets.length) throw userError('Escolha as obras para pesquisar.', 'EMPTY');
+  if (targets.length > 40) throw userError('Peça ao Claude no máximo 40 obras por vez (escolha algumas na lista).', 'TOO_MANY');
+  const ac = new AbortController();
+  s.claudeAc = ac;
+  s.claude = { state: 'running', log: [], startedAt: Date.now(), count: targets.length };
+  sendState();
+  const progress = (text) => {
+    if (session !== s) return;
+    s.claude.log = [...s.claude.log.slice(-30), text];
+    core.send('claude:progress', { text, log: s.claude.log });
+  };
+  const list = works();
+  try {
+    progress('Abrindo o Claude Code…');
+    const prompt = claude.buildPrompt(targets, {
+      categories: categories(list).map((c) => c.name), tags: tagsOf(list).map((t) => t.name), publishers: publishers(list).map((p) => p.name),
+      series: seriesList(list).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
+    });
+    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), onProgress: progress, signal: ac.signal });
+    if (session !== s) return null;
+    const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
+    let applied = 0;
+    targets.forEach((d, i) => {
+      const w = sug.works.get(`W${i + 1}`);
+      if (!w) return;
+      const edited = s.edited.get(d.id) || new Set();
+      const data = canonicalMeta({ ...w });
+      // Confiança baixa: só preenche o que está vazio. Nunca troca o que você editou.
+      for (const k of md.FIELDS) {
+        if (edited.has(k)) delete data[k];
+      }
+      md.merge(d.meta, d.sources, data, 'claude', { override: w.confidence !== 'baixa', onlyEmpty: w.confidence === 'baixa' });
+      if (w.kind && !edited.has('kind')) d.meta.kind = w.kind;
+      d.claude = { confidence: w.confidence, note: w.note };
+      applied++;
+    });
+    s.seriesNotes = sug.seriesNotes;
+    s.claude = { state: 'done', log: s.claude.log, summary: sug.summary, applied, count: targets.length, at: Date.now() };
+    sendState();
+    return publicState();
+  } catch (err) {
+    if (session !== s) return null;
+    s.claude = { state: isCancel(err) ? 'idle' : 'error', log: s.claude.log, error: isCancel(err) ? null : friendlyError(err) };
+    sendState();
+    if (!isCancel(err)) throw err;
+    return publicState();
+  } finally {
+    if (session === s) s.claudeAc = null;
+  }
+}
+
+/** Busca em Google Books / Open Library. */
+async function lookup(query) {
+  if (!core.settings.get('onlineLookup')) throw userError('A busca online está desligada em Configurações › Metadados.', 'OFF');
+  const r = await md.lookup(query || {});
+  if (!r.results.length && r.errors.length === 2) throw userError(`As bases de livros não responderam (${r.errors.join('; ')}).`, 'OFFLINE');
+  return { ok: true, results: r.results, errors: r.errors };
+}
+
+/** Capa a partir de um endereço (resultado da busca online). */
+async function coverFromUrl(url) {
+  let found = null;
+  await covers.fetchCandidates({ images: [url], dir: coverDir(), imaging, onFound: (c) => { found = found || c; } });
+  if (!found) throw userError('Não foi possível baixar essa capa.', 'COVER');
+  return found;
+}
+
+async function pickImage(title = 'Escolher imagem de capa') {
+  const r = await dialog.showOpenDialog(core.win, { title, properties: ['openFile'], filters: [{ name: 'Imagens', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'jfif'] }] });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+}
+
+/** Capa de uma origem: { kind: 'file' } (escolher), { kind: 'url', url }, { kind: 'path', path }. */
+async function coverFrom(source) {
+  if (source?.kind === 'url') return coverFromUrl(source.url);
+  const file = source?.kind === 'path' ? source.path : await pickImage();
+  if (!file) return null;
+  return covers.prepareImage(file, coverDir(), imaging);
+}
+
+/** Obra pronta para o catálogo a partir do rascunho. */
+function workFromDraft(d) {
+  const m = d.meta;
+  return {
+    kind: m.kind, format: d.format, title: (m.title || m.series || d.name).trim(), originalTitle: m.originalTitle || '', series: m.series || '', number: m.number || '',
+    volume: m.volume ?? null, authors: m.authors || [], artists: m.artists || [], translators: m.translators || [], publisher: m.publisher || '', year: m.year ?? null,
+    month: m.month ?? null, language: m.language || '', isbn: m.isbn || '', category: m.category || '', tags: m.tags || [], description: m.description || '',
+    rtl: !!m.rtl, pages: d.pages || 0, cover: null, file: null, links: m.links || [], sources: { ...d.sources }, sourceName: d.name, fingerprint: d.fingerprint || '',
+  };
+}
+
+/** As obras escolhidas viram obras no catálogo + fila de envio dos arquivos. */
+async function commitImport(ids) {
+  const s = requireSession();
+  const chosen = s.drafts.filter((d) => (!ids?.length || ids.includes(d.id)));
+  const ready = chosen.filter((d) => !d.error && d.format);
+  if (!ready.length) throw userError('Nenhuma obra pronta para enviar.', 'EMPTY');
   if (!core.telegram.channel) throw userError('Conecte o Telegram e escolha o canal antes de enviar.', 'NO_CHANNEL');
-  // Antes de mandar a capa: sem o catálogo carregado o curso não seria salvo (e a capa ficaria solta no canal)
+  // Antes de mandar as capas: sem o catálogo carregado as obras não seriam salvas (e as capas ficariam soltas no canal)
   if (!store.catalog) throw userError('O catálogo do canal ainda não foi carregado. Confira a conexão e tente de novo.', 'NO_CATALOG');
   if (store.publicStatus().conflict) throw userError('Resolva primeiro o conflito do catálogo (aviso no topo).', 'CONFLICT');
-  s.claudeAc?.abort(); // sugestões que ainda não chegaram ficam de fora
   const limit = uploadLimit(isPremium());
-  core.send('busy', { message: 'Criando o curso…' });
+  const tooBig = ready.filter((d) => !d.pack && d.size > limit);
+  const go = ready.filter((d) => !tooBig.includes(d));
+  if (!go.length) throw userError(`Todas passam do limite de ${formatBytes(limit)} por arquivo do Telegram.`, 'TOO_BIG');
+  s.claudeAc?.abort();
   try {
-    let cover = null;
-    if (s.cover?.file && fs.existsSync(s.cover.file)) {
-      core.send('busy', { message: 'Enviando a capa para o canal…' });
-      cover = await core.telegram.sendPhoto(fs.readFileSync(s.cover.file), `🖼 Capa — ${d.title}`);
-    }
-    const jobs = [];
-    const course = {
-      title: d.title.trim(), author: d.author || '', category: d.category || '', year: d.year ?? null, description: d.description || '', tags: d.tags || [],
-      cover, sourceName: d.sourceName || '',
-      modules: d.modules.map((m) => ({
-        id: m.id, title: m.title || '',
-        lessons: m.lessons.map((l) => ({
-          id: l.id, title: l.title, text: l.text || '', hidden: !!l.hidden, source: l.rel || '',
-          items: l.items.map((it) => {
-            const base = { id: it.id, kind: it.kind, title: it.title || '', file: null, text: it.kind === 'text' ? (it.text || '') : '', durationSec: it.durationSec || 0, source: it.rel || '' };
-            // Arquivos que não são vídeo não podem passar do limite (vídeos são reduzidos na conversão)
-            if (it.kind !== 'text' && it.kind !== 'video' && it.size > limit) base.tooBig = true;
-            return base;
-          }),
-        })),
-      })),
-    };
-    for (const m of course.modules) for (const l of m.lessons) l.items = l.items.filter((it) => !it.tooBig);
-    const saved = store.saveCourse(course);
-    sources[saved.id] = d.sourcePath;
-    writeJsonAtomic(userDir('sources.json'), sources);
-    // Ocultas também vão: o Admin pode mostrar depois sem precisar da pasta
-    for (const m of d.modules) {
-      for (const l of m.lessons) {
-        for (const it of l.items) {
-          if (it.kind === 'text' || (it.kind !== 'video' && it.size > limit)) continue;
-          jobs.push({ kind: it.kind === 'video' ? 'video' : it.bundle ? 'bundle' : 'file', file: it.path, size: it.size, target: { courseId: saved.id, lessonId: l.id, itemId: it.id }, label: `${saved.title} — ${l.title}${it.title && it.title !== l.title ? ` · ${it.title}` : ''}` });
-        }
+    const items = [];
+    for (const [i, d] of go.entries()) {
+      core.send('busy', { message: `Enviando as capas… ${i + 1} de ${go.length}` });
+      const w = workFromDraft(d);
+      if (d.cover?.file && fs.existsSync(d.cover.file)) {
+        const ref = await core.telegram.sendPhoto(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`);
+        w.cover = { messageId: ref.messageId, width: d.cover.width || 0, height: d.cover.height || 0 };
       }
+      items.push({ d, w });
     }
-    if (jobs.length) queue.add(jobs);
-    const skipped = d.modules.flatMap((m) => m.lessons.flatMap((l) => l.items)).filter((it) => it.kind !== 'text' && it.kind !== 'video' && it.size > limit);
-    session = null;
-    covers.cleanSuggestions(suggestionsDir()); // a capa já foi enviada
-    return { ok: true, courseId: saved.id, jobs: jobs.length, skipped: skipped.map((it) => `${path.basename(it.path)} (${formatBytes(it.size)})`) };
+    core.send('busy', { message: 'Salvando no catálogo…' });
+    const saved = store.saveWorks(items.map((x) => x.w));
+    // Descrições das séries novas que o Claude trouxe
+    for (const n of s.seriesNotes || []) {
+      if (saved.some((w) => normalize(w.series) === normalize(n.name)) && !(store.catalog.series || []).some((x) => normalize(x.name) === normalize(n.name))) store.setSeriesInfo(n.name, n);
+    }
+    const jobs = saved.map((w, i) => {
+      const d = items[i].d;
+      sources[w.id] = { path: d.path, pack: !!d.pack };
+      return { file: d.path, pack: d.pack, name: importer.uploadName(w), mimeType: MIME[w.format], size: d.pack ? d.size : undefined, workId: w.id, label: displayTitle(w) };
+    });
+    writeJsonAtomic(userDir('sources.json'), sources);
+    queue.add(jobs);
+    const sent = new Set(go.map((d) => d.id));
+    s.drafts = s.drafts.filter((d) => !sent.has(d.id));
+    if (!s.drafts.length) { session = null; cleanCovers(); } else cleanCovers();
+    sendState();
+    return { ok: true, works: saved.length, skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`) };
   } finally {
     core.send('busy', null);
   }
 }
 
-// ── Cursos já cadastrados ────────────────────────────────────────────────
+// ── Obras já cadastradas ─────────────────────────────────────────────────
 
-async function setCourseCover(courseId, source) {
-  const c = store.getCourse(courseId);
-  if (!c) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-  let file = null;
-  if (source?.kind === 'file') file = (await covers.prepareLocalImage(source.path, suggestionsDir())).file;
-  else if (source?.kind === 'suggestion') file = source.file;
-  core.send('busy', { message: 'Enviando a capa…' });
-  try {
-    const ref = source?.kind === 'remove' ? null : await core.telegram.sendPhoto(fs.readFileSync(file), `🖼 Capa — ${c.title}`);
-    const old = c.cover?.messageId;
-    store.updateCourse(courseId, { cover: ref });
-    if (old) core.telegram.deleteMessages([old]).catch(() => {});
-    return { ok: true };
-  } finally {
-    core.send('busy', null);
+async function setWorkCover(id, source) {
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  let ref = null;
+  if (source?.kind !== 'remove') {
+    const c = await coverFrom(source);
+    if (!c) return { ok: false, canceled: true };
+    core.send('busy', { message: 'Enviando a capa…' });
+    try {
+      const sent = await core.telegram.sendPhoto(fs.readFileSync(c.file), `🖼 Capa — ${displayTitle(w)}`);
+      ref = { messageId: sent.messageId, width: c.width || 0, height: c.height || 0 };
+    } finally { core.send('busy', null); }
   }
+  const old = w.cover?.messageId;
+  store.updateWork(id, { cover: ref });
+  // A capa antiga só sai do canal se nenhuma outra obra usa a mesma mensagem
+  if (old && !works().some((x) => x.cover?.messageId === old)) core.telegram.deleteMessages([old]).catch(() => {});
+  cleanCovers();
+  return { ok: true, work: store.getWork(id) };
 }
 
-/** Remove aulas/itens/cursos e (se pedido) apaga do canal os arquivos que só eles usavam. */
-async function cleanChannel(removedCourses) {
-  const { ids, kept } = cleanup.messagesToDelete(removedCourses, store.catalog);
-  if (!ids.length) return { deleted: 0, failed: 0, kept };
+async function deleteWorks(ids, { deleteMessages = true } = {}) {
+  const removed = [];
+  for (const id of ids) {
+    const w = store.getWork(id);
+    if (!w) continue;
+    queue.cancelForWork(id);
+    store.removeWork(id);
+    delete sources[id];
+    removed.push(w);
+  }
+  writeJsonAtomic(userDir('sources.json'), sources);
+  if (!deleteMessages || !removed.length) return { ok: true, removed: removed.length };
+  const { ids: msgIds, kept } = cleanup.messagesToDelete(removed, store.catalog);
+  if (!msgIds.length) return { ok: true, removed: removed.length, deleted: 0, kept };
   try {
-    const r = await cleanup.deleteInBatches(core.telegram, ids, {
+    const r = await cleanup.deleteInBatches(core.telegram, msgIds, {
       onProgress: ({ done, total }) => { if (total > 100) core.send('busy', { message: `Apagando do canal… ${done} de ${total}` }); },
     });
-    return { deleted: r.deleted, failed: r.failed, kept, error: r.error ? friendlyError(r.error) : null };
+    return { ok: true, removed: removed.length, deleted: r.deleted, failed: r.failed, kept, error: r.error ? friendlyError(r.error) : null };
   } finally {
-    if (ids.length > 100) core.send('busy', null);
+    if (msgIds.length > 100) core.send('busy', null);
   }
 }
 
-async function deleteCourse(id, { deleteMessages }) {
-  const c = store.getCourse(id);
-  if (!c) return { ok: true };
-  queue.cancelForTarget((t) => t.courseId === id);
-  store.removeCourse(id);
-  delete sources[id];
-  writeJsonAtomic(userDir('sources.json'), sources);
-  if (!deleteMessages) return { ok: true };
-  return { ok: true, ...(await cleanChannel([c])) };
-}
-
-/** Operações de estrutura num curso cadastrado. Remoções podem apagar os arquivos do canal. */
-async function courseOps(id, ops, { deleteMessages = true } = {}) {
-  const before = store.getCourse(id);
-  if (!before) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-  const removed = { lessons: [], items: [] };
-  for (const o of ops || []) {
-    if (o.op === 'removeLesson') { const f = findLesson(before, o.id); if (f) removed.lessons.push(f.lesson); }
-    if (o.op === 'removeItem') { const f = findLesson(before, o.lessonId); const it = f?.lesson.items.find((x) => x.id === o.itemId); if (it) removed.items.push(it); }
-  }
-  const r = store.editCourse(id, (c) => applyOps(c, ops));
-  for (const l of removed.lessons) queue.cancelForTarget((t) => t.lessonId === l.id);
-  for (const it of removed.items) queue.cancelForTarget((t) => t.itemId === it.id);
-  let clean = null;
-  if (deleteMessages && (removed.lessons.length || removed.items.length)) clean = await cleanChannel([cleanup.asCourse(removed)]);
-  return { ok: true, ...r, clean };
-}
-
-/** Reenvia os itens de um curso que ficaram sem arquivo (falha, app fechado no meio). */
-function retryPending(courseId) {
-  const c = store.getCourse(courseId);
-  if (!c) throw userError('Este curso não existe mais.', 'NOT_FOUND');
-  const root = sources[courseId];
-  if (!root || !fs.existsSync(root)) throw userError('A pasta original deste curso não foi encontrada neste computador. Conecte o disco ou a pasta de rede e tente de novo.', 'NO_SOURCE');
-  const busy = new Set(queue.list().filter((j) => !['done', 'error', 'canceled', 'interrupted'].includes(j.stage)).map((j) => j.target?.itemId));
+/** Reenvia as obras que ficaram sem arquivo (falha, app fechado no meio). Sem ids: todas. */
+function retryPending(ids) {
+  const list = (ids?.length ? ids.map((id) => store.getWork(id)).filter(Boolean) : works()).filter((w) => !w.file && !queue.pendingFor(w.id));
   const jobs = [];
   const missing = [];
-  for (const m of c.modules) {
-    for (const l of m.lessons) {
-      for (const it of l.items) {
-        if (it.kind === 'text' || it.file || busy.has(it.id) || !it.source) continue;
-        const p = path.join(root, ...it.source.split('/'));
-        if (!fs.existsSync(p)) { missing.push(it.source); continue; }
-        const isDir = fs.statSync(p).isDirectory();
-        jobs.push({ kind: it.kind === 'video' ? 'video' : isDir ? 'bundle' : 'file', file: p, size: isDir ? 0 : fs.statSync(p).size, target: { courseId, lessonId: l.id, itemId: it.id }, label: `${c.title} — ${l.title}` });
-      }
-    }
+  for (const w of list) {
+    const src = sources[w.id];
+    if (!src || !fs.existsSync(src.path)) { missing.push(displayTitle(w)); continue; }
+    jobs.push({ file: src.path, pack: !!src.pack, name: importer.uploadName(w), mimeType: MIME[w.format], workId: w.id, label: displayTitle(w), size: src.pack ? importer.imagesIn(src.path).reduce((n, f) => n + fs.statSync(f).size, 0) : undefined });
   }
   // Os que já estavam com erro na fila saem para não duplicar
-  for (const j of queue.list().filter((x) => ['error', 'interrupted', 'canceled'].includes(x.stage) && x.target?.courseId === courseId)) queue.remove(j.id);
+  const chosen = new Set(list.map((w) => w.id));
+  for (const j of queue.list().filter((x) => ['error', 'interrupted', 'canceled'].includes(x.stage) && chosen.has(x.target?.workId))) queue.remove(j.id);
   if (jobs.length) queue.add(jobs);
-  return { ok: true, queued: jobs.length, missing: missing.length };
+  return { ok: true, queued: jobs.length, missing };
 }
+
+/** Troca o arquivo de uma obra (ex.: um scan melhor): o antigo sai do canal quando o novo chegar. */
+async function replaceFile(id) {
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  const r = await dialog.showOpenDialog(core.win, { title: `Novo arquivo para "${displayTitle(w)}"`, properties: ['openFile'], filters: [{ name: 'HQs e livros', extensions: ['cbz', 'cbr', 'cb7', 'cbt', 'zip', 'rar', '7z', 'pdf', 'epub', 'mobi', 'azw3', 'azw', 'fb2'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+  const file = r.filePaths[0];
+  const d = await importer.analyzeEntry({ path: file, name: path.basename(file), size: fs.statSync(file).size, folder: false }, { imaging });
+  if (d.error) throw userError(d.error, 'BAD_FILE');
+  const old = w.file?.messageId;
+  store.updateWork(id, { format: d.format, pages: d.pages || w.pages });
+  const saved = store.getWork(id);
+  store.mutate((cat) => { const x = cat.works.find((y) => y.id === id); x.file = null; x.fingerprint = d.fingerprint; x.sourceName = d.name; });
+  sources[id] = { path: file, pack: false };
+  writeJsonAtomic(userDir('sources.json'), sources);
+  queue.add([{ file, name: importer.uploadName(saved), mimeType: MIME[d.format], workId: id, label: displayTitle(saved) }]);
+  if (old) {
+    const onDone = (job, attached) => {
+      if (job.target?.workId !== id) return;
+      queue.off('done', onDone);
+      if (attached && !works().some((x) => x.file?.messageId === old)) core.telegram.deleteMessages([old]).catch(() => {});
+    };
+    queue.on('done', onDone);
+  }
+  return { ok: true };
+}
+
+/** Sugestão do Claude para uma obra já cadastrada (a interface mostra e você decide o que usar). */
+async function suggestForWork(id) {
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  const draft = { name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w };
+  const list = works().filter((x) => x.id !== id);
+  const prompt = claude.buildPrompt([draft], {
+    categories: categories(list).map((c) => c.name), tags: tagsOf(list).map((t) => t.name), publishers: publishers(list).map((p) => p.name),
+    series: seriesList(list).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
+  });
+  core.send('busy', { message: 'Pesquisando com o Claude…', cancel: 'claude' });
+  const ac = new AbortController();
+  workClaudeAc = ac;
+  try {
+    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, onProgress: (text) => core.send('busy', { message: text, cancel: 'claude' }) });
+    const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
+    const data = sug.works.get('W1');
+    if (!data) throw userError('O Claude não encontrou esta obra.', 'NOT_FOUND');
+    return { ok: true, suggestion: canonicalMeta(data), summary: sug.summary };
+  } finally {
+    workClaudeAc = null;
+    core.send('busy', null);
+  }
+}
+let workClaudeAc = null;
 
 async function exportSetup() {
   const apiId = Number(core.settings.get('apiId'));
@@ -523,17 +592,19 @@ async function exportSetup() {
   const channelId = core.settings.get('channelId');
   if (!apiId || !apiHash || !channelId) return { ok: false, error: 'Configure as credenciais e escolha o canal antes de gerar o arquivo.' };
   const r = await dialog.showSaveDialog(core.win, {
-    title: 'Salvar configuração para o Pergamus',
-    defaultPath: path.join(app.getPath('desktop'), 'configuracao.pergamus'),
-    filters: [{ name: 'Configuração do Pergamus', extensions: ['pergamus'] }],
+    title: 'Salvar configuração para o Alexandria',
+    defaultPath: path.join(app.getPath('desktop'), 'configuracao.alexandria'),
+    filters: [{ name: 'Configuração do Alexandria', extensions: ['alexandria'] }],
   });
   if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-  const data = { kind: 'pergamus-setup', version: 1, apiId, apiHash, channelId: String(channelId), channelTitle: core.settings.get('channelTitle') || '' };
+  const data = { kind: 'alexandria-setup', version: 1, apiId, apiHash, channelId: String(channelId), channelTitle: core.settings.get('channelTitle') || '' };
   fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2));
   return { ok: true, file: r.filePath };
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────
+
+const SUPPORTED = ['cbz', 'cbr', 'cb7', 'cbt', 'zip', 'rar', '7z', 'tar', 'pdf', 'epub', 'mobi', 'prc', 'azw', 'azw3', 'kf8', 'fb2'];
 
 function registerIpc() {
   const handle = (ch, fn) => core.handle(ch, fn);
@@ -542,168 +613,51 @@ function registerIpc() {
   handle('catalog:publish', () => store.publishNow());
   handle('catalog:resolveConflict', (choice) => store.resolveConflict(choice));
 
+  handle('import:pickFiles', async () => {
+    const r = await dialog.showOpenDialog(core.win, { title: 'Escolher HQs e livros', defaultPath: core.settings.get('lastFolder') || undefined, properties: ['openFile', 'multiSelections'], filters: [{ name: 'HQs e livros', extensions: SUPPORTED }, { name: 'Todos os arquivos', extensions: ['*'] }] });
+    return r.canceled ? [] : r.filePaths;
+  });
   handle('import:pickFolder', async () => {
-    const r = await dialog.showOpenDialog(core.win, { title: 'Escolher a pasta do curso', defaultPath: core.settings.get('lastFolder') || undefined, properties: ['openDirectory'] });
-    return r.canceled ? null : r.filePaths[0];
+    const r = await dialog.showOpenDialog(core.win, { title: 'Escolher uma pasta (com HQs, livros ou páginas soltas)', defaultPath: core.settings.get('lastFolder') || undefined, properties: ['openDirectory', 'multiSelections'] });
+    return r.canceled ? [] : r.filePaths;
   });
-  handle('import:start', async (folder) => ({ ok: true, draft: await startImport(folder) }));
-  handle('import:current', () => publicDraft());
-  handle('import:cancel', () => { cancelImport(); covers.cleanSuggestions(suggestionsDir()); return { ok: true }; });
-  // Mexeu à mão: "Desfazer sugestões" sairia junto com o seu trabalho, então deixa de existir
-  handle('import:ops', (ops) => { const s = requireSession(); const r = applyOps(s.draft, ops); s.before = null; return { ok: true, ...r, draft: publicDraft() }; });
-  handle('import:meta', (patch) => {
+  handle('import:add', async (paths) => ({ ok: true, state: await addToImport(paths) }));
+  handle('import:state', () => publicState());
+  handle('import:clear', () => { clearImport(); return { ok: true }; });
+  handle('import:remove', (ids) => {
     const s = requireSession();
-    const clean = cleanMeta(patch);
-    Object.assign(s.draft, clean);
-    s.edited = new Set([...(s.edited || []), ...Object.keys(clean)]);
-    return { ok: true, draft: publicDraft() };
+    s.drafts = s.drafts.filter((d) => !ids.includes(d.id));
+    if (!s.drafts.length && !s.scan) { session = null; }
+    cleanCovers();
+    return { ok: true, state: publicState() };
   });
-  handle('import:suggest', async (opts) => ({ ok: true, draft: await suggest(opts || {}) }));
+  handle('import:update', (id, patch) => { updateDraft(id, patch); return { ok: true, state: publicState() }; });
+  handle('import:bulk', (ids, patch) => { for (const id of ids) updateDraft(id, patch); return { ok: true, state: publicState() }; });
+  handle('import:setCover', async (id, source) => {
+    const d = draftById(id);
+    if (source?.kind === 'remove') d.cover = null;
+    else { const c = await coverFrom(source); if (!c) return { ok: false, canceled: true }; d.cover = c; }
+    cleanCovers();
+    return { ok: true, state: publicState() };
+  });
+  handle('import:suggest', async (ids) => ({ ok: true, state: await suggest(ids) }));
   handle('import:stopSuggest', () => { session?.claudeAc?.abort(); return { ok: true }; });
-  handle('import:answer', (qid, i) => ({ ok: true, draft: answerQuestion(qid, i) }));
-  handle('import:undoSuggestion', () => ({ ok: true, draft: undoSuggestion() }));
-  handle('import:setCover', (hash) => { const s = requireSession(); s.coverPicked = true; s.cover = hash ? s.covers.find((c) => c.hash === hash) || null : null; return { ok: true, draft: publicDraft() }; });
-  handle('import:coverFromFile', async () => {
-    const s = requireSession();
-    const r = await dialog.showOpenDialog(core.win, { title: 'Escolher imagem de capa', properties: ['openFile'], filters: [{ name: 'Imagens', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'] }] });
-    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
-    const c = await covers.prepareLocalImage(r.filePaths[0], suggestionsDir());
-    if (!s.covers.some((x) => x.hash === c.hash)) s.covers.unshift(c);
-    s.cover = c;
-    s.coverPicked = true;
-    return { ok: true, draft: publicDraft() };
-  });
-  handle('import:commit', () => commitImport());
-  handle('import:openSource', (rel) => {
-    const s = requireSession();
-    const p = path.join(s.draft.sourcePath, ...String(rel || '').split('/'));
-    if (!p.startsWith(s.draft.sourcePath)) return { ok: false };
-    shell.showItemInFolder(p);
-    return { ok: true };
-  });
+  handle('import:commit', (ids) => commitImport(ids));
+  handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 
-  // ── Ferramentas da revisão ──
-  const workDir = () => userDir('preparados', session?.id || 'x');
-  const lessonOf = (lessonId) => {
-    const s = requireSession();
-    s.before = null; // ferramenta usada: o "Desfazer sugestões" não pode apagar o que ela fez
-    for (const m of s.draft.modules) { const l = m.lessons.find((x) => x.id === lessonId); if (l) return l; }
-    throw userError('A aula não foi encontrada.', 'NOT_FOUND');
-  };
-  const busy = (message) => core.send('busy', message ? { message } : null);
-  const generatedItem = (kind, title, file) => ({ id: crypto.randomUUID(), kind, title, rel: '', path: file, size: fs.statSync(file).size, ext: path.extname(file).slice(1).toLowerCase(), generated: true, subtitles: [] });
+  handle('meta:lookup', (query) => lookup(query));
 
-  handle('tool:addFiles', async (lessonId) => {
-    lessonOf(lessonId);
-    const r = await dialog.showOpenDialog(core.win, { title: 'Adicionar arquivos à aula', defaultPath: session.draft.sourcePath, properties: ['openFile', 'multiSelections'] });
-    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
-    const items = await fillDraftTexts(r.filePaths.map((p) => draftItemFromPath(p, session.draft.sourcePath)).filter(Boolean));
-    if (!items.length) return { ok: false, error: 'Esses arquivos são de sistema e não entram no curso.' };
-    applyOps(session.draft, [{ op: 'addItems', lessonId, items }]);
-    return { ok: true, added: items.length, draft: publicDraft() };
-  });
-  handle('tool:includeIgnored', async (rel, lessonId) => {
-    const s = requireSession();
-    const p = path.join(s.draft.sourcePath, ...String(rel).split('/'));
-    if (!p.startsWith(s.draft.sourcePath) || !fs.existsSync(p)) throw userError('O arquivo não foi encontrado na pasta.', 'NOT_FOUND');
-    lessonOf(lessonId);
-    const [item] = await fillDraftTexts([draftItemFromPath(p, s.draft.sourcePath, true)].filter(Boolean));
-    if (!item) throw userError('Esse arquivo é de sistema e não entra no curso.', 'JUNK');
-    applyOps(s.draft, [{ op: 'addItems', lessonId, items: [item] }]);
-    s.draft.ignored = (s.draft.ignored || []).filter((i) => i.rel !== rel);
-    return { ok: true, draft: publicDraft() };
-  });
-  handle('tool:zip', async (lessonId, itemIds, name) => {
-    const l = lessonOf(lessonId);
-    const items = l.items.filter((it) => itemIds.includes(it.id) && it.path);
-    if (!items.length) throw userError('Escolha pelo menos um arquivo.', 'EMPTY');
-    busy(`Compactando ${items.length} ${items.length === 1 ? 'item' : 'itens'}…`);
-    try {
-      const out = path.join(workDir(), `${tools.safeFile(name || l.title)}.zip`);
-      const r = await tools.zipPaths(items.map((it) => it.path), out, { onProgress: ({ fraction }) => busy(`Compactando… ${Math.round(fraction * 100)}%`) });
-      applyOps(session.draft, [{ op: 'replaceItems', lessonId, itemIds: items.map((i) => i.id), item: { ...generatedItem('file', name || l.title, r.file), bundle: false } }]);
-      return { ok: true, files: r.files, size: r.size, draft: publicDraft() };
-    } finally { busy(null); }
-  });
-  handle('tool:pdf', async (lessonId, itemIds, mode) => {
-    const l = lessonOf(lessonId);
-    busy('Gerando o PDF…');
-    try {
-      if (mode === 'images') {
-        const imgs = l.items.filter((it) => itemIds.includes(it.id) && it.kind === 'image');
-        if (!imgs.length) throw userError('Escolha as imagens.', 'EMPTY');
-        const out = path.join(workDir(), `${tools.safeFile(l.title)} (imagens).pdf`);
-        await tools.imagesToPdf(imgs.map((i) => i.path), out, workDir(), { title: `${l.title} (imagens)` });
-        applyOps(session.draft, [{ op: 'replaceItems', lessonId, itemIds: imgs.map((i) => i.id), item: generatedItem('pdf', `${l.title} (imagens)`, out) }]);
-        return { ok: true, draft: publicDraft() };
-      }
-      if (mode === 'description') {
-        if (!l.text) throw userError('A aula não tem descrição.', 'EMPTY');
-        const out = path.join(workDir(), `${tools.safeFile(l.title)}.pdf`);
-        await tools.markdownToPdf(l.text, l.title, out, workDir());
-        applyOps(session.draft, [{ op: 'addItems', lessonId, items: [generatedItem('pdf', l.title, out)] }]);
-        return { ok: true, draft: publicDraft() };
-      }
-      // Cada página/texto escolhido vira um PDF no lugar dele
-      const targets = l.items.filter((it) => itemIds.includes(it.id) && (it.kind === 'text' || /^(html?|mhtml|mht)$/.test(it.ext || '')));
-      if (!targets.length) throw userError('Escolha páginas HTML ou textos.', 'EMPTY');
-      for (const [i, it] of targets.entries()) {
-        busy(targets.length > 1 ? `Gerando o PDF ${i + 1} de ${targets.length}…` : 'Gerando o PDF…');
-        const out = path.join(workDir(), `${tools.safeFile(it.title || l.title)}-${i + 1}.pdf`);
-        if (it.path && /^(html?|mhtml|mht)$/.test(it.ext || '')) await tools.htmlFileToPdf(it.path, out);
-        else await tools.markdownToPdf(it.text || '', it.title || l.title, out, workDir());
-        applyOps(session.draft, [{ op: 'replaceItems', lessonId, itemIds: [it.id], item: generatedItem('pdf', it.title || l.title, out) }]);
-      }
-      return { ok: true, count: targets.length, draft: publicDraft() };
-    } finally { busy(null); }
-  });
-  handle('tool:allHtmlToPdf', async () => {
-    const s = requireSession();
-    const targets = s.draft.modules.flatMap((m) => m.lessons.flatMap((l) => l.items.filter((it) => /^(html?|mhtml|mht)$/.test(it.ext || '') && it.path).map((it) => ({ l, it }))));
-    if (!targets.length) throw userError('Não há páginas HTML no curso.', 'EMPTY');
-    s.before = null;
-    let failed = 0;
-    try {
-      for (const [i, { l, it }] of targets.entries()) {
-        busy(`Transformando páginas em PDF… ${i + 1} de ${targets.length}`);
-        const out = path.join(workDir(), `${tools.safeFile(it.title || l.title)}-${i + 1}.pdf`);
-        try {
-          await tools.htmlFileToPdf(it.path, out);
-          applyOps(s.draft, [{ op: 'replaceItems', lessonId: l.id, itemIds: [it.id], item: generatedItem('pdf', it.title || l.title, out) }]);
-        } catch { failed++; }
-      }
-    } finally { busy(null); }
-    return { ok: true, count: targets.length - failed, failed, draft: publicDraft() };
-  });
-
-  handle('course:addFiles', async (id, lessonId) => {
-    const c = store.getCourse(id);
-    if (!c || !findLesson(c, lessonId)) throw userError('A aula não foi encontrada.', 'NOT_FOUND');
-    const r = await dialog.showOpenDialog(core.win, { title: 'Adicionar arquivos à aula', defaultPath: sources[id] || undefined, properties: ['openFile', 'multiSelections'] });
-    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
-    const draftItems = r.filePaths.map((p) => draftItemFromPath(p, sources[id] || '')).filter(Boolean);
-    const items = draftItems.map((it) => ({ id: it.id, kind: it.kind, title: it.title, file: null, text: it.kind === 'text' ? '' : '', durationSec: 0, source: it.rel || '' }));
-    // Textos (html, md, txt) entram já como texto; o resto vai para a fila
-    for (const [i, it] of draftItems.entries()) if (it.kind === 'text') items[i].text = await require('./richtext').fileToMarkdown(it.path).catch(() => '');
-    store.editCourse(id, (copy) => applyOps(copy, [{ op: 'addItems', lessonId, items }]));
-    const l = findLesson(store.getCourse(id), lessonId).lesson;
-    const jobs = draftItems.filter((it) => it.kind !== 'text').map((it) => ({ kind: it.kind === 'video' ? 'video' : 'file', file: it.path, size: it.size, target: { courseId: id, lessonId, itemId: it.id }, label: `${c.title} — ${l.title}` }));
-    if (jobs.length) queue.add(jobs);
-    return { ok: true, added: items.length, queued: jobs.length };
-  });
-
-  handle('course:update', (id, patch) => ({ ok: true, course: store.updateCourse(id, cleanMeta(patch)) }));
-  handle('course:ops', (id, ops, opts) => courseOps(id, ops, opts || {}));
-  handle('course:delete', (id, opts) => deleteCourse(id, opts || {}));
-  handle('course:setCover', (id, source) => setCourseCover(id, source));
-  handle('course:pickCover', async (id) => {
-    const r = await dialog.showOpenDialog(core.win, { title: 'Escolher imagem de capa', properties: ['openFile'], filters: [{ name: 'Imagens', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'] }] });
-    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
-    return setCourseCover(id, { kind: 'file', path: r.filePaths[0] });
-  });
-  handle('course:retryPending', (id) => retryPending(id));
-  handle('course:source', (id) => ({ ok: true, path: sources[id] || null, exists: !!(sources[id] && fs.existsSync(sources[id])) }));
-  handle('course:openSource', (id) => { if (sources[id] && fs.existsSync(sources[id])) shell.openPath(sources[id]); return { ok: true }; });
+  handle('work:update', (id, patch) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch)) }));
+  handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean); return { ok: true }; });
+  handle('work:setCover', (id, source) => setWorkCover(id, source));
+  handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
+  handle('work:retry', (ids) => retryPending(ids));
+  handle('work:replaceFile', (id) => replaceFile(id));
+  handle('work:suggest', (id) => suggestForWork(id));
+  handle('work:stopSuggest', () => { workClaudeAc?.abort(); return { ok: true }; });
+  handle('work:source', (id) => ({ ok: true, path: sources[id]?.path || null, exists: !!(sources[id] && fs.existsSync(sources[id].path)) }));
+  handle('work:revealSource', (id) => { if (sources[id] && fs.existsSync(sources[id].path)) shell.showItemInFolder(sources[id].path); return { ok: true }; });
+  handle('series:setInfo', (name, info) => { store.setSeriesInfo(name, info); return { ok: true }; });
 
   handle('claude:find', () => ({ ok: true, path: claudeExe() || null, version: claudeExe() ? claude.claudeVersion(claudeExe()) : null }));
   handle('claude:pick', async () => {
@@ -712,8 +666,7 @@ function registerIpc() {
     core.settings.set({ claudePath: r.filePaths[0] });
     return { ok: true, path: r.filePaths[0], version: claude.claudeVersion(r.filePaths[0]) };
   });
-
-  handle('media:limits', () => ({ ok: true, premium: isPremium(), limitBytes: uploadLimit(isPremium()), settings: convertSettings() }));
+  handle('limits', () => ({ ok: true, premium: isPremium(), limitBytes: uploadLimit(isPremium()), kinds: KIND_LABEL, formats: FORMAT_LABEL }));
 
   handle('queue:list', () => queue.list());
   handle('queue:cancel', (id) => { queue.cancel(id); return { ok: true }; });
@@ -731,14 +684,13 @@ app.whenReady().then(async () => {
   core.init();
   const ud = app.getPath('userData');
   sources = readJson(path.join(ud, 'sources.json'), {});
-  covers.cleanSuggestions(path.join(ud, 'sugestoes'));
   store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId') });
-  queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, getSettings: convertSettings, isPremium, captionFor });
+  queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, isPremium, captionFor });
 
   store.on('catalog', (c) => core.send('catalog', c));
   store.on('status', (s) => core.send('catalog:status', s));
-  store.on('conflict', () => core.notify('O catálogo mudou em outro computador', 'Abra o Pergamus Admin para escolher qual versão manter.'));
-  store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'curso do catálogo do canal foi ignorado', 'cursos do catálogo do canal foram ignorados')} por estar com problema.`));
+  store.on('conflict', () => core.notify('O catálogo mudou em outro computador', 'Abra o Alexandria Admin para escolher qual versão manter.'));
+  store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'obra do catálogo do canal foi ignorada', 'obras do catálogo do canal foram ignoradas')} por estar com problema.`));
   queue.on('job', (j) => core.send('queue:job', j));
   queue.on('removed', (id) => core.send('queue:removed', id));
   queue.on('reset', (jobs) => core.send('queue:reset', jobs));
@@ -750,7 +702,7 @@ app.whenReady().then(async () => {
   queue.on('done', () => { doneInBatch++; });
   queue.on('failed', (job) => core.notify('Um envio falhou', `${job.label}: ${job.error}`));
   queue.on('idle', () => {
-    if (doneInBatch) core.notify('Envios concluídos', `${plural(doneInBatch, 'arquivo enviado', 'arquivos enviados')} e publicado${doneInBatch === 1 ? '' : 's'} no catálogo.`);
+    if (doneInBatch) core.notify('Envios concluídos', `${plural(doneInBatch, 'obra enviada e publicada', 'obras enviadas e publicadas')} no catálogo.`);
     doneInBatch = 0;
   });
 
@@ -763,6 +715,8 @@ app.whenReady().then(async () => {
 
   registerIpc();
   core.createWindow();
+  core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
+  imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
   core.win.on('close', (e) => {
     if (quitConfirmed || core.quitting || !queue.isBusy()) return;
     e.preventDefault();
@@ -773,20 +727,21 @@ app.whenReady().then(async () => {
       defaultId: 0,
       cancelId: 0,
       title: 'Envio em andamento',
-      message: `${plural(n, 'arquivo ainda está', 'arquivos ainda estão')} na fila de envio.`,
+      message: `${plural(n, 'obra ainda está', 'obras ainda estão')} na fila de envio.`,
       detail: 'Se fechar agora, o envio atual é interrompido e pode ser retomado depois (ele recomeça do início).',
     }).then(({ response }) => {
       if (response === 1) { quitConfirmed = true; core.win.close(); }
     });
   });
   if (store.catalog) core.send('catalog', store.catalog);
-  core.start().catch(() => {});
+  await core.start().catch(() => {});
 });
 
 app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
-  cancelImport();
+  clearImport();
   queue?.flush();
+  imaging?.destroy();
   core.shutdown();
 });

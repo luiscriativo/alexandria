@@ -1,77 +1,122 @@
-// Pergamus Admin — interface de cadastro de cursos.
-import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, colorFor, initials, confirmDialog, watchTheme, isTyping, extLink } from './shared/ui.js';
-import { credentialsForm, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
-import { initUpdates, updateBanner, updateSettingsRow } from './shared/update.js';
+// Alexandria Admin — interface de catalogação.
+import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, telegramMessageUrl } from './shared/ui.js';
+import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
+import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsView } from './shared/diagnostics.js';
-import { formatBytes, formatDuration, plural } from './shared/format.js';
-import { searchCourses, sortKey, catalogStats, courseStats, categories, filterByCategory } from './shared/catalog-view.js';
-import { S, api, go, setNavigate, coverEl, courseJobs, filesFromDrop } from './state.js';
-import { importView, startImport, pickAndImport, onDraftEvent, onClaudeProgress, onImportProgress } from './import-view.js';
-import { courseView } from './course-view.js';
+import { formatBytes, plural } from './shared/format.js';
+import { coverEl, barcode, clockEl, relativeTime } from './shared/widgets.js';
+import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize } from './shared/catalog-view.js';
+import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
+import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder } from './import-view.js';
 import { queueView } from './queue-view.js';
+import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 const root = document.getElementById('app');
-let current = null; // tela atual: { el, title, refresh?, updateJob? }
-let welcomeStep = null;
-let welcomeLogin = null;
-let query = '';
-let category = '';
-let sort = 'recent';
+let current = null; // tela atual: { el, refresh?, updateJob? }
+let codes = new Map();
 
 // ── Navegação ────────────────────────────────────────────────────────────
 
 setNavigate(async (name, params = {}) => {
   S.view = { name, params };
-  renderMain();
+  renderContent();
+  root.querySelector('.content')?.scrollTo(0, 0);
   return true;
 });
 
-function rail() {
+const withInspector = () => ['library', 'import'].includes(S.view.name);
+
+// ── Estrutura da janela ──────────────────────────────────────────────────
+
+function sidebar() {
+  const st = S.tg || {};
+  const stats = catalogStats(S.catalog);
   const q = S.queueSummary || {};
-  const item = (name, label, ic, count, err) => h(`button.rail-btn${S.view.name === name || (name === 'courses' && S.view.name === 'course') ? '.active' : ''}`, { title: label, 'aria-label': label, onclick: () => go(name) },
-    icon(ic), count ? h(`span.rail-count${err ? '.err' : ''}`, String(count > 99 ? '99+' : count)) : null);
-  const u = S.tg?.user;
-  return h('nav.rail', { 'aria-label': 'Menu' },
-    h('div.rail-top', h('img.app-logo', { src: '../../assets/icon-256.png', alt: 'Pergamus Admin' })),
-    item('courses', 'Cursos', 'grid'),
-    item('import', S.draft ? 'Importação em andamento' : 'Importar curso', 'folder-open', S.draft ? '•' : 0),
-    item('queue', 'Fila de envio', 'cloud-upload', q.active || q.errors || q.interrupted, !q.active && (q.errors || q.interrupted)),
-    h('div.spacer'),
-    syncDot(),
-    item('diagnostics', 'Diagnóstico', 'stethoscope'),
-    item('settings', 'Configurações', 'settings'),
-    u ? h('div.rail-av', { title: `${u.name} · ${S.tg?.channel?.title || S.tg?.channelTitle || 'sem canal'}`, style: { background: colorFor(u.name) } }, initials(u.name)) : null);
+  const nDrafts = S.imp?.drafts?.length || 0;
+  const nav = [
+    ['library', 'Acervo', 'library', stats.works || null],
+    ['import', 'Importar', 'file-in', nDrafts || null],
+    ['queue', 'Fila de envio', 'cloud-upload', q.active || q.errors || q.interrupted || null],
+    ['series', 'Séries', 'layers', stats.series || null],
+  ];
+  const online = st.state === 'ready' && st.channel;
+  return h('aside.sidebar',
+    h('div.brand-block', h('img.app-logo', { src: '../../assets/icon-256.png', alt: '' }),
+      h('div', h('div.brand-name', 'ALEXANDRIA'), h('div.brand-sub', 'Admin · catalogação', h('br'), 'de HQs & livros'))),
+    h('div.status-box',
+      h('div.row', h('span', 'Canal do acervo'), h('span', '———')),
+      h('div.v.ellipsis', st.channelTitle || st.channel?.title || 'Sem canal'),
+      h('div.row', h('span', 'Conexão'), h('span.row', { style: { gap: '6px' } }, h('span.v', online ? (st.channel.canPost ? 'OK' : 'Sem permissão') : st.state === 'connecting' ? 'Conectando' : 'Offline'), h(`span.led.${online ? (st.channel.canPost ? 'ok' : 'error') : st.state === 'connecting' ? 'busy' : 'warn'}`)))),
+    h('div.scroll',
+      h('div.nav-label', 'Navegação'),
+      h('nav', nav.map(([key, label, ic, count]) => h(`button${S.view.name === key ? '.active' : ''}`, { onclick: () => go(key) }, icon(ic), label,
+        count ? h(`span.count${key === 'queue' && !q.active && (q.errors || q.interrupted) ? '.err' : ''}`, String(count)) : null))),
+      h('div.nav-label', { style: { marginTop: '14px' } }, 'Atalhos'),
+      h('div.recent',
+        h('button', { onclick: pickFiles }, h('span', 'Importar arquivos…')),
+        h('button', { onclick: pickFolder }, h('span', 'Importar pasta…')))),
+    h('div.sys-panel', { id: 'sys-panel' }, sysPanelContent()),
+    h('div.side-foot', versionLabel(S.info.version), h('span.spacer'),
+      button('', { kind: 'ghost', size: 'small', iconName: 'stethoscope', title: 'Diagnóstico', onClick: () => go('diagnostics') }),
+      button('', { kind: 'ghost', size: 'small', iconName: 'settings', title: 'Configurações', onClick: () => go('settings') })));
 }
 
-function syncDot() {
+const SYNC = {
+  synced: ['ok', 'Publicado'], pending: ['busy', 'Em instantes'], publishing: ['busy', 'Publicando'], error: ['error', 'Falhou'], offline: ['error', 'Offline'],
+  conflict: ['warn', 'Conflito'], empty: ['warn', 'Vazio'], loading: ['busy', 'Carregando'], idle: ['warn', '—'],
+};
+
+function sysPanelContent() {
+  const stats = catalogStats(S.catalog);
   const st = S.catStatus || {};
-  const map = {
-    synced: ['ok', `Catálogo publicado${st.publishedAt ? ` às ${new Date(st.publishedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}`],
-    pending: ['busy', 'Publicando em instantes'], publishing: ['busy', 'Publicando o catálogo…'],
-    error: ['error', `Falha ao publicar: ${st.error || ''}`], offline: ['error', 'Sem conexão — as alterações ficam guardadas'],
-    conflict: ['warn', 'Conflito: o catálogo mudou em outro computador'], empty: ['warn', 'O canal ainda não tem catálogo'],
-    loading: ['busy', 'Carregando o catálogo…'], idle: ['warn', 'Não conectado'],
-  }[st.state] || ['warn', st.state || ''];
-  return h('button.rail-btn.sync-dot', { title: map[1], 'aria-label': map[1], onclick: () => go('diagnostics') }, h(`span.led.${map[0]}`));
+  const [led, label] = SYNC[st.state] || ['warn', st.state || '—'];
+  return [
+    h('div', 'Painel do sistema'),
+    h('div.row', h('span', 'Obras'), h('span.v', stats.works.toLocaleString('pt-BR'))),
+    h('div.row', h('span', 'No canal'), h('span.v', formatBytes(stats.bytes))),
+    h('div.row', h('span', 'Sem arquivo'), h('span.v', String(stats.pending))),
+    h('div.row', h('span', 'Catálogo'), h('span.v', st.state === 'synced' && st.publishedAt ? relativeTime(st.publishedAt) : label), h(`span.led.${led}`)),
+  ];
 }
 
-function render() {
-  if (needsWelcome()) { renderWelcome(); return; }
-  welcomeLogin?.dispose();
-  welcomeLogin = null;
-  clear(root, rail(), h('div.main', h('div.main-top'), h('div.banners'), h('div.scroll')));
-  renderMain();
+function topbar() {
+  const input = h('input.input', { type: 'search', placeholder: 'Buscar no acervo: título, série, autor, editora, ano…', value: S.query, 'aria-label': 'Buscar no acervo' });
+  let t;
+  input.addEventListener('input', () => {
+    clearTimeout(t);
+    t = setTimeout(() => { S.query = input.value; if (S.view.name !== 'library') go('library'); else renderContent({ keepTop: true }); }, 160);
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; S.query = ''; renderContent({ keepTop: true }); } });
+  return h('header.topbar', clockEl(),
+    h('div.input-wrap.search.no-drag', icon('search'), input),
+    h('span.spacer'),
+    busyButton('', { kind: 'ghost', size: 'small', iconName: 'refresh', title: 'Recarregar o catálogo do canal' }, async () => {
+      const r = await api.catalog.reload();
+      if (r?.error) toast('error', r.error); else toast('success', 'Catálogo recarregado.');
+    }));
 }
 
-function refreshRail() {
-  const old = root.querySelector('.rail');
-  if (old) old.replaceWith(rail());
+function statusbar() {
+  const st = S.tg || {};
+  const stats = catalogStats(S.catalog);
+  const q = S.queueSummary || {};
+  const cs = S.catStatus || {};
+  const [led, label] = SYNC[cs.state] || ['warn', cs.state || '—'];
+  return h('footer.statusbar',
+    h('span', 'Canal ', h('b', st.channelTitle || '—')),
+    h('span', 'Catálogo ', h('b', S.catalog ? `rev. ${Math.max(S.catalog.revision || 0, cs.revision || 0)}` : '—')),
+    h('span', h('b', stats.works.toLocaleString('pt-BR')), ' obras'),
+    h('span.sep'),
+    q.active ? h('span', 'Envios ', h('b', `${q.active} · ${Math.round((q.overall || 0) * 100)}%`)) : null,
+    q.errors || q.interrupted ? h('span', h('b', String(q.errors + q.interrupted)), ' com problema') : null,
+    h('span.row', { style: { gap: '6px' } }, 'Publicação ', h('b', label), h(`span.led.${led}`)));
 }
 
 function bannersEl() {
   const host = h('div.banners');
   host.append(updateBanner());
   const st = S.catStatus || {};
+  const tg = S.tg || {};
   if (st.conflict) {
     host.append(banner('warn', 'O catálogo foi alterado em outro computador',
       `O canal está na revisão ${st.conflict.remoteRevision} e as suas alterações partiram da ${st.conflict.localRevision}. Escolha qual manter.`,
@@ -83,7 +128,9 @@ function bannersEl() {
   } else if (st.state === 'error' && st.error) {
     host.append(banner('error', 'Não foi possível publicar o catálogo', st.error, busyButton('Publicar agora', { size: 'small', iconName: 'refresh' }, async () => { await api.catalog.publish(); })));
   }
-  if (S.tg?.channel && !S.tg.channel.canPost) {
+  if (tg.state === 'logged-out') host.append(banner('warn', 'Conta do Telegram desconectada', 'Entre de novo para publicar no canal.', button('Entrar', { size: 'small', kind: 'primary', onClick: () => go('settings', { section: 'telegram' }) })));
+  else if (tg.channelError) host.append(banner('error', 'O canal do acervo não abriu', tg.channelError, button('Escolher canal', { size: 'small', onClick: () => go('settings', { section: 'telegram' }) })));
+  if (tg.channel && !tg.channel.canPost) {
     host.append(banner('error', 'Esta conta não pode publicar no canal', 'Use uma conta administradora do canal, ou escolha outro canal.', button('Escolher canal', { size: 'small', onClick: () => go('settings', { section: 'telegram' }) })));
   }
   return host;
@@ -95,304 +142,415 @@ async function resolveConflict(choice) {
   if (r?.error) toast('error', r.error);
 }
 
-function renderMain() {
-  const main = root.querySelector('.main');
-  if (!main) return;
-  refreshRail();
-  const views = { courses: coursesView, import: importView, course: () => courseView(S.view.params), queue: queueView, settings: settingsView, diagnostics: diagView };
-  current = (views[S.view.name] || coursesView)();
-  const top = main.querySelector('.main-top');
-  const back = current.back ? button('', { kind: 'ghost', iconName: 'arrow-left', title: 'Voltar', onClick: () => go(current.back) }) : null;
-  clear(top, back, h('div.top-title.ellipsis', current.title), h('span.spacer'), current.actions || null);
-  main.querySelector('.banners').replaceWith(bannersEl());
-  const scroll = main.querySelector('.scroll');
-  scroll.classList.toggle('flush', !!current.noScrollPad);
-  clear(scroll, current.el);
-  scroll.scrollTop = 0;
+function render() {
+  if (needsWelcome()) { renderWelcome(); return; }
+  welcomeLogin?.dispose();
+  welcomeLogin = null;
+  clear(root, h(`div.shell${withInspector() ? '.with-inspector' : ''}`,
+    sidebar(),
+    h('div.main', topbar(), h('div.banners'), h('main.content'), statusbar()),
+    withInspector() ? h('aside.inspector', { id: 'inspector' }) : null));
+  renderContent();
 }
 
-// ── Cursos ───────────────────────────────────────────────────────────────
-
-function courseStatus(c) {
-  const j = courseJobs(c.id);
-  const s = courseStats(c);
-  if (j.active) return h('span.badge.accent', icon('cloud-upload'), `enviando ${j.percent}%`);
-  if (j.errors) return h('span.badge.err', icon('alert'), plural(j.errors, 'falha', 'falhas'));
-  if (s.pending) return h('span.badge.warn', `${s.pending} pendente${s.pending > 1 ? 's' : ''}`);
-  return null;
+function renderContent({ keepTop = false } = {}) {
+  const content = root.querySelector('.content');
+  if (!content) { render(); return; }
+  if (withInspector() !== !!root.querySelector('#inspector')) { render(); return; }
+  const top = content.scrollTop;
+  codes = catalogCodes(works());
+  const views = { library: libraryView, import: () => ({ el: importView() }), queue: queueView, series: seriesView, settings: settingsView, diagnostics: diagView };
+  current = (views[S.view.name] || libraryView)();
+  clear(content, current.el);
+  if (keepTop) content.scrollTop = top;
+  root.querySelector('.banners')?.replaceWith(bannersEl());
+  refreshChrome();
+  renderInspector();
 }
 
-function courseCard(c) {
-  const status = courseStatus(c);
-  return h('button.course-card', { onclick: () => go('course', { id: c.id }), dataset: { id: c.id } },
-    h('div.cc-cover', coverEl(c), status ? h('div.cc-status', status) : null),
-    h('div.cc-body',
-      h('div.cc-title', c.title),
-      h('div.cc-sub.ellipsis', [c.author, c.category].filter(Boolean).join(' · ') || 'Sem autor'),
-      h('div.cc-meta.mono', courseMeta(c))));
+function refreshChrome() {
+  root.querySelector('.sidebar')?.replaceWith(sidebar());
+  root.querySelector('.statusbar')?.replaceWith(statusbar());
 }
 
-function courseMeta(c) {
-  const s = courseStats(c);
-  return `${plural(s.lessons, 'aula', 'aulas')}${s.durationSec ? ` · ${formatDuration(s.durationSec)}` : ''}`;
+let inspKey = '';
+function renderInspector({ force = false } = {}) {
+  const el = root.querySelector('#inspector');
+  if (!el) return;
+  const key = S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}:${workById(S.selected)?.updatedAt || ''}`;
+  // Não redesenha a ficha enquanto você digita nela (o estado chega a cada obra analisada)
+  if (!force && key.split(':').slice(0, 2).join(':') === inspKey.split(':').slice(0, 2).join(':') && el.contains(document.activeElement) && document.activeElement !== document.body) return;
+  inspKey = key;
+  const top = el.scrollTop;
+  const same = el.dataset.key === key.split(':').slice(0, 2).join(':');
+  el.dataset.key = key.split(':').slice(0, 2).join(':');
+  clear(el,
+    h('div.insp-head', h('span', S.view.name === 'import' ? 'Ficha da importação' : 'Ficha do registro'), h('span.spacer')),
+    S.view.name === 'import' ? draftInspector() : workInspector());
+  if (same) el.scrollTop = top;
 }
 
-function coursesView() {
-  const actions = button('Importar curso', { kind: 'primary', iconName: 'folder-open', onClick: pickAndImport });
-  const st = S.catStatus || {};
+setImportRepaint(() => {
+  if (S.view.name !== 'import') { refreshChrome(); return; }
+  const content = root.querySelector('.content');
+  if (!content) return;
+  const top = content.scrollTop;
+  clear(content, importView());
+  content.scrollTop = top;
+  refreshChrome();
+  renderInspector();
+});
+
+// ── Acervo ───────────────────────────────────────────────────────────────
+
+function visibleWorks() {
+  let list = searchWorks(works(), S.query);
+  list = filterWorks(list, { kind: S.filters.kind });
+  if (S.filters.status === 'pending') list = list.filter((w) => !w.file);
+  else if (S.filters.status === 'sending') list = list.filter((w) => { const j = jobForWork(w.id); return j && isActiveJob(j); });
+  else if (S.filters.status === 'problem') list = list.filter((w) => { const j = jobForWork(w.id); return !w.file && (!j || ['error', 'interrupted'].includes(j.stage)); });
+  else if (S.filters.status === 'nocover') list = list.filter((w) => !w.cover);
+  return sortWorks(list, S.filters.sort || 'recent');
+}
+
+function workRow(w) {
+  const check = h('input.check', { type: 'checkbox', checked: S.checked.has(w.id), onclick: (e) => e.stopPropagation(), onchange: (e) => { if (e.target.checked) S.checked.add(w.id); else S.checked.delete(w.id); renderContent({ keepTop: true }); } });
+  return h(`tr.clickable${S.selected === w.id ? '.selected' : ''}`, { dataset: { work: w.id }, onclick: () => select(w.id) },
+    h('td', check),
+    h('td.thumb', coverEl(w, imageUrl(w.cover), { label: false })),
+    h('td', h('div.t-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', subtitleOf(w))),
+    h('td', KIND_LABEL[w.kind]),
+    h('td.ellipsis', w.publisher || '—'),
+    h('td.mono', w.year || '—'),
+    h('td.mono', FORMAT_NAME[w.format] || w.format),
+    h('td.mono', w.file ? formatBytes(w.file.size) : '—'),
+    h('td', workStatus(w)));
+}
+
+function select(id) {
+  S.selected = id;
+  root.querySelectorAll('tr[data-work]').forEach((el) => el.classList.toggle('selected', el.dataset.work === id));
+  renderInspector({ force: true });
+}
+
+function libraryView() {
+  const all = works();
   if (!S.catalog) {
-    let el;
-    if (!S.tg?.channel) el = emptyState('link', 'Escolha o canal', 'Conecte a conta e escolha o canal privado onde ficam os cursos.', button('Configurar Telegram', { kind: 'primary', onClick: () => go('settings', { section: 'telegram' }) }));
-    else if (['loading', 'idle'].includes(st.state)) el = h('div.course-grid', [1, 2, 3, 4, 5, 6].map(() => h('div.skeleton', { style: { aspectRatio: '3 / 4.4' } })));
-    else el = emptyState('wifi-off', 'Catálogo indisponível', st.error || 'Não foi possível carregar o catálogo do canal.', busyButton('Tentar de novo', { kind: 'primary', iconName: 'refresh' }, () => api.catalog.reload()));
-    return { el, title: 'Cursos', actions };
+    const st = S.catStatus || {};
+    return { el: h('div.page', emptyState(st.state === 'loading' ? 'loader' : 'database', st.state === 'loading' ? 'Carregando o catálogo…' : 'Catálogo ainda não carregado', st.error || (S.tg?.state === 'ready' ? 'Escolha o canal do acervo em Configurações › Telegram.' : 'Conecte o Telegram para começar.'),
+      button('Configurações', { iconName: 'settings', onClick: () => go('settings', { section: 'telegram' }) }))) };
   }
-  const grid = h('div.course-grid');
-  const cards = new Map();
-  const statsEl = h('p.muted');
-  const catChips = h('div.cat-chips');
-  // Cabeçalho e categorias acompanham o catálogo (ele pode chegar do canal depois do cache)
-  const drawHead = () => {
-    const s = catalogStats(S.catalog);
-    statsEl.textContent = `${plural(s.courses, 'curso', 'cursos')} · ${plural(s.lessons, 'aula', 'aulas')}${s.bytes ? ` · ${formatBytes(s.bytes)} no canal` : ''}`;
-    const cats = categories(S.catalog.courses);
-    if (category && !cats.some((c) => c.name === category)) category = '';
-    catChips.style.display = cats.length < 2 ? "none" : "";
-    clear(catChips, [['', 'Todas']].concat(cats.map((c) => [c.name, c.name])).map(([k, label]) =>
-      h(`button.chip${category === k ? '.on' : ''}`, { onclick: (e) => { category = k; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('on', b === e.currentTarget)); fill(); } }, label)));
-  };
-  let lastSig = '';
-  // Aulas e duração mudam durante o envio: ficam fora da assinatura e são trocadas no próprio card
-  const gridSignature = () => (S.catalog?.courses || []).map((c) => [c.id, c.title, c.author, c.category, c.cover?.messageId, c.addedAt].join('|')).join('\n');
-  // Troca só o selo do card (enviando 40%, falhas, pendentes) e a linha de aulas, sem mexer na capa
-  const refreshCardStatus = (courseId) => {
-    const card = cards.get(courseId);
-    const c = S.catalog?.courses.find((x) => x.id === courseId);
-    if (!card || !c) return;
-    const meta = card.querySelector('.cc-meta');
-    if (meta && meta.textContent !== courseMeta(c)) meta.textContent = courseMeta(c);
-    const cover = card.querySelector('.cc-cover');
-    const status = courseStatus(c);
-    const old = cover.querySelector('.cc-status');
-    if (!status) { old?.remove(); return; }
-    const next = h('div.cc-status', status);
-    if (old) { if (old.innerHTML !== next.innerHTML) old.replaceWith(next); } else cover.append(next);
-  };
-  const fill = () => {
-    lastSig = gridSignature();
-    drawHead();
-    let list = filterByCategory(S.catalog.courses, category);
-    list = searchCourses(list, query);
-    list = sort === 'az' ? [...list].sort((a, b) => sortKey(a.title).localeCompare(sortKey(b.title), 'pt-BR'))
-      : [...list].sort((a, b) => (Date.parse(b.addedAt) || 0) - (Date.parse(a.addedAt) || 0));
-    cards.clear();
-    if (!S.catalog.courses.length) {
-      clear(grid, h('div.span-all', dropHint(true)));
-      return;
-    }
-    if (!list.length) { clear(grid, h('div.span-all', emptyState('search', 'Nada encontrado', 'Tente outra palavra ou outra categoria.'))); return; }
-    lazyFill(grid, list, (c) => { const el = courseCard(c); cards.set(c.id, el); return el; }, { batch: 40, scrollRoot: '.scroll' });
-  };
-  const search = h('input.input', { type: 'search', placeholder: 'Procurar curso, autor, tag…', value: query });
-  let typing = null;
-  search.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => { query = search.value; fill(); }, 150); });
-  const sortSeg = h('div.segmented', [['recent', 'Recentes'], ['az', 'A a Z']].map(([k, label]) => h(`button${sort === k ? '.active' : ''}`, { onclick: (e) => {
-    sort = k; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget)); fill();
-  } }, label)));
-  fill();
-  const el = h('div.stack',
-    h('div.page-head',
-      h('div', h('h1.display', 'Seus cursos'), statsEl),
-      h('span.spacer'), h('div.input-wrap.search', icon('search'), search), sortSeg),
-    catChips,
-    grid);
-  el.addEventListener('drop', (e) => { e.preventDefault(); document.body.classList.remove('dragging'); const p = filesFromDrop(e)[0]; if (p) startImport(p); });
-  return {
-    el, title: 'Cursos', actions,
-    // O catálogo muda a cada arquivo publicado: só redesenha a grade quando algo visível mudou
-    // (senão as capas eram recriadas e piscavam durante o envio)
-    refresh: () => {
-      const sig = gridSignature();
-      if (sig !== lastSig) { fill(); return; }
-      drawHead();
-      for (const c of S.catalog?.courses || []) refreshCardStatus(c.id);
-    },
-    updateJob: (job) => refreshCardStatus(job.target?.courseId),
-  };
+  if (!all.length) {
+    return { el: h('div.page', emptyState('archive', 'O acervo está vazio', 'Importe HQs e livros: o Admin lê os dados de cada arquivo, você revisa e envia para o canal.',
+      button('Importar arquivos', { kind: 'primary', iconName: 'file-in', onClick: pickFiles }), button('Importar pasta', { iconName: 'folder-open', onClick: pickFolder }))) };
+  }
+  const list = visibleWorks();
+  for (const id of [...S.checked]) if (!workById(id)) S.checked.delete(id);
+  const checked = [...S.checked];
+  const kinds = h('div.segmented', [['', 'Tudo'], ['comic', 'HQs'], ['book', 'Livros'], ['magazine', 'Revistas']].map(([k, label]) => h(`button${S.filters.kind === k ? '.active' : ''}`, { onclick: () => { S.filters.kind = k; renderContent(); } }, label)));
+  const status = h('select.facet', { onchange: (e) => { S.filters.status = e.target.value; renderContent(); } },
+    [['', 'Todas'], ['pending', 'Sem arquivo'], ['sending', 'Enviando'], ['problem', 'Com problema'], ['nocover', 'Sem capa']].map(([v, l]) => h('option', { value: v, selected: S.filters.status === v }, l)));
+  status.classList.toggle('on', !!S.filters.status);
+  const sort = h('select.facet', { onchange: (e) => { S.filters.sort = e.target.value; renderContent(); } },
+    [['recent', 'Mais recentes'], ['title', 'Título'], ['series', 'Série'], ['year', 'Ano']].map(([v, l]) => h('option', { value: v, selected: (S.filters.sort || 'recent') === v }, l)));
+  const allBox = h('input.check', { type: 'checkbox', checked: checked.length > 0 && list.every((w) => S.checked.has(w.id)), onchange: (e) => { if (e.target.checked) list.forEach((w) => S.checked.add(w.id)); else S.checked.clear(); renderContent({ keepTop: true }); } });
+  const body = h('tbody');
+  const table = h('table.data.works-table.fixed',
+    h('colgroup', [30, 46, null, 76, 150, 56, 72, 80, 112].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
+    h('thead', h('tr', h('th', allBox), h('th', ''), h('th', 'Obra'), h('th', 'Tipo'), h('th', 'Editora'), h('th', 'Ano'), h('th', 'Formato'), h('th', 'Tamanho'), h('th', 'Situação'))), body);
+  const page = h('div.page',
+    h('div.page-head', h('h1', 'Acervo'), h('span.count-label', `${plural(list.length, 'obra', 'obras')}${list.length !== all.length ? ` de ${all.length}` : ''}`), h('span.spacer'),
+      button('Importar', { kind: 'primary', iconName: 'file-in', onClick: pickFiles })),
+    h('div.filterbar', kinds, h('span.spacer'), h('span.label', 'Situação'), status, h('span.label', 'Ordem'), sort),
+    checked.length ? h('div.toolbar-row.selection',
+      h('b', `${checked.length} marcada(s)`),
+      button('Editar em lote', { iconName: 'edit', onClick: () => bulkWorks(checked) }),
+      checked.some((id) => !workById(id)?.file) ? busyButton('Reenviar os sem arquivo', { iconName: 'refresh' }, () => retry(checked)) : null,
+      button('Apagar', { kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks(checked) }),
+      h('span.spacer'),
+      button('Desmarcar', { kind: 'ghost', onClick: () => { S.checked.clear(); renderContent({ keepTop: true }); } })) : null,
+    list.length ? h('div.panel', table) : h('div.panel.pad', h('div.empty-line', icon('search'), 'Nenhuma obra com esses filtros.')));
+  lazyFill(body, list, workRow, { batch: 80, scrollRoot: root.querySelector('.content') });
+  page.addEventListener('dragover', (e) => e.preventDefault());
+  page.addEventListener('drop', (e) => { e.preventDefault(); addPaths(filesFromDrop(e)); });
+  return { el: page };
 }
 
-function dropHint(first) {
-  return h('div.dropzone.compact',
-    h('div.dz-icon', icon('folder-open')),
-    h('h2.display', first ? 'Importe o primeiro curso' : 'Importar curso'),
-    h('p.muted', 'Arraste a pasta do curso para esta janela, do jeito que ela veio. O Pergamus monta os módulos e as aulas e o Claude sugere capa e descrição.'),
-    button('Escolher pasta', { kind: 'primary', iconName: 'folder', onClick: pickAndImport }));
+async function retry(ids) {
+  const r = await api.work.retry(ids);
+  if (r?.error) { toast('error', r.error); return; }
+  if (r.queued) toast('success', `${plural(r.queued, 'obra voltou', 'obras voltaram')} para a fila de envio.`, { action: { label: 'Ver fila', run: () => go('queue') } });
+  if (r.missing?.length) toast('warn', `Arquivo original não encontrado neste computador: ${r.missing.slice(0, 5).join(', ')}${r.missing.length > 5 ? '…' : ''}. Use "Trocar arquivo" na ficha.`);
+  if (!r.queued && !r.missing?.length) toast('info', 'Nada para reenviar.');
+}
+
+async function removeWorks(ids) {
+  const list = ids.map(workById).filter(Boolean);
+  if (!list.length) return;
+  const del = h('input.check', { type: 'checkbox', checked: true });
+  const ok = await confirmDialog({
+    title: list.length === 1 ? `Apagar "${displayTitle(list[0])}"?` : `Apagar ${list.length} obras?`,
+    message: h('div.col', { style: { gap: '10px' } },
+      h('p.muted', 'Sai do catálogo e deixa de aparecer no Alexandria. O progresso de leitura de quem leu fica só no computador de cada um.'),
+      h('label.row', { style: { gap: '8px', cursor: 'pointer' } }, del, 'Apagar também os arquivos e as capas do canal')),
+    confirmLabel: 'Apagar', danger: true,
+  });
+  if (!ok) return;
+  const r = await api.work.remove(ids, { deleteMessages: del.checked });
+  if (r?.error) { toast('error', r.error); return; }
+  for (const id of ids) S.checked.delete(id);
+  if (ids.includes(S.selected)) S.selected = null;
+  toast('success', `${plural(r.removed, 'obra apagada', 'obras apagadas')}${r.deleted ? ` · ${plural(r.deleted, 'mensagem saiu', 'mensagens saíram')} do canal` : ''}.`);
+  if (r.error) toast('warn', `Algumas mensagens não saíram do canal: ${r.error}`);
+}
+
+function bulkWorks(ids) {
+  const fields = {};
+  const input = (key, attrs = {}) => (fields[key] = h('input.input', { type: 'text', ...attrs }));
+  fields.kind = h('select.input', h('option', { value: '' }, '— não mudar —'), Object.entries(KIND_LABEL).map(([k, l]) => h('option', { value: k }, l)));
+  const f = (label, el) => h('div.field', h('label', label), el);
+  return modal({
+    title: `Editar ${plural(ids.length, 'obra', 'obras')} de uma vez`, iconName: 'edit', wide: true,
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.small.muted', 'Só os campos preenchidos mudam; o resto fica como está em cada obra.'),
+      h('div.meta-form', f('Tipo', fields.kind), f('Série', input('series')), f('Editora', input('publisher')), f('Gênero', input('category')),
+        f('Autoria', input('authors', { placeholder: 'Separe com vírgulas' })), f('Arte', input('artists', { placeholder: 'Separe com vírgulas' })),
+        f('Ano', input('year', { type: 'number', min: 1450, max: 2100 })), f('Idioma (código)', input('language', { placeholder: 'pt' })))),
+    actions: [{ label: 'Cancelar', value: null }, { label: 'Aplicar', kind: 'primary', value: 'ok' }],
+  }).then(async (v) => {
+    if (v !== 'ok') return;
+    const patch = {};
+    for (const [k, el] of Object.entries(fields)) if (el.value.trim()) patch[k] = ['authors', 'artists'].includes(k) ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : el.value.trim();
+    if (!Object.keys(patch).length) return;
+    const r = await api.work.bulk(ids, patch);
+    if (r?.error) toast('error', r.error); else toast('success', 'Alterações aplicadas.');
+  });
+}
+
+// ── Ficha da obra (acervo) ───────────────────────────────────────────────
+
+const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
+const show = (v) => (Array.isArray(v) ? v.join(', ') : v === true ? 'sim' : v === false ? 'não' : v == null ? '' : String(v));
+
+async function suggestWork(w) {
+  const r = await api.work.suggest(w.id);
+  if (r?.error) { toast('error', r.error); return; }
+  if (r?.canceled) return;
+  const sug = r.suggestion;
+  const rows = Object.keys(FIELD_LABEL).filter((k) => k in sug && show(sug[k]) && show(sug[k]) !== show(w[k]) && !(k === 'kind' && !sug[k]));
+  if (!rows.length) { toast('info', `O Claude não achou nada para mudar.${sug.confidence ? ` (confiança ${sug.confidence})` : ''}`); return; }
+  const boxes = {};
+  const ok = await modal({
+    title: 'Sugestões do Claude', iconName: 'sparkles', wide: true,
+    body: h('div.col', { style: { gap: '10px' } },
+      h('p.small.muted', [r.summary, sug.note, `Confiança: ${sug.confidence}.`].filter(Boolean).join(' ')),
+      h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))),
+        h('tbody', rows.map((k) => h('tr', h('td', (boxes[k] = h('input.check', { type: 'checkbox', checked: !show(w[k]) || sug.confidence !== 'baixa' }))), h('td.label', FIELD_LABEL[k]), h('td.small.faint', show(w[k]) || '—'), h('td.small', show(sug[k]))))))),
+    actions: [{ label: 'Cancelar', value: false }, { label: 'Usar os marcados', kind: 'primary', value: true }],
+    dismissValue: false,
+  });
+  if (!ok) return;
+  const patch = {};
+  for (const k of rows) if (boxes[k].checked) patch[k] = sug[k];
+  if (!Object.keys(patch).length) return;
+  const res = await api.work.update(w.id, patch);
+  if (res?.error) toast('error', res.error); else toast('success', 'Dados atualizados.');
+}
+
+function workInspector() {
+  const w = workById(S.selected);
+  if (!w) {
+    const stats = catalogStats(S.catalog);
+    return h('div.insp-body',
+      h('div.empty-insp', icon('archive'), h('div.label', 'Nenhum registro selecionado'), h('p.small', 'Clique numa obra para ver e editar a ficha.')),
+      S.catalog ? h('div.panel.pad', h('dl.kv', [['Obras', stats.works], ['HQs', stats.comics + stats.manga], ['Revistas', stats.magazines], ['Livros', stats.books], ['Séries', stats.series], ['Editoras', stats.publishers], ['Sem arquivo', stats.pending], ['Volume', formatBytes(stats.bytes)]].flatMap(([k, v]) => [h('dt', k), h('dd.mono', String(v))]))) : null);
+  }
+  const job = jobForWork(w.id);
+  const save = async (patch) => {
+    const r = await api.work.update(w.id, patch);
+    if (r?.error) return r;
+    // A lista atualiza pela chegada do catálogo; a ficha fica como está
+    return r;
+  };
+  const form = metaForm({ meta: w, sources: w.sources || {}, onSave: save });
+  const lookup = lookupPanel({
+    query: () => { const cur = workById(w.id) || w; return { isbn: cur.isbn, title: cur.series && cur.kind !== 'book' ? `${cur.series} ${cur.number || ''}`.trim() : cur.title, authors: cur.authors, language: cur.language }; },
+    onApply: async (r, { cover }) => {
+      const res = await api.work.update(w.id, lookupPatch(r));
+      if (res?.error) { toast('error', res.error); return; }
+      if (cover && r.coverUrl) { const c = await api.work.setCover(w.id, { kind: 'url', url: r.coverUrl }); if (c?.error) toast('error', c.error); }
+      toast('success', 'Dados aplicados.');
+      renderInspector({ force: true });
+    },
+  });
+  const code = codes.get(w.id) || '';
+  return h('div.insp-body',
+    h('div.record-id', h('div', h('div.label', 'Código'), h('div.code', code)), barcode(code)),
+    h('div.insp-cover', coverEl(w, imageUrl(w.cover), { lazy: false })),
+    h('div.row.wrap', { style: { gap: '6px', justifyContent: 'center' } },
+      busyButton('Trocar capa', { size: 'small', iconName: 'image' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); })),
+    h('div.insp-title', displayTitle(w)),
+    h('div.insp-sub', subtitleOf(w)),
+    h('div.row.wrap', { style: { gap: '6px' } }, workStatus(w), h('span.badge.outline', KIND_LABEL[w.kind]), h('span.badge.outline', FORMAT_NAME[w.format] || w.format)),
+    job?.error ? h('div.banner.error', icon('alert'), h('div.text', job.error)) : null,
+    h('div.row.wrap', { style: { gap: '6px' } },
+      !w.file && !(job && isActiveJob(job)) ? busyButton('Reenviar', { size: 'small', iconName: 'refresh' }, () => retry([w.id])) : null,
+      busyButton('Trocar arquivo', { size: 'small', iconName: 'file-in' }, async () => { const r = await api.work.replaceFile(w.id); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'O novo arquivo entrou na fila de envio.'); }),
+      S.settings.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles' }, () => suggestWork(w)) : null,
+      button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks([w.id]) })),
+    h('div.insp-section', h('div.label', 'Arquivo no canal'),
+      h('div.kv-lines',
+        w.file ? h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.file.name }, w.file.name), S.tg?.channelId ? button('', { kind: 'ghost', size: 'small', iconName: 'external', title: 'Abrir a mensagem no Telegram', onClick: () => api.openExternal(telegramMessageUrl(S.tg.channelId, w.file.messageId)) }) : null)
+          : h('div.row', icon('alert'), job && isActiveJob(job) ? `Enviando… ${job.percent || 0}%` : 'Ainda sem arquivo no canal.'),
+        h('div.row', icon('info'), [FORMAT_NAME[w.format], w.pages ? `${w.pages} páginas` : '', w.file ? formatBytes(w.file.size) : ''].filter(Boolean).join(' · ')),
+        w.sourceName ? h('div.row', icon('folder'), h('span.ellipsis.grow', { title: w.sourceName }, `Original: ${w.sourceName}`), button('', { kind: 'ghost', size: 'small', iconName: 'folder-open', title: 'Mostrar o original na pasta (se estiver neste computador)', onClick: () => api.work.revealSource(w.id) })) : null,
+        h('div.row', icon('clock'), `Cadastrada ${relativeTime(Date.parse(w.addedAt))}`))),
+    h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
+    h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup));
+}
+
+// ── Séries ───────────────────────────────────────────────────────────────
+
+function seriesView() {
+  const list = seriesList(works());
+  const info = new Map((S.catalog?.series || []).map((s) => [normalize(s.name), s]));
+  const card = (s) => {
+    const i = info.get(s.key) || {};
+    const desc = h('textarea.input', { rows: 3, placeholder: 'Descrição da série (aparece no Alexandria)' }, i.description || '');
+    desc.addEventListener('change', async () => { const r = await api.series.setInfo(s.name, { description: desc.value, publisher: i.publisher || s.publisher }); if (r?.error) toast('error', r.error); else toast('success', 'Descrição salva.'); });
+    return h('div.panel.pad.series-edit',
+      h('div.series-edit-cover', coverEl(s.coverWork, imageUrl(s.cover), { label: false })),
+      h('div.col.grow', { style: { gap: '6px', minWidth: 0 } },
+        h('div.row', h('div.t-title.grow', s.name), h('span.count-label', `${plural(s.count, 'obra', 'obras')}${s.years ? ` · ${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''}`)),
+        h('div.small.muted', [s.publisher, KIND_LABEL[s.kind]].filter(Boolean).join(' · ')),
+        h('div.small.faint.ellipsis', s.works.map((w) => numberLabel(w) || displayTitle(w)).join(', ')),
+        desc));
+  };
+  return { el: h('div.page', h('div.page-head', h('h1', 'Séries'), h('span.count-label', plural(list.length, 'série', 'séries'))),
+    h('p.small.muted', 'As séries vêm do campo "Série" das obras. Aqui você escreve a descrição que aparece na página da série no Alexandria. Para renomear uma série, marque as obras no Acervo e use "Editar em lote".'),
+    list.length ? h('div.col', { style: { gap: '10px' } }, list.map(card)) : h('div.panel.pad', h('div.empty-line', icon('layers'), 'Nenhuma obra com série ainda.'))) };
 }
 
 // ── Configurações ────────────────────────────────────────────────────────
 
-function settingsView() {
-  const section = S.view.params?.section || 'general';
-  const nav = h('nav', [['general', 'Geral', 'settings'], ['telegram', 'Telegram', 'link'], ['claude', 'Claude', 'sparkles'], ['conversion', 'Conversão', 'refresh'], ['share', 'Configurar o Pergamus', 'file-out'], ['about', 'Sobre', 'info']].map(([k, label, ic]) =>
-    h(`button${section === k ? '.active' : ''}`, { onclick: () => { S.view = { name: 'settings', params: { section: k } }; renderMain(); } }, icon(ic), label)));
-  const body = { general: setGeneral, telegram: setTelegram, claude: setClaude, conversion: setConversion, share: setShare, about: setAbout }[section]();
-  return { el: h('div.settings', nav, body), title: 'Configurações' };
-}
-
-function settingRow(label, desc, control) { return h('div.setting-row', h('div.info', h('div.label', label), desc ? h('div.desc', desc) : null), control); }
+function setting(label, desc, control) { return h('div.setting-row', h('div.info', h('div.label', label), desc ? h('div.desc', desc) : null), control); }
 
 async function saveSetting(patch, msg = 'Salvo.') {
   const r = await api.settings.set(patch);
-  if (r?.error) { toast('error', r.error); return false; }
+  if (r?.error) { toast('error', r.error); return; }
   S.settings = r.settings;
   if (msg) toast('success', msg);
-  return true;
 }
 
-function segSetting(key, options, after) {
-  return h('div.segmented', options.map(([v, label, ic]) => h(`button${String(S.settings[key]) === String(v) ? '.active' : ''}`, { onclick: async (e) => {
-    [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget));
-    if (await saveSetting({ [key]: v })) after?.();
-  } }, ic ? icon(ic) : null, label)));
+function segmentedSetting(key, options) {
+  return h('div.segmented', options.map(([v, label, ic]) => h(`button${String(S.settings[key]) === String(v) ? '.active' : ''}`, {
+    onclick: async (e) => {
+      [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget));
+      await saveSetting({ [key]: v });
+    },
+  }, ic ? icon(ic) : null, label)));
 }
 
-function switchSetting(key, after) {
-  const input = h('input', { type: 'checkbox', checked: !!S.settings[key], onchange: async (e) => { if (await saveSetting({ [key]: e.target.checked })) after?.(); else e.target.checked = !e.target.checked; } });
+function switchSetting(key) {
+  const input = h('input', { type: 'checkbox', checked: !!S.settings[key], onchange: (e) => saveSetting({ [key]: e.target.checked }) });
   return h('label.switch', input, h('span'));
 }
 
-function setGeneral() {
-  return h('section', h('h2', 'Atualizações'), h('div.card', updateSettingsRow('Pergamus Admin')),
-    h('h2', 'Aparência'), h('div.card', settingRow('Tema', null, segSetting('theme', [['system', 'Automático', 'monitor'], ['light', 'Claro', 'sun'], ['dark', 'Escuro', 'moon']]))));
+function settingsView() {
+  const section = S.view.params?.section || 'general';
+  const nav = h('nav', [['general', 'Geral', 'settings'], ['telegram', 'Telegram', 'link'], ['metadata', 'Metadados', 'sparkles'], ['about', 'Sobre', 'info']].map(([k, label, ic]) =>
+    h(`button${section === k ? '.active' : ''}`, { onclick: () => { S.view = { name: 'settings', params: { section: k } }; renderContent(); } }, icon(ic), label)),
+  h('div', { style: { height: '12px' } }),
+  h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
+  const body = { general: settingsGeneral, telegram: settingsTelegram, metadata: settingsMetadata, about: settingsAbout }[section]();
+  return { el: h('div.page', h('div.page-head', h('h1', 'Configurações')), h('div.settings', nav, body)) };
 }
 
-function setTelegram() {
+function settingsGeneral() {
+  return h('section',
+    h('h2', 'Atualizações'), h('div.card', updateSettingsRow('Alexandria Admin')),
+    h('h2', 'Aparência'),
+    h('div.card',
+      setting('Tema', 'Papel (claro) ou escuro.', segmentedSetting('theme', [['light', 'Papel', 'sun'], ['dark', 'Escuro', 'moon'], ['system', 'Automático', 'monitor']]))));
+}
+
+function settingsTelegram() {
   const st = S.tg || {};
   const sec = h('section', h('h2', 'Conta'));
   if (st.state === 'ready') {
-    sec.append(h('div.card.pad', accountCard(st, { onLogout: async () => {
-      if (!(await confirmDialog({ title: 'Sair desta conta?', message: 'O catálogo continua no canal. Para cadastrar de novo, entre outra vez.', confirmLabel: 'Sair', danger: true }))) return;
-      await api.tg.logout();
-    } })));
-    sec.append(h('h2', 'Canal dos cursos'), h('div.card.pad.col', h('p.muted.small', 'Use um canal privado em que esta conta é administradora. Os arquivos das aulas, as capas e o catálogo ficam nele.'),
-      channelPicker({ selectedId: st.channelId, requireAdmin: true, onSelected: () => {} }).el));
+    sec.append(h('div.card.pad', accountCard(st, {
+      onLogout: async () => {
+        if (!(await confirmDialog({ title: 'Sair desta conta?', message: 'Para publicar de novo, será preciso entrar outra vez. A fila de envio fica parada até lá.', confirmLabel: 'Sair', danger: true }))) return;
+        await api.tg.logout();
+      },
+    })));
+    sec.append(h('h2', 'Canal do acervo'), h('div.card.pad', channelPicker({ selectedId: st.channelId, requireAdmin: true, onSelected: () => {} }).el));
+    sec.append(h('h2', 'Configurar o Alexandria (leitor)'), h('div.card.pad.col', { style: { gap: '10px' } },
+      h('p.muted', 'Gere um arquivo com as credenciais e o canal para abrir no Alexandria de outro computador (ou de outra pessoa): lá é só escolher "Usar arquivo de configuração". Guarde-o com cuidado — ele dá acesso ao canal para quem entrar com uma conta que participa dele.'),
+      h('div.row', busyButton('Gerar arquivo de configuração', { iconName: 'download' }, async () => { const r = await api.setup.export(); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', `Salvo em ${r.file}`); }))));
   } else if (st.state === 'logged-out') {
-    sec.append(h('div.card.pad', loginPanel({ accountHint: 'Entre com a conta administradora do canal.', onLoggedIn: (u) => toast('success', `Conectado como ${u?.name || 'você'}.`) }).el));
+    sec.append(h('div.card.pad', loginPanel({ onLoggedIn: (u) => toast('success', `Conectado como ${u?.name || 'você'}.`) }).el));
   } else {
-    sec.append(h('div.card.pad.muted', st.error || 'Configure as credenciais abaixo para conectar.'));
+    sec.append(h('div.card.pad', h('p.muted', st.error || 'Configure as credenciais abaixo para conectar.')));
   }
-  sec.append(h('h2', 'Credenciais do aplicativo'), h('div.card.pad', credentialsForm({ settings: S.settings, compact: st.state === 'ready', onSaved: () => {} })),
-    h('div.row.small', extLink('Ver ou criar as credenciais em my.telegram.org/apps', 'https://my.telegram.org/apps')));
+  sec.append(h('h2', 'Credenciais do aplicativo'), h('div.card.pad', credentialsForm({ settings: S.settings, compact: true, showImport: true, onSaved: () => {} })));
   return sec;
 }
 
-function claudeStatusCard(onChange) {
-  const box = h('div.card.pad.col', h('div.row', icon('loader', 'spin'), h('span.muted', 'Procurando o Claude Code…')));
-  const fill = async () => {
-    const r = await api.claude.find();
-    clear(box,
-      r?.path
-        ? h('div.row', h('span.led.ok'), h('div.grow', h('div', { style: { fontWeight: 600 } }, `Claude Code ${r.version || ''} encontrado`), h('div.small.mono.faint', { style: { wordBreak: 'break-all' } }, r.path)))
-        : h('div.row', h('span.led.warn'), h('div.grow', h('div', { style: { fontWeight: 600 } }, 'Claude Code não encontrado'), h('div.small.muted', 'Instale e entre na sua conta (rode "claude" uma vez no terminal), ou indique onde está o executável.'))),
-      h('div.row', { style: { flexWrap: 'wrap' } },
-        button('Procurar de novo', { size: 'small', iconName: 'refresh', onClick: () => { fill(); onChange?.(); } }),
-        button('Indicar o arquivo…', { size: 'small', kind: 'ghost', iconName: 'folder', onClick: async () => { const x = await api.claude.pick(); if (x?.ok) { S.settings = (await api.settings.get()); fill(); onChange?.(); } } }),
-        extLink('Como instalar o Claude Code', 'https://docs.claude.com/en/docs/claude-code/setup')));
-  };
-  fill();
-  return box;
-}
-
-function setClaude() {
-  const sec = h('section', h('h2', 'Sugestões com o Claude'));
-  sec.append(h('p.muted', 'Ao importar um curso, o Claude Code pesquisa na internet pelo nome da pasta e sugere título, autor, descrição, categoria e imagens de capa, além de corrigir a estrutura (nomes, aulas que são só avisos, módulos fora de ordem). Só a lista de nomes e tamanhos vai para ele — nenhum arquivo do curso. Usa o limite da sua conta do Claude.'));
-  sec.append(claudeStatusCard());
-  const model = h('input.input', { value: S.settings.claudeModel || '', placeholder: 'padrão da sua conta (ex.: sonnet, opus)', style: { width: '260px' } });
+function settingsMetadata() {
+  const claudeLine = h('span.small.mono', 'Procurando…');
+  api.claude.find().then((r) => { claudeLine.textContent = r?.path ? `${r.path}${r.version ? ` (v${r.version})` : ''}` : 'Não encontrado'; });
+  const model = h('input.input', { value: S.settings.claudeModel || '', placeholder: 'padrão do Claude Code', style: { width: '220px' } });
   model.addEventListener('change', () => saveSetting({ claudeModel: model.value }));
-  const descMax = h('input.input.mono', { type: 'number', min: 120, max: 1500, value: S.settings.descriptionMax, style: { width: '110px' } });
+  const descMax = h('input.input', { type: 'number', min: 200, max: 2000, step: 50, value: S.settings.descriptionMax, style: { width: '110px' } });
   descMax.addEventListener('change', () => saveSetting({ descriptionMax: Number(descMax.value) }));
-  const count = h('input.input.mono', { type: 'number', min: 3, max: 20, value: S.settings.imageCount, style: { width: '110px' } });
-  count.addEventListener('change', () => saveSetting({ imageCount: Number(count.value) }));
-  const instr = h('textarea.input', { placeholder: 'Ex.: descrições em tom informal; prefira categorias amplas como "Tecnologia".', style: { minHeight: '80px' } }, S.settings.claudeInstructions || '');
+  const instr = h('textarea.input', { rows: 3, placeholder: 'Ex.: prefira os títulos das edições brasileiras; use "Editora Abril" sem "S.A."' }, S.settings.claudeInstructions || '');
   instr.addEventListener('change', () => saveSetting({ claudeInstructions: instr.value }));
-  sec.append(h('div.card',
-    settingRow('Sugerir ao importar', 'Começa sozinho assim que a pasta é lida. Dá para pedir de novo na revisão.', switchSetting('claudeOn')),
-    settingRow('Modelo', 'Deixe vazio para usar o padrão do seu Claude Code.', model),
-    settingRow('Tamanho da descrição', 'Máximo de caracteres.', descMax),
-    settingRow('Imagens de capa', 'Quantas pedir por vez.', count),
-    h('div.setting-row', { style: { flexDirection: 'column', alignItems: 'stretch' } }, h('div.info', h('div.label', 'Instruções extras'), h('div.desc', 'Vão junto em todo pedido.')), instr)));
-  return sec;
+  return h('section',
+    h('h2', 'Busca nas bases de livros'),
+    h('div.card',
+      setting('Google Books e Open Library', 'Botão "Buscar dados na internet" na ficha. Só o título, o autor ou o ISBN da obra são enviados, sem conta.', switchSetting('onlineLookup'))),
+    h('h2', 'Claude'),
+    h('div.card',
+      setting('Pesquisar com o Claude', 'O Claude Code (instalado e com a sua conta) pesquisa cada obra na internet e preenche série, número, autores, editora, ano e sinopse. Só os nomes dos arquivos e os dados já encontrados vão para ele.', switchSetting('claudeOn')),
+      setting('Onde está o Claude Code', claudeLine, h('div.row', busyButton('Procurar de novo', { size: 'small', iconName: 'search' }, async () => { const r = await api.claude.find(); claudeLine.textContent = r?.path || 'Não encontrado'; }),
+        busyButton('Escolher…', { size: 'small', iconName: 'folder' }, async () => { const r = await api.claude.pick(); if (r?.ok) { claudeLine.textContent = r.path; S.settings.claudePath = r.path; } }))),
+      setting('Modelo', 'Deixe vazio para usar o padrão.', model),
+      setting('Tamanho máximo da sinopse', 'Em caracteres.', descMax),
+      setting('Instruções extras', 'Vão junto em todo pedido ao Claude.', instr)));
 }
 
-function setConversion() {
-  const u = S.tg?.user;
-  const premium = !!u?.premium;
-  const sec = h('section', h('h2', 'Conversão de vídeo'));
-  sec.append(h(`div.banner.${premium ? 'ok' : 'info'}`, icon(premium ? 'star' : 'info'),
-    h('div.grow',
-      h('div.title', u ? (premium ? `${u.name} tem Telegram Premium: até 4 GB por arquivo` : `${u.name} não tem Telegram Premium: até 2 GB por arquivo`) : 'Conecte a conta para saber o limite por arquivo'),
-      h('div.text', 'Vídeos maiores que o limite são reduzidos na conversão para caber. PDFs, áudios e outros arquivos maiores que o limite ficam de fora (o app avisa).'))));
-  const summary = h('div.small.muted');
-  const updateSummary = () => {
-    const crf = { high: 19, balanced: 22, small: 25 }[S.settings.quality] ?? 22;
-    const preset = { fast: 'faster', medium: 'medium', slow: 'slow' }[S.settings.speed] || 'faster';
-    const res = S.settings.maxHeight ? `até ${S.settings.maxHeight}p` : 'resolução original';
-    clear(summary, h('b', 'Resultado: '), `MP4 · H.264 CRF ${crf}, preset ${preset}, ${res} · AAC estéreo ${S.settings.audioBitrate} kbps · "faststart" (começa a tocar na hora).`);
-  };
-  sec.append(h('div.card',
-    settingRow('Qualidade da imagem', 'Usada quando o vídeo precisa ser convertido (número menor = imagem melhor e arquivo maior). Vídeos que já estão em H.264 são copiados sem perder nada.',
-      segSetting('quality', [['high', 'Alta'], ['balanced', 'Equilibrada'], ['small', 'Arquivo menor']], updateSummary)),
-    settingRow('Resolução máxima', 'Vídeos maiores são reduzidos (proporção mantida); menores nunca são aumentados.', segSetting('maxHeight', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], updateSummary)),
-    settingRow('Velocidade da conversão', 'Mais lento comprime melhor, mas demora mais.', segSetting('speed', [['fast', 'Rápida'], ['medium', 'Normal'], ['slow', 'Lenta']], updateSummary)),
-    settingRow('Qualidade do som', 'O som é convertido para AAC estéreo quando não é AAC/MP3 ou tem mais de 2 canais.', segSetting('audioBitrate', [[128, '128 kbps'], [160, '160 kbps'], [192, '192 kbps'], [256, '256 kbps']], updateSummary)),
-    settingRow('Se o vídeo passar do limite', `Reduzir: o app calcula a taxa que cabe em ${premium ? '4' : '2'} GB. Parar: nada é enviado e você decide.`, segSetting('oversize', [['fit', 'Reduzir para caber'], ['ask', 'Parar e avisar']])),
-    h('div', { style: { padding: '12px 18px' } }, summary)));
-  updateSummary();
-  return sec;
-}
-
-function setShare() {
-  return h('section', h('h2', 'Configurar o Pergamus (app de quem estuda)'),
-    h('div.card.pad.col', { style: { gap: '14px' } },
-      h('p.muted', 'Gere um arquivo com as credenciais do aplicativo e o canal. No Pergamus, use "Usar arquivo de configuração" e depois é só escanear o QR code com o celular.'),
-      h('div.banner.warn', icon('alert'), h('div.grow', h('div.title', 'Guarde este arquivo com cuidado'), h('div.text', 'Ele contém o api_hash. Não contém a sua sessão nem a sua senha do Telegram.'))),
-      h('div.row', busyButton('Gerar arquivo de configuração', { kind: 'primary', iconName: 'file-out', busyLabel: 'Salvando…' }, async () => {
-        const r = await api.setup.export();
-        if (r?.canceled) return;
-        if (r?.error) toast('error', r.error); else toast('success', 'Arquivo salvo. Leve-o para o computador onde o Pergamus vai rodar.');
-      }))),
-    h('div.card.pad.col', h('h3', 'Passo a passo'),
-      h('ol.howto',
-        h('li', 'Instale o Pergamus (Windows, Mac ou Linux).'),
-        h('li', 'Na tela de boas-vindas, clique em ', h('b', 'Usar arquivo de configuração'), ' e escolha o arquivo gerado aqui.'),
-        h('li', 'Aparece um QR code: no celular, Telegram → Configurações → Dispositivos → Conectar dispositivo.'),
-        h('li', 'Pronto: os cursos aparecem e o app lembra do login.'))));
-}
-
-function setAbout() {
-  return h('section', h('h2', 'Sobre'), h('div.card.pad.col',
-    h('p', 'O Pergamus Admin cadastra cursos pessoais num canal privado do Telegram: lê pastas de qualquer jeito, organiza com a ajuda do Claude, envia vídeos (convertendo quando preciso), PDFs, áudios e arquivos, e publica o catálogo que o Pergamus lê.'),
-    h('p.muted', `Versão ${S.info.version}`),
-    h('div.row', button('Página do projeto', { iconName: 'external', onClick: () => api.openExternal('https://github.com/luiscriativo/pergamus') }))));
+function settingsAbout() {
+  return h('section', h('h2', 'Sobre o Alexandria Admin'),
+    h('div.card.pad.col',
+      h('p', 'O Alexandria Admin cataloga HQs antigas, mangás, revistas e livros num canal privado do Telegram: lê os dados de cada arquivo (ComicInfo.xml, EPUB, PDF, nome do arquivo), completa com o Google Books, a Open Library ou o Claude, envia o arquivo e a capa e publica o catálogo que o Alexandria lê.'),
+      h('p.muted', `Versão ${S.info.version} · ${S.info.platform === 'win32' ? 'Windows' : S.info.platform === 'darwin' ? 'macOS' : 'Linux'}`),
+      h('p.small.faint', 'PDFs lidos com PDF.js (Apache 2.0); RAR com unrar (WebAssembly); 7z com 7-Zip (WebAssembly). Fontes Geist, Geist Mono e Newsreader (OFL).'),
+      h('div.row', button('Página do projeto', { iconName: 'external', onClick: () => api.openExternal('https://github.com/luiscriativo/alexandria') }))));
 }
 
 function diagView() {
   return {
-    el: diagnosticsView({
-      showHeader: false,
-      onFix: async (id) => {
-        if (id === 'publish') { const r = await api.catalog.publish(); if (r?.error) toast('error', r.error); return; }
-        if (id === 'retry-uploads') { await api.queue.retryAll(); return; }
-        if (id === 'settings:claude') { go('settings', { section: 'claude' }); return; }
-        if (id.startsWith('settings:') || id === 'login') go('settings', { section: 'telegram' });
-      },
-      howItWorks: 'O Admin guarda tudo num <b>canal privado do Telegram</b>: cada vídeo, PDF, áudio ou arquivo de aula é uma mensagem, cada capa é uma foto, e o <b>catálogo</b> (cursos, módulos, aulas e textos) é um arquivo compactado fixado no canal. Toda alteração é salva primeiro neste computador e publicada no canal em seguida; o Pergamus confere o catálogo e mostra as novidades sozinho.',
-    }),
-    title: 'Diagnóstico',
+    el: h('div.page',
+      h('div.page-head', h('h1', 'Diagnóstico')),
+      diagnosticsView({
+        showHeader: false,
+        onFix: async (id) => {
+          if (id === 'publish') { const r = await api.catalog.publish(); if (r?.error) toast('error', r.error); return; }
+          if (id === 'retry-uploads') { await api.queue.retryAll(); go('queue'); return; }
+          if (id === 'retry-pending') { await retry([]); return; }
+          if (id.startsWith('settings:')) { go('settings', { section: id.split(':')[1] }); return; }
+          if (id === 'login') go('settings', { section: 'telegram' });
+        },
+        howItWorks: 'Cada obra vira <b>duas mensagens no canal privado</b>: a capa (foto) e o arquivo (documento: CBZ, CBR, PDF, EPUB…). O <b>catálogo</b> — um arquivo compactado com os dados de todas as obras — fica numa mensagem fixada e é republicado alguns segundos depois de cada mudança. O Alexandria (leitor) lê esse catálogo e busca as capas e os arquivos no canal. Os arquivos originais no seu computador nunca são alterados.',
+      })),
   };
 }
 
 // ── Boas-vindas ──────────────────────────────────────────────────────────
+
+let welcomeStep = null;
+let welcomeLogin = null;
 
 function needsWelcome() {
   const st = S.tg;
@@ -407,127 +565,146 @@ function needsWelcome() {
 function renderWelcome() {
   welcomeLogin?.dispose();
   welcomeLogin = null;
-  const steps = [['credentials', 'Credenciais'], ['login', 'Conta'], ['channel', 'Canal'], ['claude', 'Claude']];
-  const idx = steps.findIndex(([k]) => k === welcomeStep);
+  const step = welcomeStep;
+  const steps = [['credentials', 'Credenciais'], ['login', 'Entrar no Telegram'], ['channel', 'Canal do acervo']];
+  const idx = steps.findIndex(([k]) => k === step);
   const stepper = h('div.steps', steps.flatMap(([, label], i) => [i ? h('div.sep') : null, h(`div.step${i === idx ? '.active' : i < idx ? '.done' : ''}`, h('span.num', i < idx ? icon('check') : `0${i + 1}`), label)]));
   let body;
-  if (welcomeStep === 'credentials') {
-    body = credentialsForm({ settings: S.settings, showImport: true, onSaved: async (st) => { S.tg = st || await api.tg.status(); advance(); } });
-  } else if (welcomeStep === 'login') {
-    welcomeLogin = loginPanel({ accountHint: 'Entre com a conta que administra o canal dos cursos.', onLoggedIn: async () => { S.tg = await api.tg.status(); advance(); } });
+  if (step === 'credentials') {
+    body = h('div.col', { style: { gap: '16px' } },
+      h('p.muted', 'O Admin publica as obras num canal privado do Telegram com a sua conta. Primeiro, as credenciais do aplicativo (um par só, que serve para o Admin e para o Alexandria).'),
+      credentialsForm({ settings: S.settings, onSaved: (st) => { S.tg = st; advanceWelcome(); } }),
+      h('div.faint.small', '— ou, se já tem um arquivo de configuração —'),
+      h('div.row', importButton(async (st) => { S.tg = st; advanceWelcome(); })));
+  } else if (step === 'login') {
+    welcomeLogin = loginPanel({ accountHint: 'Entre com a conta do Telegram que administra o canal do acervo.', onLoggedIn: async (u) => { toast('success', `Conectado como ${u?.name || 'você'}.`); S.tg = await api.tg.status(); advanceWelcome(); } });
     body = welcomeLogin.el;
-  } else if (welcomeStep === 'channel') {
-    body = h('div.col', { style: { gap: '12px' } },
-      h('p.muted', 'Escolha o canal privado onde os cursos ficarão. Se ainda não tem, crie no Telegram: Novo canal → Privado (pode ser só seu).'),
-      channelPicker({ selectedId: S.tg?.channelId, requireAdmin: true, onSelected: async () => { S.tg = await api.tg.status(); welcomeStep = 'claude'; renderWelcome(); } }).el);
   } else {
-    body = h('div.col', { style: { gap: '12px' } },
-      h('p.muted', 'Opcional, mas é o que deixa a importação mágica: com o Claude Code instalado e logado neste computador, o Admin sugere capa, descrição e corrige a estrutura de cada curso.'),
-      claudeStatusCard(),
-      h('div.row', button('Começar', { kind: 'primary', iconName: 'check', onClick: finishWelcome })));
+    body = h('div.col', { style: { gap: '14px' } }, h('p.muted', 'Escolha o canal onde as obras serão publicadas. Use um canal privado em que esta conta é administradora.'),
+      channelPicker({ selectedId: S.tg?.channelId, requireAdmin: true, onSelected: async () => { S.tg = await api.tg.status(); advanceWelcome(); } }).el);
   }
-  clear(root, h('div.welcome', h('div.titlebar'),
-    h('div.welcome-wrap', h('div.welcome-card',
-      h('div.row', { style: { gap: '16px' } }, h('img.app-logo.big', { src: '../../assets/icon-256.png', alt: '' }),
-        h('div', h('h1.display', 'Boas-vindas ao Pergamus Admin'), h('p.muted', 'Organize seus cursos num canal privado do Telegram — o Pergamus mostra tudo pronto para estudar.'))),
+  clear(root, h('div.welcome',
+    h('aside.welcome-side',
+      h('div.brand-block', h('img.app-logo.big', { src: '../../assets/icon-256.png', alt: '' })),
+      h('div.brand-name', 'ALEXANDRIA'),
+      h('div.brand-sub', 'Admin · catalogação de HQs & livros'),
+      h('p.welcome-quote', 'Solte os arquivos, confira série, número e capa, e envie: o acervo aparece arrumado no Alexandria.'),
+      h('div.label.side-foot', `v${S.info.version}`)),
+    h('main.welcome-main', h('div.drag.welcome-drag'), h('div.welcome-card',
+      h('div.label', 'Configuração inicial'),
+      h('h1', 'Boas-vindas'),
       stepper, body,
-      idx > 0 ? h('div.row', button('Voltar', { kind: 'ghost', iconName: 'arrow-left', onClick: () => { welcomeStep = steps[idx - 1][0]; renderWelcome(); } })) : null))));
+      step !== 'credentials' ? h('div.row', button('Voltar', { kind: 'ghost', iconName: 'arrow-left', onClick: () => { welcomeStep = steps[Math.max(0, idx - 1)][0]; renderWelcome(); } })) : null))));
 }
 
-function advance() {
+function advanceWelcome() {
   const st = S.tg;
   if (!st?.hasCredentials) welcomeStep = 'credentials';
   else if (st.state !== 'ready') welcomeStep = 'login';
   else if (!st.channelId) welcomeStep = 'channel';
-  else welcomeStep = 'claude';
+  else {
+    welcomeStep = null;
+    welcomeLogin?.dispose();
+    welcomeLogin = null;
+    api.settings.set({ welcomeDone: true });
+    toast('success', 'Tudo pronto! Importe as primeiras obras.');
+    S.view = { name: 'library', params: {} };
+    render();
+    return;
+  }
   renderWelcome();
 }
 
-function finishWelcome() {
-  welcomeStep = null;
-  api.settings.set({ welcomeDone: true });
-  toast('success', 'Tudo pronto! Importe o primeiro curso.');
-  S.view = { name: 'courses', params: {} };
-  render();
+// ── Ocupado (capas sendo enviadas, Claude pesquisando uma obra) ───────────
+
+function paintBusy() {
+  document.getElementById('busy')?.remove();
+  if (!S.busy) return;
+  document.body.append(h('div.busy-overlay#busy', h('div.busy-card',
+    icon('loader', 'spin'), h('div.grow', S.busy.message || 'Aguarde…'),
+    S.busy.cancel === 'claude' ? button('Parar', { size: 'small', iconName: 'x', onClick: () => api.work.stopSuggest() }) : null)));
 }
 
-// ── Início ───────────────────────────────────────────────────────────────
+// ── Início do app ────────────────────────────────────────────────────────
 
-let busyEl = null;
 async function boot() {
   S.info = await api.info();
   document.documentElement.classList.add(`platform-${S.info.platform}`);
   watchTheme(S.info.theme);
-  const [settings, tg, cat, jobs, draft] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.queue.list(), api.importer.current()]);
-  Object.assign(S, { settings, tg, catalog: cat.catalog, catStatus: cat.status, jobs, draft: draft && !draft.error ? draft : null });
+  let cat;
+  [S.settings, S.tg, cat, S.jobs, S.imp] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.queue.list(), api.importer.state()]);
+  S.catalog = cat?.catalog || null;
+  S.catStatus = cat?.status || { state: 'idle' };
+  if (S.imp?.drafts?.length) S.impSelected = S.imp.drafts[0].id;
   installPasswordPrompt();
   await initUpdates();
 
   api.on('tg:status', (st) => {
-    const prev = S.tg;
+    const before = S.tg;
     S.tg = st;
-    if (welcomeStep) { if (welcomeStep === 'login' && st.state === 'ready') advance(); return; }
+    if (welcomeStep) { if (welcomeStep === 'login' && st.state === 'ready') advanceWelcome(); return; }
     if (needsWelcome()) { render(); return; }
-    refreshRail();
-    if ((prev?.state !== st.state || prev?.channel?.id !== st.channel?.id) && !['import', 'course'].includes(S.view.name)) renderMain();
+    if (before?.state !== st.state || before?.channel?.id !== st.channel?.id || before?.channelError !== st.channelError) render();
+    else refreshChrome();
   });
   api.on('catalog', (c) => {
     S.catalog = c;
     if (welcomeStep) return;
-    if (current?.refresh) current.refresh(); else if (S.view.name !== 'import') renderMain();
+    if (['library', 'series'].includes(S.view.name)) {
+      const ae = document.activeElement;
+      // Digitando na ficha ou na descrição de uma série: só a lista e a barra
+      if (ae && root.querySelector('#inspector')?.contains(ae) && S.view.name === 'library') { const content = root.querySelector('.content'); const top = content.scrollTop; current = libraryView(); clear(content, current.el); content.scrollTop = top; refreshChrome(); }
+      else if (ae && ae.tagName === 'TEXTAREA' && S.view.name === 'series') refreshChrome();
+      else renderContent({ keepTop: true });
+    } else refreshChrome();
   });
   api.on('catalog:status', (s) => {
-    const prev = S.catStatus;
+    const before = S.catStatus;
     S.catStatus = s;
     if (welcomeStep) return;
-    refreshRail();
-    const bannerChanged = prev?.state !== s.state || !!prev?.conflict !== !!s.conflict;
-    if (bannerChanged) { const b = root.querySelector('.banners'); if (b) b.replaceWith(bannersEl()); }
-    if (S.view.name === 'courses' && !S.catalog) renderMain();
+    if (!!before?.conflict !== !!s.conflict || (before?.state !== s.state && ['error', 'offline', 'synced'].includes(s.state))) root.querySelector('.banners')?.replaceWith(bannersEl());
+    refreshChrome();
   });
-  api.on('queue:job', (job) => {
-    const i = S.jobs.findIndex((j) => j.id === job.id);
-    if (i >= 0) S.jobs[i] = job; else S.jobs.push(job);
-    if (current?.updateJob) current.updateJob(job);
+  api.on('queue:job', (j) => {
+    const i = S.jobs.findIndex((x) => x.id === j.id);
+    if (i >= 0) S.jobs[i] = j; else S.jobs.push(j);
+    if (S.view.name === 'queue') current?.updateJob?.(j);
+    else if (S.view.name === 'library') {
+      const tr = root.querySelector(`tr[data-work="${j.target?.workId}"]`);
+      const w = workById(j.target?.workId);
+      if (tr && w) tr.lastChild.replaceChildren(workStatus(w));
+    }
   });
-  api.on('queue:removed', (id) => { S.jobs = S.jobs.filter((j) => j.id !== id); current?.refresh?.(); });
-  api.on('queue:reset', (jobs) => { S.jobs = jobs; current?.refresh?.(); });
+  api.on('queue:removed', (id) => { S.jobs = S.jobs.filter((j) => j.id !== id); if (S.view.name === 'queue') current?.refresh?.(); });
+  api.on('queue:reset', (jobs) => { S.jobs = jobs; if (S.view.name === 'queue') current?.refresh?.(); });
   api.on('queue:summary', (s) => {
-    const changed = S.queueSummary.active !== s.active || S.queueSummary.errors !== s.errors || S.queueSummary.interrupted !== s.interrupted;
+    const changed = s.active !== S.queueSummary.active || s.errors !== S.queueSummary.errors;
     S.queueSummary = s;
-    if (changed && !welcomeStep) refreshRail();
+    if (changed) refreshChrome();
   });
-  api.on('import:draft', (d) => { onDraftEvent(d); refreshRail(); });
-  api.on('import:progress', onImportProgress);
-  api.on('claude:progress', onClaudeProgress);
+  api.on('import:state', (st) => onImportState(st));
+  api.on('import:progress', (p) => {
+    S.impProgress = p?.stage === 'done' ? null : p;
+    const strip = root.querySelector('.import-page .progress > div');
+    if (strip && p?.total) strip.style.width = `${Math.round((p.done / p.total) * 100)}%`;
+  });
+  api.on('claude:progress', ({ text }) => {
+    S.claudeLog.push(text);
+    const el = document.getElementById('claude-log');
+    if (el) el.textContent = text;
+  });
+  api.on('busy', (b) => { S.busy = b; paintBusy(); });
   api.on('toast', ({ kind, message }) => toast(kind, message));
-  api.on('busy', (b) => {
-    busyEl?.remove();
-    busyEl = b ? h('div.busy-overlay', h('div.box', icon('loader', 'spin'), b.message)) : null;
-    if (busyEl) document.body.append(busyEl);
-  });
 
-  // Arrastar uma pasta para a janela em qualquer tela: importa
-  let dragDepth = 0;
-  document.addEventListener('dragenter', (e) => { if (e.dataTransfer?.types?.includes('Files')) { dragDepth++; document.body.classList.add('dragging'); } });
-  document.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.body.classList.remove('dragging'); });
-  document.addEventListener('dragover', (e) => e.preventDefault());
-  document.addEventListener('drop', (e) => {
-    e.preventDefault();
-    dragDepth = 0;
-    document.body.classList.remove('dragging');
-    if (e.defaultPrevented && e.target.closest?.('.dropzone, .stack')) return;
-    if (welcomeStep) return;
-    const p = filesFromDrop(e)[0];
-    if (p && !e.target.closest?.('.dropzone')) startImport(p);
-  });
   document.addEventListener('keydown', (e) => {
     if (isTyping(e)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickAndImport(); }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && S.view.name === 'courses') { e.preventDefault(); root.querySelector('.search input')?.focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); root.querySelector('.topbar .search input')?.focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFiles(); }
   });
-  // Ganchos para os testes no app rodando (só em desenvolvimento)
-  if (S.info.dev) window.__pergamus = { S, go, startImport };
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => { const handled = e.defaultPrevented; e.preventDefault(); if (!handled && !welcomeStep) addPaths(filesFromDrop(e)); });
+
+  if (S.info.dev) window.__admin = { S, go, select, render };
   render();
 }
 

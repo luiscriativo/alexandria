@@ -1,12 +1,11 @@
-// Capas sugeridas: baixa as imagens que o Claude encontrou (e as og:image das páginas que ele
-// citou), confere se são imagens de verdade com bom tamanho e guarda uma cópia em JPEG na
-// pasta de sugestões, sem repetir a mesma imagem em tamanhos diferentes.
+// Capas: a imagem que veio do arquivo (primeira página, capa do EPUB…), uma escolhida no
+// computador ou as encontradas na internet (Google Books, Open Library, páginas citadas). Tudo
+// vira JPEG de até 1400 px na pasta de capas, sem repetir a mesma imagem em tamanhos diferentes.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const media = require('./media');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36';
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -66,7 +65,7 @@ const looksLikeImage = (b) => (b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89
  * Baixa e prepara as candidatas. onFound({ file, width, height, source, url, hash }) para cada
  * imagem válida, assim que fica pronta. Devolve quantas encontrou.
  */
-async function fetchCandidates({ images = [], pages = [], dir, signal, onFound, seenHashes = new Set(), log }) {
+async function fetchCandidates({ images = [], pages = [], dir, imaging, signal, onFound, seenHashes = new Set(), log }) {
   fs.mkdirSync(dir, { recursive: true });
   const seenUrl = new Set();
   const seenKey = new Set();
@@ -87,12 +86,9 @@ async function fetchCandidates({ images = [], pages = [], dir, signal, onFound, 
     if (!looksLikeImage(r.buf)) return;
     const hash = crypto.createHash('sha1').update(r.buf).digest('hex').slice(0, 20);
     if (seenHashes.has(hash) || seenKey.has(key)) return;
-    const raw = path.join(dir, `${hash}.src`);
     const out = path.join(dir, `${hash}.jpg`);
-    fs.writeFileSync(raw, r.buf);
     let dims = null;
-    try { dims = await media.imageToJpeg(raw, out, { maxSide: 1400, signal }); } catch { dims = null; }
-    fs.rm(raw, { force: true }, () => {});
+    try { dims = await imaging.toJpegFile(r.buf, out, { maxSide: 1400 }); } catch { dims = null; }
     if (!dims || Math.min(dims.width, dims.height) < MIN_SIDE || Math.max(dims.width, dims.height) / Math.max(1, Math.min(dims.width, dims.height)) > 6) {
       fs.rm(out, { force: true }, () => {});
       return;
@@ -131,14 +127,19 @@ async function fetchCandidates({ images = [], pages = [], dir, signal, onFound, 
   return found;
 }
 
-/** Prepara uma imagem escolhida no computador (qualquer formato) como capa JPEG. */
-async function prepareLocalImage(file, dir) {
+/**
+ * Prepara uma imagem (caminho no computador ou Buffer, qualquer formato) como capa JPEG na
+ * pasta `dir`. Devolve { file, width, height, source, url, hash }.
+ */
+async function prepareImage(input, dir, imaging, { source = 'seu computador' } = {}) {
   fs.mkdirSync(dir, { recursive: true });
-  const hash = crypto.createHash('sha1').update(`${file}:${fs.statSync(file).mtimeMs}`).digest('hex').slice(0, 20);
+  const hash = Buffer.isBuffer(input)
+    ? crypto.createHash('sha1').update(input).digest('hex').slice(0, 20)
+    : crypto.createHash('sha1').update(`${input}:${fs.statSync(input).size}:${fs.statSync(input).mtimeMs}`).digest('hex').slice(0, 20);
   const out = path.join(dir, `${hash}.jpg`);
-  const dims = await media.imageToJpeg(file, out, { maxSide: 1400 });
+  const dims = await imaging.toJpegFile(input, out, { maxSide: 1400 });
   if (!dims) throw Object.assign(new Error('Esta imagem não pôde ser lida. Tente um JPG ou PNG.'), { friendly: true });
-  return { file: out, width: dims.width, height: dims.height, source: 'seu computador', url: '', hash };
+  return { file: out, width: dims.width, height: dims.height, source, url: '', hash };
 }
 
 /** Apaga as sugestões que não são mais usadas (todas, se keep vier vazio). */
@@ -152,4 +153,4 @@ function cleanSuggestions(dir, keep = []) {
   }
 }
 
-module.exports = { variant, imagesFromHtml, fetchCandidates, prepareLocalImage, cleanSuggestions };
+module.exports = { variant, imagesFromHtml, fetchCandidates, prepareImage, cleanSuggestions };
