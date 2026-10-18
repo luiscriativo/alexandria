@@ -1,18 +1,13 @@
-# ✨ Novidades da versão 1.1.0
+# ✨ Primeira versão do Alexandria (0.1.0)
 
-### 📚 Pergamus (para estudar)
-- **Início por categoria**: além de "Continuar estudando" e "Adicionados recentemente", uma fileira para cada categoria com dois cursos ou mais; as menores ficam em "Outras categorias".
-- **Tags como filtro** na lista de cursos: escolha a categoria e combine tags (`#python` + `#iniciante`). Só aparecem as tags que ainda têm curso, então nenhuma combinação dá lista vazia.
-- **Tags na página do curso**: clique numa tag ou na categoria para ver os cursos parecidos.
-- O cartão do curso só mostra a barra de progresso depois da primeira aula concluída (só abrir o curso não conta mais).
-- A busca feita em outra tela não fica mais presa na categoria escolhida antes.
-- A aba "Minhas notas" ganha o "•" assim que a anotação é salva.
+### 📚 Alexandria (para ler)
+- **Painel, acervo e séries** no visual de arquivo: capas, códigos de registro, filtros por tipo, gênero, editora, autor/artista, década, idioma, situação e tags, e busca sem acentos.
+- **Leitor de HQs** (CBZ, CBR, CB7, CBT): uma página, página dupla ou rolagem; ajustes, zoom, miniaturas e mangá da direita para a esquerda. As páginas aparecem enquanto o arquivo é extraído.
+- **PDFs direto do Telegram, por trechos**, e **livros** (EPUB, MOBI, AZW3, FB2) com sumário, fonte, tamanho, fundo e páginas ou rolagem.
+- **Continuar lendo** e **Próximas da série**; progresso salvo por obra; "Baixar" e "Baixar série" com nomes legíveis.
 
-### 🗂️ Pergamus Admin (para cadastrar)
-- **Ícone novo**: seta de envio com anel de progresso, bem diferente do ícone do Pergamus.
-- Categoria e tags usam a grafia que já existe no canal ("fotografia" vira "Fotografia"); tags ficam sem "#" e sem repetir.
-- O Claude recebe as tags que você já usa e passa a reaproveitá-las, para os filtros funcionarem melhor.
-- A pasta onde o curso estava só vira categoria quando o nome diz algo (não "Cursos", "Downloads" ou o nome da plataforma).
-- O aviso "já cadastrado?" também aparece quando o título é igual ao de um curso enviado.
-- Editar vários campos do curso em seguida não perde mais nenhuma mudança.
-- O total de cursos e as categorias da lista se atualizam quando o catálogo chega do canal.
+### 🗂️ Alexandria Admin (para catalogar)
+- **Importar arquivos e pastas**: formato real pelo conteúdo, páginas, capa e dados do nome do arquivo, do ComicInfo.xml, do EPUB, do FB2, do MOBI e do PDF. Pasta só com imagens vira CBZ.
+- **Google Books e Open Library** na ficha e **pesquisa em lote com o Claude Code**.
+- Aviso de obra repetida, série e editora com a grafia do acervo, edição em lote, troca de capa e de arquivo, descrição das séries.
+- **Fila de envio** que retoma depois de fechar o app, e arquivo de configuração para o Alexandria.

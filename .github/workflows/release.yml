@@ -1,4 +1,4 @@
-# Release do Pergamus + Pergamus Admin
+# Release do Alexandria + Alexandria Admin
 #
 # Como lançar uma versão (um clique, nada a fazer no computador):
 #   Actions → Release → Run workflow → escolha o tipo de versão → Run workflow
@@ -24,9 +24,8 @@
 # confere se tudo compila e empacota).
 #
 # Os dois apps saem na mesma release e com a mesma versão:
-#   Pergamus-<versão>-<sistema>-<arquitetura>        (latest*.yml → atualização do Pergamus)
-#   PergamusAdmin-<versão>-<sistema>-<arquitetura>   (admin*.yml  → atualização do Admin)
-# O Admin não tem build Windows ARM: o ffmpeg-static não tem binário para ele.
+#   Alexandria-<versão>-<sistema>-<arquitetura>        (latest*.yml → atualização do Alexandria)
+#   AlexandriaAdmin-<versão>-<sistema>-<arquitetura>   (admin*.yml  → atualização do Admin)
 
 name: Release
 
@@ -66,10 +65,10 @@ jobs:
         env:
           BUMP: ${{ inputs.versao }}
         run: |
-          CURRENT="$(node -p "require('./player/package.json').version")"
+          CURRENT="$(node -p "require('./reader/package.json').version")"
           ADMIN="$(node -p "require('./admin/package.json').version")"
           if [ "$CURRENT" != "$ADMIN" ]; then
-            echo "::error::player/package.json ($CURRENT) e admin/package.json ($ADMIN) estão com versões diferentes."
+            echo "::error::reader/package.json ($CURRENT) e admin/package.json ($ADMIN) estão com versões diferentes."
             exit 1
           fi
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
@@ -113,7 +112,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-      - run: npm ci && npm ci --prefix player && npm ci --prefix admin
+      - run: npm ci && npm ci --prefix reader && npm ci --prefix admin
       - name: Sintaxe
         run: npm run check
       - name: Testes
@@ -132,7 +131,7 @@ jobs:
               exit 1
             fi
           fi
-          gh release create "$TAG" --draft --title "Pergamus $VERSION" --notes "Gerando os instaladores…"
+          gh release create "$TAG" --draft --title "Alexandria $VERSION" --notes "Gerando os instaladores…"
 
   build:
     name: Build ${{ matrix.name }}
@@ -159,7 +158,7 @@ jobs:
           - name: win-arm64
             os: windows-11-arm
             args: --win nsis --arm64
-            admin: ''
+            admin: --win nsis --arm64
           - name: linux-x64
             os: ubuntu-latest
             args: --linux AppImage deb rpm --x64
@@ -202,21 +201,21 @@ jobs:
         # Limite + uma nova tentativa: travamentos de rede no npm ci acontecem nas máquinas do GitHub
         timeout-minutes: 15
         run: |
-          npm ci --prefix player || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix player)
+          npm ci --prefix reader || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix reader)
           if [ -n "${{ matrix.admin }}" ]; then
             npm ci --prefix admin || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix admin)
           fi
       - name: Versão ${{ needs.prepare.outputs.version }}
         # Só nesta máquina: o commit da versão é feito no fim, se tudo passar
         run: |
-          (cd player && npm version ${{ needs.prepare.outputs.version }} --no-git-tag-version --allow-same-version)
+          (cd reader && npm version ${{ needs.prepare.outputs.version }} --no-git-tag-version --allow-same-version)
           (cd admin && npm version ${{ needs.prepare.outputs.version }} --no-git-tag-version --allow-same-version)
       - name: Copiar o código comum (shared/)
         run: node scripts/sync-shared.js
-      - name: Empacotar o Pergamus
-        working-directory: player
+      - name: Empacotar o Alexandria
+        working-directory: reader
         run: npx electron-builder ${{ matrix.args }} --publish never
-      - name: Empacotar o Pergamus Admin
+      - name: Empacotar o Alexandria Admin
         if: matrix.admin != ''
         working-directory: admin
         run: npx electron-builder ${{ matrix.admin }} --publish never
@@ -228,9 +227,9 @@ jobs:
         run: |
           shopt -s nullglob
           # .blockmap só do Windows: é o que permite baixar só a diferença na atualização
-          files=(player/dist/*.exe player/dist/*.exe.blockmap player/dist/*.dmg player/dist/*.AppImage player/dist/*.deb player/dist/*.rpm
+          files=(reader/dist/*.exe reader/dist/*.exe.blockmap reader/dist/*.dmg reader/dist/*.AppImage reader/dist/*.deb reader/dist/*.rpm
                  admin/dist/*.exe admin/dist/*.exe.blockmap admin/dist/*.dmg admin/dist/*.AppImage admin/dist/*.deb admin/dist/*.rpm)
-          infos=(player/dist/latest*.yml admin/dist/admin*.yml)
+          infos=(reader/dist/latest*.yml admin/dist/admin*.yml)
           if [ ${#files[@]} -eq 0 ] || [ ${#infos[@]} -eq 0 ]; then
             echo "::error::Nenhum instalador ou arquivo de atualização foi gerado nesta máquina."
             exit 1
@@ -281,14 +280,14 @@ jobs:
       - name: Somas de verificação e tabela de downloads
         run: |
           cd "$RUNNER_TEMP/release"
-          V="$VERSION"; R="https://github.com/${GITHUB_REPOSITORY}/releases/download/v$V"; A="Pergamus"; B="PergamusAdmin"
+          V="$VERSION"; R="https://github.com/${GITHUB_REPOSITORY}/releases/download/v$V"; A="Alexandria"; B="AlexandriaAdmin"
           {
             # Novidades da versão (opcional): .github/NOVIDADES.md, usado só se a primeira linha
             # citar esta versão — assim um texto antigo nunca sai na release errada
             N="$GITHUB_WORKSPACE/.github/NOVIDADES.md"
             if [ -f "$N" ] && head -n 1 "$N" | grep -qF "$V"; then cat "$N"; echo; echo "---"; echo; echo "# ⬇️ Downloads"; echo
             elif [ -f "$N" ]; then echo "::warning::.github/NOVIDADES.md não cita a versão $V na primeira linha: a release sai sem a seção de novidades." >&2; fi
-            echo "## 📚 Pergamus — para estudar"
+            echo "## 📚 Alexandria — para ler"
             echo
             echo "| Sistema | Arquivo |"
             echo "|---|---|"
@@ -299,11 +298,12 @@ jobs:
             echo "| **Linux** x64 | [AppImage]($R/$A-$V-linux-x86_64.AppImage) · [.deb]($R/$A-$V-linux-amd64.deb) · [.rpm]($R/$A-$V-linux-x86_64.rpm) |"
             echo "| **Linux** ARM | [AppImage]($R/$A-$V-linux-arm64.AppImage) · [.deb]($R/$A-$V-linux-arm64.deb) · [.rpm]($R/$A-$V-linux-aarch64.rpm) |"
             echo
-            echo "## 🗂️ Pergamus Admin — para cadastrar os cursos"
+            echo "## 🗂️ Alexandria Admin — para catalogar as obras"
             echo
             echo "| Sistema | Arquivo |"
             echo "|---|---|"
             echo "| **Windows** | [$B-$V-win-x64-setup.exe]($R/$B-$V-win-x64-setup.exe) · [portátil]($R/$B-$V-win-x64-portable.exe) |"
+            echo "| **Windows on ARM** | [$B-$V-win-arm64-setup.exe]($R/$B-$V-win-arm64-setup.exe) |"
             echo "| **macOS** Apple Silicon | [$B-$V-mac-arm64.dmg]($R/$B-$V-mac-arm64.dmg) |"
             echo "| **macOS** Intel | [$B-$V-mac-x64.dmg]($R/$B-$V-mac-x64.dmg) |"
             echo "| **Linux** x64 | [AppImage]($R/$B-$V-linux-x86_64.AppImage) · [.deb]($R/$B-$V-linux-amd64.deb) · [.rpm]($R/$B-$V-linux-x86_64.rpm) |"
@@ -324,7 +324,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           npm version "$VERSION" --no-git-tag-version --allow-same-version
-          (cd player && npm version "$VERSION" --no-git-tag-version --allow-same-version)
+          (cd reader && npm version "$VERSION" --no-git-tag-version --allow-same-version)
           (cd admin && npm version "$VERSION" --no-git-tag-version --allow-same-version)
           git commit -am "Versão $VERSION"
           git tag "$TAG"
@@ -339,7 +339,7 @@ jobs:
           # Lista de mudanças gerada pelo GitHub (link "Full Changelog"), depois das novidades e downloads
           gen="$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -q .body 2>/dev/null || true)"
           { cat "$RUNNER_TEMP/notes.md"; if [ -n "$gen" ]; then echo; echo "$gen"; fi; } > "$RUNNER_TEMP/notes-full.md"
-          gh release edit "$TAG" --title "Pergamus $VERSION" --notes-file "$RUNNER_TEMP/notes-full.md"
+          gh release edit "$TAG" --title "Alexandria $VERSION" --notes-file "$RUNNER_TEMP/notes-full.md"
       - name: Publicar
         if: github.ref_type != 'tag' && inputs.publicar
         run: gh release edit "$TAG" --draft=false --latest

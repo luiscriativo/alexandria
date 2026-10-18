@@ -1,9 +1,9 @@
-# electron-builder — Pergamus (app de quem estuda)
+# electron-builder — Alexandria (app de leitura)
 # Os instaladores são gerados pelo GitHub Actions (.github/workflows/release.yml).
 # Antes de empacotar, o "npm run sync" copia shared/ para src/ (feito pelos scripts dist*).
 
-appId: io.github.luiscriativo.pergamus
-productName: Pergamus
+appId: io.github.luiscriativo.alexandria
+productName: Alexandria
 copyright: Copyright © 2026 luiscriativo
 
 directories:
@@ -28,13 +28,13 @@ extraResources:
 publish:
   provider: github
   owner: luiscriativo
-  repo: pergamus
+  repo: alexandria
   releaseType: release
 
 afterSign: build/adhoc-sign.js
 
 win:
-  executableName: Pergamus
+  executableName: Alexandria
   icon: assets/icon.png
   target:
     - target: nsis
@@ -48,7 +48,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Pergamus
+  shortcutName: Alexandria
   deleteAppDataOnUninstall: false
 
 portable:
@@ -56,7 +56,7 @@ portable:
 
 mac:
   icon: assets/icon.png
-  category: public.app-category.education
+  category: public.app-category.books
   notarize: false
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
   target:
@@ -64,16 +64,17 @@ mac:
       arch: [x64, arm64]
 
 dmg:
-  title: Pergamus
+  title: Alexandria
   iconSize: 80
   window:
     width: 540
     height: 380
 
+# Abrir CBZ/CBR/EPUB pelo sistema não é registrado: as obras vêm do canal, não de arquivos soltos
 linux:
   icon: assets/icon.png
-  executableName: pergamus
-  category: Education
+  executableName: alexandria
+  category: Office
   maintainer: luiscriativo <luiscriativo@gmail.com>
   artifactName: ${productName}-${version}-linux-${arch}.${ext}
   target:

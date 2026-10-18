@@ -1,143 +1,107 @@
 <div align="center">
-<img src="docs/icon-256.png" width="96" alt="Pergamus" />
+<img src="docs/icon-256.png" width="96" alt="Alexandria" />
 
-# Pergamus
-**Seus cursos pessoais, organizados e prontos para estudar.**
-*Guarde aulas, apostilas e materiais num canal privado do Telegram — o Admin organiza qualquer pasta (com ajuda do Claude) e o Pergamus mostra tudo em ordem, com progresso salvo.*
+# Alexandria
+**Sua biblioteca de HQs antigas e livros, num canal privado do Telegram.**
+*Gibis, álbuns, mangás, revistas e livros em CBZ, CBR, PDF, EPUB e mais — o Admin cataloga cada obra (série, número, autores, capa) e o Alexandria mostra o acervo arrumado, lê tudo ali dentro e lembra onde você parou.*
 
-[![Release](https://img.shields.io/github/v/release/luiscriativo/pergamus?style=flat-square&color=black)](https://github.com/luiscriativo/pergamus/releases/latest)
+[![Release](https://img.shields.io/github/v/release/luiscriativo/alexandria?style=flat-square&color=black)](https://github.com/luiscriativo/alexandria/releases/latest)
 [![Licença](https://img.shields.io/badge/licen%C3%A7a-MIT-black?style=flat-square)](LICENSE)
 [![Electron](https://img.shields.io/badge/Electron-44-black?style=flat-square&logo=electron)](https://www.electronjs.org/)
 [![Telegram](https://img.shields.io/badge/Telegram-MTProto-black?style=flat-square&logo=telegram)](https://core.telegram.org/mtproto)
 [![Plataformas](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-black?style=flat-square)](#-instalação)
 
-[**⬇ Baixar**](https://github.com/luiscriativo/pergamus/releases/latest) · [Todas as versões](https://github.com/luiscriativo/pergamus/releases)
+[**⬇ Baixar**](https://github.com/luiscriativo/alexandria/releases/latest) · [Todas as versões](https://github.com/luiscriativo/alexandria/releases)
 
-![Aula no Pergamus: vídeo, materiais e a lista de aulas do curso](docs/screenshots/player-aula.png)
+![Painel do Alexandria: visão geral do acervo, continuar lendo e adicionados recentemente](docs/screenshots/leitor-painel.png)
 </div>
 
 ---
 
-## O que é o Pergamus?
+## O que é o Alexandria?
 
-São dois apps que trabalham juntos. O **Pergamus Admin** recebe a pasta de um curso — do jeito que ela veio: vídeos soltos ou em subpastas, apostilas em PDF, descrições em HTML, áudios, legendas, pastas de código — e monta os módulos e as aulas. O **Claude Code** pesquisa o curso na internet e sugere título, autor, descrição, capa e correções na estrutura. Você revisa, arrasta o que quiser e envia: tudo vai para um **canal privado do Telegram**, sem mexer na pasta original.
+São dois apps que trabalham juntos. O **Alexandria Admin** recebe os arquivos do jeito que eles vieram — `Tex 012 (1975).cbr`, `cavaleiro_de_prata_09.pdf`, uma pasta só com as páginas escaneadas, `alencar - o guarani.epub` — e monta a ficha de cada obra: tipo, série e número, autores e artistas, editora, ano, sinopse e capa. Os dados vêm do nome do arquivo e de dentro dele (ComicInfo.xml, EPUB, PDF); o que faltar dá para completar com o **Google Books**, a **Open Library** ou o **Claude Code**, que pesquisa cada edição na internet. Você confere e envia: o arquivo e a capa vão para um **canal privado do Telegram**, sem mexer nos originais.
 
-O **Pergamus** é o app para estudar: mostra os cursos com capa, abre cada aula com o vídeo, o PDF, o áudio ou o texto, lembra onde você parou e marca o que já foi visto. Os vídeos tocam direto do Telegram, sem baixar o arquivo inteiro.
+O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem e filtros por editora, autor, década e gênero; abre as HQs página a página (ou duas, como a revista aberta), os PDFs por trechos direto do Telegram e os livros com texto ajustável; lembra onde você parou e sugere a próxima edição da série.
 
-É a mesma ideia do [Telinha](https://github.com/luiscriativo/telinha) (filmes e novelas), feita para cursos.
+É a mesma ideia do [Pergamus](https://github.com/luiscriativo/pergamus) (cursos) e do [Telinha](https://github.com/luiscriativo/telinha) (filmes e novelas), feita para quadrinhos e livros.
 
 ## ✨ Recursos
 
-**🗂️ Importar qualquer pasta (Admin)**
-- Reconhece módulos e aulas em qualquer profundidade: `Módulo/Aula/arquivos`, arquivos soltos agrupados pelo nome (`Aula 1.mp4` + `Aula 1.pdf` + `Aula 1.srt`), pastas de anexos (`Materiais`, `Arquivos`, `Apostilas`).
-- Limpa os nomes: numeração (`1. `, `01 - `), TUDO EM MAIÚSCULAS, `_`, `%20`, sufixos repetidos de quem distribuiu.
-- Descrições (`Descrição.html`), páginas salvas (`.mhtml`), Markdown e `.txt` viram texto da aula — sem executar HTML.
-- Pastas de código e cofres do Obsidian vão como um `.zip`; `.DS_Store`, `desktop.ini` e imagens de páginas salvas ficam de fora (e aparecem na lista "Fora do curso").
-- Aproveita o `files_manifest.json` que alguns downloads de plataforma trazem.
+**📚 Ler (Alexandria)**
+- **Painel** com o acervo em números, o que você está lendo, as leituras da semana e os adicionados recentemente.
+- **Acervo** em capas ou lista, com busca por título, série, autor, editora, ano ou ISBN (sem ligar para acentos) e filtros por tipo, gênero, editora, autor/artista, década, idioma, situação e tags.
+- **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler nº X" para seguir de onde parou. "Baixar série" leva todas de uma vez.
+- **Ficha do registro** ao lado: código de arquivo, capa, sinopse, autores e editora clicáveis (viram filtro), progresso.
+- **Continuar lendo** e **Próximas da série** (a edição seguinte de uma que você terminou).
+- **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`.
 
-**✨ Sugestões com o Claude Code**
-- Título oficial, autor, descrição, categoria e tags (reaproveitando as que você já usa, com a mesma grafia) e imagens de capa.
-- Correções na estrutura: renomear, ocultar aulas que são só avisos (cupons, grupo de WhatsApp), mover e juntar módulos.
-- Quando há dúvida, pergunta — cada resposta já aplica a mudança. Dá para **desfazer** as sugestões.
-- Só a lista de nomes, tamanhos e durações vai para o Claude, nenhum arquivo do curso.
-
-| Revisão antes de enviar | Fila de envio |
+| Acervo com a ficha ao lado | Página de uma série |
 |---|---|
-| ![Revisão da importação](docs/screenshots/admin-importar.png) | ![Fila de envio](docs/screenshots/admin-fila.png) |
+| ![Acervo](docs/screenshots/leitor-acervo.png) | ![Série](docs/screenshots/leitor-serie.png) |
 
-**🧰 Ferramentas da revisão (sem precisar do Windows Explorer)**
-- **Compactar em .zip** os arquivos que você escolher de uma aula (código, planilhas, presets…).
-- **Páginas HTML → PDF**: páginas e páginas salvas (`.mhtml`, com as imagens da pasta `_arquivos`) viram PDF, uma a uma ou todas do curso de uma vez. Sem internet e sem rodar scripts das páginas.
-- **Juntar imagens num PDF** (uma por página) e **descrição da aula → PDF**.
-- **Adicionar arquivos** do computador a uma aula; **incluir** algo que ficou "Fora do curso".
-- **Virar aula própria** (um item sai da aula e vira uma aula logo abaixo) e **juntar com a aula de cima**.
-- **Localizar e substituir** nos nomes de módulos, aulas e itens (ex.: tirar "- OInimigo.wtf" de tudo).
-- Na página de um curso já enviado: adicionar arquivos (vão para a fila), separar e juntar aulas, localizar e substituir.
+**📖 O leitor**
 
-![Ferramentas numa aula da revisão](docs/screenshots/admin-ferramentas.png)
-
-**📤 Envio (Admin)**
-- Vídeos convertidos para MP4 (H.264/AAC) só quando precisa — `.ts`, `.mkv`, `.avi`, HEVC… —, com legendas separadas e redução automática para caber no limite do Telegram (2 GB, ou 4 GB com Premium).
-- Áudios que não tocam no app (`.wma`, `.aiff`, `.amr`, `.ac3`…) viram `.m4a`; imagens `.tif`, `.heic`… viram `.jpg`. O original continua igual.
-- PDFs, áudios, imagens, planilhas e documentos vão como estão; um arquivo por vez, com progresso, velocidade e tempo restante.
-- Fechou no meio? Os envios voltam como "interrompidos" e são retomados. "Reenviar pendentes" refaz o que ficou faltando a partir da pasta original.
-- Cursos já enviados continuam editáveis: dados, capa, estrutura, descrição das aulas; apagar uma aula ou um curso também limpa o canal.
-
-**📚 Estudar (Pergamus)**
-- **Continuar estudando**: volta para a aula e o minuto em que você parou.
-- Reprodutor com velocidade (0,75× a 2×), legenda, ±10 s, tela cheia e atalhos; áudio com capa.
-- **Abre quase tudo dentro do app** (tabela abaixo) — e o que não abre tem "Abrir no computador", "Salvar como…" e "Mostrar na pasta".
-- Progresso por aula, "Concluir e seguir", próxima aula automática, **anotações** por aula.
-- **Início por categoria**: depois de "Continuar estudando" e "Adicionados recentemente", uma fileira para cada categoria com dois cursos ou mais (as menores ficam em "Outras categorias").
-- **Categorias e tags como filtros**: na lista de cursos, escolha a categoria e combine tags (`#python` + `#iniciante`); na página do curso, clicar na categoria ou numa tag abre a lista filtrada.
-
-| Início por categoria | Filtro por categoria e tags |
+| Formato | Como abre |
 |---|---|
-| ![Fileiras por categoria no Início](docs/screenshots/player-inicio-categorias.png) | ![Cursos filtrados por categoria e tag](docs/screenshots/player-cursos-tags.png) |
+| **HQs** (`.cbz`, `.cbr`, `.cb7`, `.cbt`) | Página a página, página dupla ou rolagem contínua (bom para tiras e webtoons); ajuste pela altura, largura ou página inteira; zoom; miniaturas; mangá da direita para a esquerda. As primeiras páginas aparecem enquanto o resto é extraído. |
+| **PDF** | Abre **direto do Telegram, por trechos** (só baixa as páginas que você vê); rolagem ou páginas, com zoom. |
+| **Livros** (`.epub`, `.mobi`, `.azw3`, `.fb2`) | Texto que se ajusta à tela, com sumário, fonte, tamanho, espaçamento, largura e fundo (papel, branco, sépia, noite); páginas ou rolagem. |
 
-| Tipo | Como aparece no Pergamus |
+| HQ em página dupla | Livro (EPUB) |
 |---|---|
-| Vídeo (`.mp4`; `.ts`, `.mkv`, `.avi`… são convertidos no envio) | Reprodutor da aula, com legendas |
-| Áudio (`.mp3`, `.m4a`, `.ogg`, `.wav`, `.flac`…) | Reprodutor de áudio com a capa |
-| PDF | Leitor de PDF dentro do app |
-| Imagens (`.jpg`, `.png`, `.webp`, `.gif`…) | Imagem com zoom |
-| Textos e páginas (`.html`, `.mhtml`, `.md`, `.txt`) | Texto formatado (sem rodar scripts) |
-| **`.zip`** | Navegador de arquivos: abre o que tem dentro (código, imagens, PDFs, planilhas…) e "Extrair tudo" |
-| **Word (`.docx`)** | Texto com títulos, listas e tabelas |
-| **Excel (`.xlsx`)** | Tabela com as abas |
-| **PowerPoint (`.pptx`)** | Os slides, com título e tópicos |
-| **`.csv`, `.json`, código** (`.py`, `.js`, `.css`, `.sql`, `.xml`, `.lrtemplate`…) | Tabela ou código com números de linha e "Copiar" |
-| `.rar`, `.doc`/`.xls`/`.ppt` antigos, fotos RAW (`.cr2`), `.atn`… | Abrem no programa do computador |
+| ![HQ](docs/screenshots/leitor-hq.png) | ![Livro](docs/screenshots/leitor-livro.png) |
 
-| Página do curso | PDF dentro do app |
+**🗂️ Catalogar (Alexandria Admin)**
+- **Solte arquivos ou pastas**: o Admin acha as obras em qualquer profundidade; uma pasta só com imagens vira uma HQ (CBZ) no envio.
+- **Formato real pelo conteúdo**: o `.cbr` que na verdade é ZIP vai como `.cbz`; o EPUB salvo como `.zip` é reconhecido.
+- **Dados de dentro do arquivo**: ComicInfo.xml (padrão do ComicRack), metadados do EPUB (inclusive série do Calibre), FB2, MOBI/AZW3 e as informações do PDF. PDF com pouco texto por página é tratado como HQ escaneada.
+- **Nome do arquivo** limpo: `Cavaleiro.de.Prata.n10.[CRG].cbr` vira série *Cavaleiro de Prata*, nº 10 — e entra na série *O Cavaleiro de Prata* se ela já existir no acervo, com a editora das outras edições.
+- **Google Books e Open Library**: "Buscar dados na internet" mostra os resultados com capa; um clique usa os dados (e a capa, se quiser).
+- **Claude Code** pesquisa várias obras de uma vez (Guia dos Quadrinhos, Comic Vine, editoras, catálogos) e preenche o que falta — sem trocar o que você editou à mão, e só completando o que estiver vazio quando não tem certeza.
+- **Aviso de obra repetida** (mesmo arquivo, ou mesma série e número), **edição em lote** (série, editora, gênero, autores, numeração em sequência) e **capa** a partir do arquivo, de uma imagem do computador ou da busca.
+- **Fila de envio** com progresso, velocidade e tempo restante; fechou no meio, retoma depois. No acervo: trocar capa, **trocar o arquivo** por um scan melhor, reenviar, apagar (também do canal) e escrever a descrição das séries.
+
+| Importar: lista e ficha da obra | Acervo no Admin |
 |---|---|
-| ![Página do curso](docs/screenshots/player-curso.png) | ![PDF](docs/screenshots/player-pdf.png) |
-
-| Dentro de um .zip | Planilha do Excel |
-|---|---|
-| ![Zip](docs/screenshots/player-zip.png) | ![Planilha](docs/screenshots/player-planilha.png) |
-
-| Documento do Word | Slides do PowerPoint |
-|---|---|
-| ![Word](docs/screenshots/player-word.png) | ![Slides](docs/screenshots/player-slides.png) |
-
-![Início no tema claro](docs/screenshots/player-inicio-claro.png)
+| ![Importar](docs/screenshots/admin-importar.png) | ![Acervo no Admin](docs/screenshots/admin-acervo.png) |
 
 ## ⚙️ Como funciona
 
 ```mermaid
 flowchart LR
-  P[Pasta do curso] -->|lê, sem alterar| A[Pergamus Admin]
-  C[Claude Code] -.->|título, capa, correções| A
-  A -->|vídeos, PDFs, arquivos| T[(Canal privado<br/>do Telegram)]
+  F[HQs e livros<br/>no computador] -->|lê, sem alterar| A[Alexandria Admin]
+  B[Google Books<br/>Open Library] -.->|dados e capas| A
+  C[Claude Code] -.->|pesquisa das edições| A
+  A -->|arquivo + capa de cada obra| T[(Canal privado<br/>do Telegram)]
   A -->|catálogo .json.gz fixado| T
-  T -->|catálogo + streaming por pedaços| PL[Pergamus]
+  T -->|catálogo, capas, PDF por trechos| L[Alexandria]
 ```
 
-1. No Admin, arraste a pasta do curso (ou **Importar curso**).
-2. As regras montam a proposta em segundos; o Claude Code pesquisa e sugere (30 s a 2 min).
-3. Revise: arraste aulas, renomeie clicando, oculte, responda às perguntas, escolha a capa.
-4. **Enviar para o canal**: o curso aparece no catálogo na hora, e os arquivos chegam pela fila.
-5. No Pergamus, o curso aparece sozinho (ele confere o catálogo a cada 5 minutos).
+1. No Admin, arraste os arquivos ou a pasta (ou **Importar**).
+2. Cada obra é analisada em segundos: formato, páginas, capa e dados.
+3. Confira na ficha à direita; use a busca online ou o Claude para o que faltar.
+4. **Enviar**: as capas vão na hora, as obras aparecem no catálogo e os arquivos chegam pela fila.
+5. No Alexandria, as obras aparecem sozinhas (ele confere o catálogo a cada 5 minutos, ou no botão de atualizar).
 
 ## 📦 Instalação
 
-| Sistema | Pergamus (estudar) | Pergamus Admin (cadastrar) |
+| Sistema | Alexandria (ler) | Alexandria Admin (catalogar) |
 |---|---|---|
-| **Windows** | `Pergamus-<versão>-win-x64-setup.exe` (ou `-portable.exe`) | `PergamusAdmin-<versão>-win-x64-setup.exe` |
-| **Windows on ARM** | `Pergamus-<versão>-win-arm64-setup.exe` | — (use o x64) |
-| **macOS** Apple Silicon / Intel | `Pergamus-<versão>-mac-arm64.dmg` / `-mac-x64.dmg` | `PergamusAdmin-<versão>-mac-arm64.dmg` / `-mac-x64.dmg` |
+| **Windows** | `Alexandria-<versão>-win-x64-setup.exe` (ou `-portable.exe`) | `AlexandriaAdmin-<versão>-win-x64-setup.exe` |
+| **Windows on ARM** | `Alexandria-<versão>-win-arm64-setup.exe` | `AlexandriaAdmin-<versão>-win-arm64-setup.exe` |
+| **macOS** Apple Silicon / Intel | `Alexandria-<versão>-mac-arm64.dmg` / `-mac-x64.dmg` | `AlexandriaAdmin-<versão>-mac-arm64.dmg` / `-mac-x64.dmg` |
 | **Linux** | `.AppImage`, `.deb` ou `.rpm` (x64 e ARM) | `.AppImage`, `.deb` ou `.rpm` (x64 e ARM) |
 
 **Requisitos**
 - Uma conta do Telegram e um **canal privado** (no Admin, a conta precisa ser administradora do canal).
-- `api_id` e `api_hash`, criados uma vez em [my.telegram.org/apps](https://my.telegram.org/apps).
-- Para as sugestões: o [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) instalado e logado no computador do Admin (opcional — sem ele dá para cadastrar tudo à mão).
+- `api_id` e `api_hash`, criados uma vez em [my.telegram.org/apps](https://my.telegram.org/apps) — o mesmo par serve para os dois apps.
+- Para a pesquisa com o Claude: o [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) instalado e logado no computador do Admin (opcional — sem ele dá para catalogar tudo, com os dados dos arquivos e a busca online).
 
 **Primeira execução**
 - **Windows:** o SmartScreen pode pedir confirmação → **Mais informações → Executar assim mesmo**.
 - **macOS:** os apps não são notarizados → clique com o botão direito → **Abrir**.
-- No Admin: credenciais → login (QR code pelo celular) → canal → Claude. Em **Configurações › Configurar o Pergamus**, gere o arquivo `.pergamus`; no Pergamus, use **Usar arquivo de configuração** e escaneie o QR code.
+- No Admin: credenciais → login (QR code pelo celular) → canal. Em **Configurações › Telegram**, gere o arquivo `configuracao.alexandria`; no Alexandria, use **Usar arquivo de configuração** e entre com uma conta que participa do canal.
 
 ## 🔄 Atualizações
 
@@ -150,48 +114,50 @@ Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (
 
 ## 🔒 Seus dados
 
-- **Arquivos e catálogo:** no seu canal privado do Telegram. O catálogo é um `pergamus-catalogo.json.gz` fixado no canal — não apague essa mensagem.
+- **Obras e catálogo:** no seu canal privado do Telegram. Cada obra é uma mensagem com o arquivo e outra com a capa; o catálogo é um `alexandria-catalogo.json.gz` fixado no canal — não apague essa mensagem.
 - **Credenciais e sessão do Telegram:** criptografadas pelo sistema (`safeStorage`) na pasta do app.
-- **Progresso, anotações e arquivos abertos no PC:** só no computador de quem estuda.
-- **Claude Code:** recebe a lista de nomes, tamanhos e durações dos arquivos e o nome da pasta. Nenhum arquivo do curso sai do computador para o Claude.
-- A pasta original do curso **nunca é alterada**.
+- **Progresso de leitura e cópias para ler:** só no computador de quem lê (HQs e e-books abertos ficam numa pasta do app, com limite de tamanho; PDFs abrem por trechos, sem cópia).
+- **Google Books e Open Library:** recebem só o título, o autor ou o ISBN da obra que você buscar.
+- **Claude Code:** recebe os nomes dos arquivos e os dados já encontrados. Nenhum arquivo sai do computador para o Claude.
+- Os arquivos originais **nunca são alterados**.
 
 ## ⌨️ Atalhos
 
 | Onde | Atalho |
 |---|---|
-| Vídeo/áudio | `Espaço` tocar/pausar · `←` `→` 10 s · `F` tela cheia · `M` sem som · `C` legenda |
-| Pergamus | `Ctrl/⌘ F` buscar cursos · `Backspace` voltar |
-| Admin | `Ctrl/⌘ O` importar curso · `Ctrl/⌘ F` buscar · Enter/Esc ao renomear |
+| Leitor de HQ e PDF | `←` `→` ou `Espaço` virar a página · `Home` `End` início e fim · `1` `2` `3` uma página, dupla, rolagem · `W` `H` `P` ajuste · `+` `−` zoom · `T` miniaturas · `F` tela cheia · `Esc` fechar |
+| Leitor de livro | `←` `→` ou `Espaço` virar a página · `F` tela cheia · `Esc` fechar |
+| Alexandria | `Ctrl/⌘ F` buscar · `Enter` ler a obra selecionada · `Backspace` voltar |
+| Admin | `Ctrl/⌘ O` importar arquivos · `Ctrl/⌘ F` buscar no acervo |
 
 ## 🛠 Desenvolvimento
 
 ```bash
-git clone https://github.com/luiscriativo/pergamus.git
-cd pergamus
-npm run setup        # instala a raiz, o player e o admin
-npm run admin        # ou: npm run player
+git clone https://github.com/luiscriativo/alexandria.git
+cd alexandria
+npm run setup        # instala a raiz, o leitor e o admin
+npm run admin        # ou: npm run reader
 ```
 
 | Script | O que faz |
 |---|---|
 | `npm run setup` | Instala as dependências dos três pacotes |
-| `npm run admin` / `npm run player` | Abre o app (copia `shared/` antes) |
-| `npm test` | Testes de `shared/`, do Player e do Admin (`node --test`) |
+| `npm run admin` / `npm run reader` | Abre o app (copia `shared/` antes) |
+| `npm test` | Testes de `shared/`, do leitor e do Admin (`node --test`) |
 | `npm run check` | Sintaxe de todo o JavaScript e JSON |
-| `npm run demo:data` | Gera `demo-data/`: 2 pastas de curso para importar e um canal falso com 6 cursos |
-| `npm run demo:admin` / `npm run demo:player` | Abre o app com o canal falso (sem Telegram) |
+| `npm run demo:data` | Gera `demo-data/`: um canal falso com ~40 obras (HQs, mangás, revistas e livros inventados ou em domínio público, com capas desenhadas) e 5 itens para testar a importação |
+| `npm run demo:admin` / `npm run demo:reader` | Abre o app com o canal falso (sem Telegram) |
 | `npm run icons` | Gera os ícones dos dois apps |
 
 ```
-pergamus/
+alexandria/
 ├── shared/               código comum (copiado para cada app por scripts/sync-shared.js)
-│   ├── main/             Telegram (GramJS), streaming local, catálogo, formato (zod), atualização
-│   └── renderer/         visual (base.css + fontes), login, diagnóstico, texto das aulas
-├── admin/src/main/       importador, sugestões do Claude, capas, operações, fila, conversão (ffmpeg), zip, ferramentas (PDF)
-├── admin/src/renderer/   cursos, importação/revisão, editor de estrutura, fila, configurações
-├── player/src/main/      catálogo com cópia local, progresso, anotações, downloads, prévias (zip, Office, CSV, código)
-├── player/src/renderer/  início, cursos, aula, reprodutor de vídeo/áudio
+│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), formatos e arquivos compactados (CBZ/CBR/CB7/CBT), atualização
+│   └── renderer/         visual de arquivo (base.css, archive.css, fontes), login, diagnóstico, peças (capa, anel, código de barras), foliate-js
+├── admin/src/main/       importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), Claude, capas, imagens/PDF (janela escondida), fila, catálogo
+├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
+├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
+├── reader/src/renderer/  painel, acervo, séries, ficha, leitor (páginas, PDF e e-books)
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release
 ```
@@ -204,27 +170,28 @@ Os ganchos de desenvolvimento (`--user-data=<pasta>`, `--demo=<pasta>`, `dev:cap
 
 | Tipo | Exemplo | Quando |
 |---|---|---|
-| `patch` | 1.0.0 → 1.0.1 | só correções |
-| `minor` | 1.0.0 → 1.1.0 | novidades |
-| `major` | 0.0.0 → 1.0.0 | mudança grande (use para a primeira versão) |
+| `patch` | 0.1.0 → 0.1.1 | só correções |
+| `minor` | 0.1.0 → 0.2.0 | novidades |
+| `major` | 0.1.0 → 1.0.0 | mudança grande |
 | `teste` | — | só confere que tudo compila e empacota |
 
 O workflow roda os testes, gera os instaladores dos dois apps em Windows, macOS e Linux e **envia direto para a release** (nada passa pela cota de artefatos do Actions). Só se tudo der certo ele grava a versão nos `package.json`, cria a tag e publica. Escreva as novidades em `.github/NOVIDADES.md` (a primeira linha precisa citar a versão). Depois, faça Pull para trazer o commit da versão.
 
-Arquivos: `Pergamus-<versão>-<sistema>-<arquitetura>` e `PergamusAdmin-<versão>-<sistema>-<arquitetura>`.
+Arquivos: `Alexandria-<versão>-<sistema>-<arquitetura>` e `AlexandriaAdmin-<versão>-<sistema>-<arquitetura>`.
 
 ## ❓ Solução de problemas
 
 | Problema | Solução |
 |---|---|
-| "Não encontrei o Claude Code" | Instale o Claude Code, rode `claude` uma vez no terminal para entrar, ou indique o executável em **Configurações › Claude**. |
-| As sugestões demoram ou falham | Elas usam o limite da sua conta do Claude. Dá para enviar sem elas e pedir de novo depois. |
 | "Esta conta não é administradora do canal" | No Admin, use a conta dona do canal ou peça para ser administrador(a). |
-| Um vídeo passa de 2 GB | Ele é reduzido na conversão para caber (Configurações › Conversão). PDFs/arquivos acima do limite ficam de fora e o app avisa. |
-| "O catálogo foi alterado em outro computador" | Escolha **Usar o do canal** ou **Manter o meu** no aviso do topo. |
-| Arquivos "pendentes" num curso | Abra o curso no Admin e use **Reenviar pendentes** (a pasta original precisa estar acessível). |
-| O vídeo não toca | Abra **Diagnóstico** (Pergamus) e confira a conexão com o Telegram. |
+| Uma obra passa de 2 GB | O Telegram aceita até 2 GB por arquivo (4 GB com Premium). Divida o arquivo; o Admin avisa e deixa essa obra de fora. |
+| Obras "sem arquivo" no acervo | Envio que falhou ou foi interrompido: use **Reenviar** na ficha (o arquivo original precisa estar no mesmo lugar) ou **Trocar arquivo**. |
+| "O catálogo foi alterado em outro computador" | Escolha **Usar o do canal** ou **Manter o meu** no aviso do topo do Admin. |
+| A busca online não acha nada | Ajuste o título ou use o ISBN; HQs antigas costumam não estar nessas bases — aí o Claude ajuda mais. |
+| "Não encontrei o Claude Code" | Instale o Claude Code, rode `claude` uma vez no terminal para entrar, ou indique o executável em **Configurações › Metadados**. |
+| "Este arquivo está protegido por senha" / "corrompido" | O arquivo compactado não abre (senha ou download incompleto). Teste no computador e importe de novo. |
+| A HQ ou o livro não abre no Alexandria | Abra **Diagnóstico** e confira a conexão com o Telegram; "Limpar" as cópias de leitura obriga a baixar de novo. |
 
 ## Licença
 
-[MIT](LICENSE) © luiscriativo
+[MIT](LICENSE) © luiscriativo · Leitura de e-books com [foliate-js](https://github.com/johnfactotum/foliate-js) (MIT) e de PDFs com [PDF.js](https://mozilla.github.io/pdf.js/) (Apache 2.0).

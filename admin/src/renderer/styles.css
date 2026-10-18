@@ -1,6 +1,7 @@
 /* Alexandria Admin — telas próprias do Admin (o resto vem de shared/base.css e shared/archive.css). */
 
-:root { --inspector-w: 420px; }
+:root { --inspector-w: 400px; }
+.setting-row .info { min-width: 0; flex: 1; }
 
 .works-table.fixed { table-layout: fixed; width: 100%; }
 .works-table.fixed td { max-width: none; }

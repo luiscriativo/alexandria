@@ -42,7 +42,7 @@ if (!inDir || !outDir) {
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
   .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 const hash = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-// latest*.yml = Pergamus; admin*.yml = Pergamus Admin (canal "admin" no electron-builder)
+// latest*.yml = Alexandria; admin*.yml = Alexandria Admin (canal "admin" no electron-builder)
 const isUpdateInfo = (name) => /^(latest|admin).*\.yml$/.test(name);
 const isArm64 = (url) => /arm64/i.test(url);
 

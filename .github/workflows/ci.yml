@@ -28,6 +28,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-      - run: npm ci && npm ci --prefix player && npm ci --prefix admin
+      - run: npm ci && npm ci --prefix reader && npm ci --prefix admin
       - run: npm run check
       - run: npm test

@@ -256,7 +256,7 @@ function libraryView() {
   const allBox = h('input.check', { type: 'checkbox', checked: checked.length > 0 && list.every((w) => S.checked.has(w.id)), onchange: (e) => { if (e.target.checked) list.forEach((w) => S.checked.add(w.id)); else S.checked.clear(); renderContent({ keepTop: true }); } });
   const body = h('tbody');
   const table = h('table.data.works-table.fixed',
-    h('colgroup', [30, 46, null, 76, 150, 56, 72, 80, 112].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
+    h('colgroup', [30, 42, null, 66, 124, 50, 62, 70, 104].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
     h('thead', h('tr', h('th', allBox), h('th', ''), h('th', 'Obra'), h('th', 'Tipo'), h('th', 'Editora'), h('th', 'Ano'), h('th', 'Formato'), h('th', 'Tamanho'), h('th', 'Situação'))), body);
   const page = h('div.page',
     h('div.page-head', h('h1', 'Acervo'), h('span.count-label', `${plural(list.length, 'obra', 'obras')}${list.length !== all.length ? ` de ${all.length}` : ''}`), h('span.spacer'),
@@ -504,7 +504,7 @@ function settingsMetadata() {
   model.addEventListener('change', () => saveSetting({ claudeModel: model.value }));
   const descMax = h('input.input', { type: 'number', min: 200, max: 2000, step: 50, value: S.settings.descriptionMax, style: { width: '110px' } });
   descMax.addEventListener('change', () => saveSetting({ descriptionMax: Number(descMax.value) }));
-  const instr = h('textarea.input', { rows: 3, placeholder: 'Ex.: prefira os títulos das edições brasileiras; use "Editora Abril" sem "S.A."' }, S.settings.claudeInstructions || '');
+  const instr = h('textarea.input', { rows: 3, style: { width: '360px', flex: 'none' }, placeholder: 'Ex.: prefira os títulos das edições brasileiras; use "Editora Abril" sem "S.A."' }, S.settings.claudeInstructions || '');
   instr.addEventListener('change', () => saveSetting({ claudeInstructions: instr.value }));
   return h('section',
     h('h2', 'Busca nas bases de livros'),
