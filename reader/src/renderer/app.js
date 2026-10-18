@@ -4,10 +4,11 @@ import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, 
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
-import { coverEl, ring, barcode, meter, kvTable, kindIcon, dateStamp, dateTimeStamp, relativeTime, clockEl, monthCalendar, barChart } from './shared/widgets.js';
+import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
+import { readerMark } from './shared/logos.js';
 import {
   KIND_LABEL, KIND_PLURAL, normalize, numberLabel, displayTitle, subtitleOf, catalogStats, catalogCodes, seriesList, findSeries, seriesNeighbor,
-  searchWorks, categories, tagsOf, publishers, people, languages, decades, filterWorks, sortWorks, readingState, continueReading, nextUp, readingStats, weekActivity,
+  searchWorks, categories, tagsOf, publishers, people, languages, decades, filterWorks, sortWorks, readingState, continueReading, nextUp,
 } from './shared/catalog-view.js';
 import { openViewer, isViewerOpen } from './viewer.js';
 
@@ -22,8 +23,6 @@ const S = {
   history: [],
   query: '',
   filters: { kind: '', category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] },
-  selected: null,       // obra no inspetor
-  inspector: true,
   cached: new Set(),
   dl: new Map(),        // id → item da fila de downloads
   dlSummary: { active: 0, errors: 0, overall: null },
@@ -58,12 +57,8 @@ function back() {
   if (c) c.scrollTop = prev.scroll || 0;
 }
 
-function select(workId) {
-  S.selected = workId;
-  S.inspector = true;
-  root.querySelectorAll('[data-work]').forEach((el) => el.classList.toggle('selected', el.dataset.work === workId));
-  renderInspector();
-}
+/** Abre a página da obra. */
+function select(workId) { go('work', { id: workId }); }
 
 // ── Leitura ──────────────────────────────────────────────────────────────
 
@@ -97,7 +92,7 @@ async function toggleFinished(work) {
 
 async function refreshCached() {
   const r = await api.library.status();
-  if (r?.ok) { S.cached = new Set(r.cached); S.libraryStatus = r; paintSidebarStats(); }
+  if (r?.ok) { S.cached = new Set(r.cached); S.libraryStatus = r; }
 }
 
 // ── Peças ────────────────────────────────────────────────────────────────
@@ -112,31 +107,41 @@ function statusBadge(work) {
   return h('span.badge.outline', 'Não lida');
 }
 
-function workCard(w, { compact = false } = {}) {
-  const p = progressOf(w);
-  const st = readingState(p);
-  const card = h(`article.work-card${S.selected === w.id ? '.selected' : ''}${!w.file ? '.pending' : ''}`, {
-    dataset: { work: w.id }, tabindex: 0,
-    onclick: () => select(w.id),
-    ondblclick: () => go('work', { id: w.id }),
-    onkeydown: (e) => { if (e.key === 'Enter') go('work', { id: w.id }); },
-  },
-  h('div.work-cover', coverEl(w, imageUrl(w.cover)),
-    st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })) : null,
-    st === 'finished' ? h('span.cover-flag', icon('check')) : null,
-    w.file ? h('button.cover-read', { title: st === 'reading' ? 'Continuar lendo' : 'Ler', onclick: (e) => { e.stopPropagation(); read(w); } }, icon('book-open')) : null),
-  h('div.work-meta',
-    h('div.work-title.clamp-2', displayTitle(w)),
-    compact ? h('div.work-sub.ellipsis', subtitleOf(w)) : h('dl.kv.mini',
-      h('dt', 'Tipo'), h('dd', `${KIND_LABEL[w.kind]} · ${w.format.toUpperCase()}`),
-      w.series ? [h('dt', 'Série'), h('dd.ellipsis', [w.series, numberLabel(w)].filter(Boolean).join(' '))] : [h('dt', 'Autor'), h('dd.ellipsis', (w.authors || [])[0] || '—')],
-      h('dt', 'Ano'), h('dd', w.year ? String(w.year) : '—'))));
-  return card;
+/** Selo no canto da capa: "Nº 4", "Vol. 3" ou o tipo ("Livro"). */
+function badgeText(w) {
+  if (w.number) return /^\d/.test(w.number) ? `Nº ${w.number}` : w.number.slice(0, 10);
+  if (w.volume != null) return `Vol. ${w.volume}`;
+  return KIND_LABEL[w.kind];
 }
 
-function workGrid(list, opts = {}) {
-  const grid = h(`div.work-grid${opts.compact ? '.compact' : ''}`);
-  lazyFill(grid, list, (w) => workCard(w, opts), { batch: 48, scrollRoot: '.content' });
+/** Linha de baixo do cartão: série ou autoria, e o ano. */
+function bookSub(w) {
+  const first = w.series && !displayTitle(w).startsWith(w.series) ? w.series : (w.authors || [])[0] || w.publisher;
+  return [first, w.year].filter(Boolean).join(' · ');
+}
+
+/** Obra em capa: clique abre a página; o botão sobre a capa já abre o leitor. */
+function bookCard(w, { badge = true } = {}) {
+  const p = progressOf(w);
+  const st = readingState(p);
+  return h(`article.book${!w.file ? '.pending' : ''}`, {
+    dataset: { work: w.id }, tabindex: 0, title: displayTitle(w),
+    onclick: () => go('work', { id: w.id }),
+    onkeydown: (e) => { if (e.key === 'Enter') go('work', { id: w.id }); },
+  },
+  h('div.cover-wrap', { style: { position: 'relative' } },
+    coverEl(w, imageUrl(w.cover), { cls: 'lifted' }),
+    badge ? h('span.cover-badge', badgeText(w)) : null,
+    st === 'finished' ? h('span.cover-done', icon('check')) : null,
+    st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })) : null,
+    w.file ? h('button.cover-read', { title: st === 'reading' ? 'Continuar lendo' : 'Ler', onclick: (e) => { e.stopPropagation(); read(w); } }, icon('book-open')) : null),
+  h('div.book-title.clamp-2', displayTitle(w)),
+  h('div.book-sub.ellipsis', w.file ? bookSub(w) : 'chegando ao canal…'));
+}
+
+function bookGrid(list) {
+  const grid = h('div.book-grid');
+  lazyFill(grid, list, (w) => bookCard(w), { batch: 48, scrollRoot: '.content' });
   return grid;
 }
 
@@ -145,7 +150,7 @@ function workTable(list) {
   const table = h('table.data.works-table',
     h('thead', h('tr', h('th', ''), h('th', 'Título'), h('th', 'Série'), h('th', 'Autor'), h('th', 'Editora'), h('th', 'Ano'), h('th', 'Formato'), h('th', 'Situação'), h('th', ''))),
     body);
-  lazyFill(body, list, (w) => h(`tr.clickable${S.selected === w.id ? '.selected' : ''}`, { dataset: { work: w.id }, onclick: () => select(w.id), ondblclick: () => go('work', { id: w.id }) },
+  lazyFill(body, list, (w) => h('tr.clickable', { dataset: { work: w.id }, onclick: () => go('work', { id: w.id }) },
     h('td.thumb', coverEl(w, imageUrl(w.cover), { label: false })),
     h('td', h('div.t-title', displayTitle(w))),
     h('td.muted', [w.series, numberLabel(w)].filter(Boolean).join(' ') || '—'),
@@ -158,107 +163,61 @@ function workTable(list) {
   return table;
 }
 
-function panel(title, body, ...actions) {
-  return h('section.panel', h('div.panel-head', h('h2', title), h('span.spacer'), ...actions), h('div.panel-body', body));
+/** Seção com título em filete: "TÍTULO ─────── ação". */
+function section(title, body, ...actions) {
+  return h('section.sec', h('div.sec-head', h('h2', title), ...actions), body);
 }
 
 function viewAll(label, fn) { return h('button.link-btn', { onclick: fn }, label, icon('arrow-right')); }
 
 // ── Estrutura da janela ──────────────────────────────────────────────────
 
-function sidebar() {
-  const st = S.tg || {};
-  const stats = catalogStats(S.cat.catalog);
-  const rs = readingStats(S.cat.catalog, S.progress);
-  const nav = [
-    ['home', 'Painel', 'grid', null],
-    ['library', 'Acervo', 'library', stats.works],
-    ['library:comic', 'HQs', 'comic', stats.comics + stats.manga],
-    ['library:book', 'Livros', 'book', stats.books],
-    ['series', 'Séries', 'layers', stats.series],
-    ['reading', 'Lendo', 'bookmark', rs.reading],
-    ['downloads', 'Downloads', 'download', S.dlSummary.active || null],
-    ['search', 'Busca', 'search', null],
-  ];
-  const cur = S.view.name === 'library' && S.view.params.kind ? `library:${S.view.params.kind}` : S.view.name;
-  const recent = Object.entries(S.progress).filter(([id]) => workById(id)).sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)).slice(0, 5).map(([id]) => workById(id));
-  const online = st.state === 'ready' && st.channel;
-  return h('aside.sidebar',
-    h('div.brand-block', h('img.app-logo', { src: '../../assets/icon-256.png', alt: '' }),
-      h('div', h('div.brand-name', 'ALEXANDRIA'), h('div.brand-sub', 'Arquivo pessoal de', h('br'), 'HQs & livros'))),
-    h('div.status-box',
-      h('div.row', h('span', 'Status do acervo'), h('span', '———')),
-      h('div.v.ellipsis', st.channelTitle || st.channel?.title || 'Sem canal'),
-      h('div.row', h('span', 'Conexão'), h('span.row', { style: { gap: '6px' } }, h('span.v', online ? 'OK' : st.state === 'connecting' ? 'Conectando' : 'Offline'), h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`)))),
-    h('div.scroll',
-      h('div.nav-label', 'Navegação'),
-      h('nav', nav.map(([key, label, ic, count]) => h(`button${cur === key ? '.active' : ''}`, {
-        onclick: () => {
-          if (key.startsWith('library:')) { S.filters.kind = key.split(':')[1]; go('library', { kind: S.filters.kind }); } else if (key === 'library') { S.filters.kind = ''; go('library', {}); } else if (key === 'search') { go('library', {}); setTimeout(() => root.querySelector('.topbar .search input')?.focus(), 30); } else go(key);
-        },
-      }, icon(ic), label, count ? h('span.count', String(count)) : null))),
-      recent.length ? [h('div.nav-label', { style: { marginTop: '14px' } }, 'Lidos recentemente'),
-        h('div.recent', recent.map((w) => h('button.ellipsis', { title: displayTitle(w), onclick: () => go('work', { id: w.id }) }, h('span.ellipsis', displayTitle(w)))))] : null),
-    h('div.sys-panel', { id: 'sys-panel' }, sysPanelContent()),
-    h('div.side-foot', versionLabel(S.info.version), h('span.spacer'),
-      button('', { kind: 'ghost', size: 'small', iconName: 'stethoscope', title: 'Diagnóstico', onClick: () => go('diagnostics') }),
-      button('', { kind: 'ghost', size: 'small', iconName: 'settings', title: 'Configurações', onClick: () => go('settings') })));
-}
+const TABS = [['home', 'Início', 'home'], ['library:comic', 'HQs', 'comic'], ['library:book', 'Livros', 'book'], ['series', 'Séries', 'layers'], ['reading', 'Minha estante', 'bookmark']];
 
-function sysPanelContent() {
-  const stats = catalogStats(S.cat.catalog);
-  const ls = S.libraryStatus;
-  const used = ls ? ls.cacheBytes : 0;
-  const limit = ls ? ls.limitBytes : 1;
-  const checked = S.cat.checkedAt ? relativeTime(S.cat.checkedAt) : '—';
-  return [
-    h('div', 'Painel do sistema'),
-    h('div.row', h('span', 'Obras'), h('span.v', stats.works.toLocaleString('pt-BR'))),
-    h('div.row', h('span', 'Páginas'), h('span.v', stats.pages ? stats.pages.toLocaleString('pt-BR') : '—')),
-    h('div.row', h('span', 'Neste PC'), h('div.bar', h('i', { style: { width: `${Math.min(100, (used / limit) * 100)}%` } })), h('span.v', formatBytes(used))),
-    h('div.row', h('span', 'Catálogo'), h('span.v', checked), h(`span.led.${S.cat.error ? 'warn' : S.cat.status === 'ready' ? 'ok' : 'busy'}`)),
-  ];
-}
-
-function paintSidebarStats() {
-  const el = document.getElementById('sys-panel');
-  if (el) clear(el, sysPanelContent());
+function currentTab() {
+  const v = S.view.name;
+  if (v === 'library') return S.view.params.kind === 'comic' ? 'library:comic' : S.view.params.kind === 'book' ? 'library:book' : 'library';
+  if (v === 'seriesDetail') return 'series';
+  if (v === 'work') {
+    const w = workById(S.view.params.id);
+    return w ? (w.kind === 'book' ? 'library:book' : 'library:comic') : '';
+  }
+  return v;
 }
 
 function topbar() {
-  const input = h('input.input', { type: 'search', placeholder: 'Buscar título, série, autor, editora, ano…', value: S.query, 'aria-label': 'Buscar no acervo' });
+  const st = S.tg || {};
+  const online = st.state === 'ready' && st.channel;
+  const input = h('input.input', { type: 'search', placeholder: 'Buscar título, série, autor, editora…', value: S.query, 'aria-label': 'Buscar no acervo' });
   let t;
   input.addEventListener('input', () => {
     clearTimeout(t);
     t = setTimeout(() => {
       S.query = input.value;
-      if (S.view.name !== 'library') go('library', { kind: S.filters.kind });
+      if (S.view.name !== 'library') go('library', { kind: '' });
       else renderLibraryResults();
     }, 160);
   });
   input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; S.query = ''; renderLibraryResults(); } });
-  const insp = button('', { kind: 'ghost', size: 'small', iconName: 'panel-right', title: S.inspector ? 'Esconder a ficha' : 'Mostrar a ficha', onClick: () => { S.inspector = !S.inspector; render(); } });
-  return h('header.topbar', clockEl(),
-    h('div.input-wrap.search.no-drag', icon('search'), input),
+  const cur = currentTab();
+  const dl = S.dlSummary.active;
+  return h('header.top',
+    h('button.brand', { onclick: () => go('home'), title: 'Início' }, readerMark(), h('div', h('div.brand-name', 'ALEXANDRIA'), h('div.brand-sub', 'Acervo de HQs & livros'))),
+    h('nav.tabs', TABS.map(([key, label, ic]) => h(`button${cur === key ? '.active' : ''}`, {
+      onclick: () => {
+        if (key.startsWith('library:')) { S.filters.kind = key.split(':')[1]; go('library', { kind: S.filters.kind }); } else go(key);
+      },
+    }, icon(ic), label))),
     h('span.spacer'),
-    busyButton('', { kind: 'ghost', size: 'small', iconName: 'refresh', title: 'Procurar novidades no canal' }, async () => {
+    h('div.input-wrap.search', icon('search'), input),
+    h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
+      h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`), online ? 'Conectado' : st.state === 'connecting' ? 'Conectando' : 'Offline'),
+    h('div.top-btn', button('', { kind: 'ghost', iconName: 'download', title: 'Downloads', onClick: () => go('downloads') }), dl ? h('span.dot-count', String(dl)) : null),
+    busyButton('', { kind: 'ghost', iconName: 'refresh', title: 'Procurar novidades no canal' }, async () => {
       const r = await api.catalog.refresh();
       if (r?.error) toast('error', r.error); else toast('success', 'Acervo atualizado.');
     }),
-    insp);
-}
-
-function statusbar() {
-  const st = S.tg || {};
-  const stats = catalogStats(S.cat.catalog);
-  const dl = S.dlSummary;
-  return h('footer.statusbar',
-    h('span', 'Canal ', h('b', st.channelTitle || '—')),
-    h('span', 'Catálogo ', h('b', S.cat.catalog ? `rev. ${S.cat.catalog.revision}` : '—'), S.cat.fromCache ? ' (cópia local)' : ''),
-    stats.pending ? h('span', h('b', String(stats.pending)), ' chegando') : null,
-    h('span.sep'),
-    dl.active ? h('span', 'Downloads ', h('b', `${dl.active} · ${Math.round((dl.overall || 0) * 100)}%`)) : null,
-    h('span.row', { style: { gap: '6px' } }, 'Integridade ', h('b', S.cat.warnings?.length ? `${S.cat.warnings.length} aviso(s)` : 'OK'), h(`span.led.${S.cat.warnings?.length ? 'warn' : 'ok'}`)));
+    button('', { kind: 'ghost', iconName: 'settings', title: 'Configurações', onClick: () => go('settings') }));
 }
 
 function bannersEl() {
@@ -274,19 +233,17 @@ function bannersEl() {
 
 function render() {
   if (needsWelcome()) { renderWelcome(); return; }
-  const withInsp = S.inspector && !['settings', 'diagnostics', 'downloads'].includes(S.view.name);
-  clear(root, h(`div.shell${withInsp ? '.with-inspector' : ''}`,
-    sidebar(),
-    h('div.main', topbar(), bannersEl(), h('main.content'), statusbar()),
-    withInsp ? h('aside.inspector', { id: 'inspector' }) : null));
+  clear(root, h('div.app', topbar(), bannersEl(), h('main.content')));
   renderContent();
+}
+
+function refreshTop() {
+  root.querySelector('.top')?.replaceWith(topbar());
 }
 
 function renderContent({ keepTop = false } = {}) {
   const content = root.querySelector('.content');
   if (!content) { render(); return; }
-  const withInsp = S.inspector && !['settings', 'diagnostics', 'downloads'].includes(S.view.name);
-  if (withInsp !== !!root.querySelector('#inspector')) { render(); return; }
   const top = content.scrollTop;
   codes = catalogCodes(works());
   const views = { home: homeView, library: libraryView, series: seriesView, seriesDetail: seriesDetailView, work: workView, reading: readingView, downloads: downloadsView, settings: settingsView, diagnostics: diagView };
@@ -294,9 +251,7 @@ function renderContent({ keepTop = false } = {}) {
   clear(content, v);
   if (S.view.name === 'library' && S.cat.catalog) renderLibraryResults();
   if (keepTop) content.scrollTop = top;
-  root.querySelector('.sidebar')?.replaceWith(sidebar());
-  root.querySelector('.statusbar')?.replaceWith(statusbar());
-  renderInspector();
+  refreshTop();
 }
 
 function catalogStateView() {
@@ -312,86 +267,63 @@ function catalogStateView() {
   return emptyState('x-circle', 'Não foi possível abrir o acervo', S.cat.error || 'Erro desconhecido.', button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => api.catalog.refresh() }), button('Diagnóstico', { iconName: 'stethoscope', onClick: () => go('diagnostics') }));
 }
 
-// ── Painel ───────────────────────────────────────────────────────────────
+// ── Início ───────────────────────────────────────────────────────────────
+
+/** Destaque do topo: a leitura mais recente com a ficha de registro ao lado. */
+function hero(w, p, { eyebrow }) {
+  const st = readingState(p);
+  const code = codes.get(w.id) || '';
+  const pct = Math.round((p?.fraction || 0) * 100);
+  const where = p?.pages ? `Pág. ${(p.page ?? 0) + 1} de ${p.pages}` : p?.label || (pct ? `${pct}%` : '');
+  const nInSeries = w.series ? findSeries(works(), w.series) : null;
+  return h('section.hero',
+    h('div.hero-cover', { style: { cursor: 'pointer' }, onclick: () => go('work', { id: w.id }) }, coverEl(w, imageUrl(w.cover), { cls: 'lifted', lazy: false })),
+    h('div.hero-body',
+      h('div.eyebrow', eyebrow),
+      h('div.hero-title', displayTitle(w)),
+      h('div.hero-sub', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || [])[0], w.publisher, w.year].filter(Boolean).join(' · ')),
+      w.description ? h('div.hero-desc.clamp-3', w.description) : null,
+      st === 'reading' ? h('div.hero-progress', h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', where)) : h('div', { style: { height: '8px' } }),
+      h('div.row.wrap',
+        w.file ? button(st === 'reading' ? (p?.pages ? `Continuar da página ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : 'Começar a ler', { kind: 'primary', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
+        w.series ? button('Ver a série', { iconName: 'layers', onClick: () => go('seriesDetail', { name: w.series }) }) : button('Detalhes', { iconName: 'info', onClick: () => go('work', { id: w.id }) }),
+        w.file ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
+    h('div.record',
+      h('div.label', 'Código do registro'),
+      h('div.code', code),
+      barcode(code, { width: 200 }),
+      kvTable([
+        ['Série', w.series || ''],
+        ['Edição', nInSeries ? `${numberLabel(w) || '—'} de ${nInSeries.count}` : ''],
+        ['Formato', `${FORMAT_NAME[w.format] || w.format}${w.pages ? ` · ${w.pages} pág.` : ''}`],
+        ['Lida', st === 'reading' ? `${pct}% · ${relativeTime(p.updatedAt)}` : st === 'finished' ? 'sim' : 'ainda não'],
+      ])));
+}
 
 function homeView() {
   const cat = S.cat.catalog;
   const all = works();
   if (!all.length) return catalogStateView();
-  const stats = catalogStats(cat);
-  const rs = readingStats(cat, S.progress);
-  const now = new Date();
-  const week = weekActivity(S.progress);
-  const readDays = new Set(Object.values(S.progress).flatMap((p) => p.days || []));
-  const doneFraction = all.length ? rs.finished / all.length : 0;
-  const cont = continueReading(cat, S.progress, 8);
-  const up = nextUp(cat, S.progress, 6);
-  const recent = sortWorks(all.filter((w) => w.file), 'recent').slice(0, 8);
-  const series = seriesList(all).sort((a, b) => b.lastAdded - a.lastAdded);
-  const spotlight = series[0];
-
-  const tiles = h('div.overview',
-    h('div.tile',
-      h('div.label', 'Hoje'),
-      h('div.big', String(now.getDate()).padStart(2, '0')),
-      h('div.label.dark', now.toLocaleDateString('pt-BR', { weekday: 'long' })),
-      h('div.label', now.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })),
-      monthCalendar(now, readDays)),
-    h('div.tile',
-      h('div.label', 'Leituras'),
-      h('div.big', String(rs.reading).padStart(2, '0')),
-      h('div.label.dark', 'em andamento'),
-      h('ul.legend',
-        h('li', h('i.dot.signal'), `${rs.reading} lendo`),
-        h('li', h('i.dot.ok'), `${rs.finished} lidas`),
-        h('li', h('i.dot'), `${rs.unread} não lidas`))),
-    h('div.tile',
-      h('div.label', 'Acervo'),
-      h('div.big', String(stats.works).padStart(2, '0')),
-      h('div.label.dark', 'obras'),
-      h('div.row', { style: { alignItems: 'flex-end', marginTop: 'auto' } },
-        h('ul.legend.grow',
-          h('li', `${stats.comics} HQs`), stats.manga ? h('li', `${stats.manga} mangás`) : null, h('li', `${stats.books} livros`), stats.magazines ? h('li', `${stats.magazines} revistas`) : null, h('li', `${stats.series} séries`)),
-        ring(all.length ? (stats.comics + stats.manga) / all.length : 0, { size: 54, stroke: 4, label: '', sub: '' }))),
-    h('div.tile',
-      h('div.label', 'Esta semana'),
-      h('div.big', String(rs.weekTouched).padStart(2, '0')),
-      h('div.label.dark', 'obras abertas'),
-      barChart(week.map((d) => ({ label: 'DSTQQSS'[new Date(d.start).getDay()], value: d.count })), { height: 46 })),
-    h('div.tile',
-      h('div.label', 'Progresso'),
-      h('div.big', `${Math.round(doneFraction * 100)}%`),
-      h('div.label.dark', 'do acervo lido'),
-      meter(doneFraction, 16),
-      h('div.label', { style: { marginTop: '8px' } }, `${rs.weekFinished} concluída(s) na semana`)));
-
-  const contEl = cont.length
-    ? h('div.continue-row', cont.map(({ work: w, progress: p }) => h('article.continue-card', { dataset: { work: w.id }, onclick: () => select(w.id), ondblclick: () => read(w) },
-      coverEl(w, imageUrl(w.cover)),
-      h('div.grow.col', { style: { gap: '6px', minWidth: 0 } },
-        h('div.work-title.clamp-2', displayTitle(w)),
-        h('div.work-sub.ellipsis', subtitleOf(w)),
-        h('div.progress.signal', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })),
-        h('div.label', p.pages ? `Pág. ${(p.page ?? 0) + 1} de ${p.pages}` : `${Math.round((p.fraction || 0) * 100)}%${p.label ? ` · ${p.label}` : ''}`),
-        button('Continuar', { size: 'small', kind: 'primary', iconName: 'book-open', onClick: (e) => { e.stopPropagation(); read(w); } })))))
-    : h('div.empty-line', icon('bookmark'), 'Nenhuma leitura em andamento. Escolha uma obra no acervo e comece — o Alexandria lembra onde você parou.');
-
-  const upTable = up.length
-    ? h('table.data', h('thead', h('tr', h('th', 'Série'), h('th', 'Próxima'), h('th', 'Ano'), h('th', 'Situação'), h('th', ''))),
-      h('tbody', up.map(({ work: w }) => h('tr.clickable', { onclick: () => select(w.id) },
-        h('td.muted', w.series), h('td', [numberLabel(w), displayTitle(w) !== w.series ? displayTitle(w) : ''].filter(Boolean).join(' — ')), h('td.mono', w.year || '—'), h('td', statusBadge(w)),
-        h('td', button('Ler', { size: 'small', iconName: 'book-open', onClick: (e) => { e.stopPropagation(); read(w); } }))))))
-    : h('div.empty-line', icon('layers'), 'Quando você terminar uma obra de uma série, a próxima aparece aqui.');
-
+  const cont = continueReading(cat, S.progress, 12);
+  const up = nextUp(cat, S.progress, 12);
+  const recent = sortWorks(all.filter((w) => w.file), 'recent').slice(0, 16);
+  const series = seriesList(all).sort((a, b) => b.lastAdded - a.lastAdded).slice(0, 8);
+  const [first, ...others] = cont;
+  const top = first ? hero(first.work, first.progress, { eyebrow: 'Continuar lendo' })
+    : up[0] ? hero(up[0].work, null, { eyebrow: 'Próxima da série' })
+      : recent[0] ? hero(recent[0], null, { eyebrow: 'Chegou no acervo' }) : null;
+  const mini = ({ work: w, progress: p }) => h('article.mini', { onclick: () => read(w), title: 'Continuar lendo' },
+    coverEl(w, imageUrl(w.cover)),
+    h('div.grow', { style: { minWidth: 0 } },
+      h('div.mini-title.ellipsis', displayTitle(w)),
+      h('div.small.faint.ellipsis', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : (w.authors || [])[0], p.pages ? `pág. ${(p.page ?? 0) + 1} de ${p.pages}` : p.label || `${Math.round((p.fraction || 0) * 100)}%`].filter(Boolean).join(' · ')),
+      h('div.progress.signal', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } }))));
   return h('div.page.home',
-    panel('Visão geral', tiles),
-    panel('Continuar lendo', contEl),
-    panel('Adicionados recentemente', h('div.work-grid.row-grid', recent.map((w) => workCard(w))), viewAll('Ver tudo', () => { S.filters.kind = ''; go('library', {}); })),
-    h('div.home-split',
-      panel('Próximas da série', upTable),
-      spotlight ? panel('Série em destaque', h('div.spotlight', { onclick: () => go('seriesDetail', { name: spotlight.name }) },
-        h('div.spot-head', h('div.grow', h('div.spot-name', spotlight.name), h('div.label', `${plural(spotlight.count, 'obra', 'obras')}${spotlight.publisher ? ` · ${spotlight.publisher}` : ''}${spotlight.years ? ` · ${spotlight.years[0]}${spotlight.years[1] !== spotlight.years[0] ? `–${spotlight.years[1]}` : ''}` : ''}`))),
-        h('div.spot-strip', spotlight.works.slice(0, 6).map((w) => coverEl(w, imageUrl(w.cover))))), viewAll('Ver séries', () => go('series'))) : null));
+    top,
+    others.length ? section('Também em andamento', h('div.minis', others.map(mini)), viewAll('Minha estante', () => go('reading'))) : null,
+    up.length && (first || up.length > 1) ? section('Próximas da série', h('div.shelf', (first ? up : up.slice(1)).map(({ work: w }) => bookCard(w)))) : null,
+    section('Adicionados recentemente', h('div.shelf', recent.map((w) => bookCard(w))), viewAll('Ver o acervo', () => { S.filters.kind = ''; go('library', {}); })),
+    series.length ? section('Séries', h('div.series-grid', series.slice(0, 6).map(seriesCard)), viewAll('Todas as séries', () => go('series'))) : null);
 }
 
 // ── Acervo ───────────────────────────────────────────────────────────────
@@ -450,15 +382,27 @@ function renderLibraryResults() {
   const active = Object.entries(S.filters).filter(([k, v]) => k !== 'kind' && (Array.isArray(v) ? v.length : v)).length;
   if (!list.length) {
     clear(host, emptyState('search', 'Nada encontrado', S.query ? `Nenhuma obra com "${S.query}"${active ? ' nesses filtros' : ''}.` : 'Nenhuma obra com esses filtros.',
-      button('Limpar busca e filtros', { onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.topbar .search input'); if (i) i.value = ''; renderContent(); } })));
+      button('Limpar busca e filtros', { onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })));
     return;
   }
   clear(host,
-    active || S.query ? h('div.row.small.muted', { style: { marginBottom: '10px' } }, icon('filter'), `${S.query ? `"${S.query}" · ` : ''}${active} filtro(s)`, button('Limpar', { kind: 'ghost', size: 'small', onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.topbar .search input'); if (i) i.value = ''; renderContent(); } })) : null,
-    S.settings.libraryView === 'list' ? workTable(list) : workGrid(list));
+    active || S.query ? h('div.row.small.muted', { style: { marginBottom: '10px' } }, icon('filter'), `${S.query ? `"${S.query}" · ` : ''}${active} filtro(s)`, button('Limpar', { kind: 'ghost', size: 'small', onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })) : null,
+    S.settings.libraryView === 'list' ? workTable(list) : bookGrid(list));
 }
 
 // ── Séries ───────────────────────────────────────────────────────────────
+
+function seriesCard(s) {
+  const done = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
+  return h('article.series-card', { onclick: () => go('seriesDetail', { name: s.name }) },
+    h('div.stack', s.works.slice(0, 3).reverse().map((w, i, arr) => h('div.stack-item', { style: { '--i': arr.length - 1 - i } }, coverEl(w, imageUrl(w.cover))))),
+    h('div.series-meta',
+      h('div.series-name.clamp-2', s.name),
+      h('div.label', `${plural(s.count, 'edição', 'edições')}${s.years ? ` · ${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''}`),
+      s.publisher ? h('div.small.faint.ellipsis', s.publisher) : null,
+      h('div.progress.signal', h('div', { style: { width: `${s.count ? (done / s.count) * 100 : 0}%` } })),
+      h('div.label', `${done} de ${s.count} lidas`)));
+}
 
 function seriesView() {
   const list = seriesList(works());
@@ -466,64 +410,41 @@ function seriesView() {
   const q = normalize(S.query);
   const shown = q ? list.filter((s) => normalize(`${s.name} ${s.publisher}`).includes(q)) : list;
   return h('div.page',
-    h('div.page-head', h('h1', 'Séries'), h('span.count-label', `${list.length} séries`)),
-    h('div.series-grid', shown.map((s) => {
-      const read = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
-      return h('article.series-card', { onclick: () => go('seriesDetail', { name: s.name }) },
-        h('div.stack', s.works.slice(0, 3).reverse().map((w, i, arr) => h('div.stack-item', { style: { '--i': arr.length - 1 - i } }, coverEl(w, imageUrl(w.cover))))),
-        h('div.series-meta',
-          h('div.work-title.clamp-2', s.name),
-          h('div.label', `${plural(s.count, 'obra', 'obras')}${s.years ? ` · ${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''}`),
-          s.publisher ? h('div.work-sub.ellipsis', s.publisher) : null,
-          h('div.progress', h('div', { style: { width: `${s.count ? (read / s.count) * 100 : 0}%` } })),
-          h('div.label', `${read}/${s.count} lidas`)));
-    })));
+    h('div.page-head', h('h1', 'Séries'), h('span.count-label', plural(list.length, 'série', 'séries'))),
+    h('div.series-grid', shown.map(seriesCard)));
 }
 
 function seriesDetailView() {
   const s = findSeries(works(), S.view.params.name);
   if (!s) return emptyState('layers', 'Série não encontrada', 'Ela pode ter sido renomeada no Admin.', button('Ver séries', { onClick: () => go('series') }));
   const info = (S.cat.catalog.series || []).find((x) => normalize(x.name) === s.key);
-  const read = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
+  const done = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
   const next = s.works.find((w) => w.file && readingState(S.progress[w.id]) === 'reading') || s.works.find((w) => w.file && readingState(S.progress[w.id]) !== 'finished');
+  const people = [...new Set(s.works.flatMap((w) => [...(w.authors || []), ...(w.artists || [])]))].slice(0, 3);
+  const covers = s.works.filter((w) => w.cover).slice(0, 3);
   return h('div.page',
-    h('div.row', button('Voltar', { kind: 'ghost', size: 'small', iconName: 'arrow-left', onClick: back })),
-    h('section.series-hero',
-      h('div.hero-cover', coverEl(s.coverWork, imageUrl(s.cover))),
-      h('div.col.grow', { style: { gap: '10px' } },
-        h('div.label', `Série · ${KIND_LABEL[s.kind]}`),
-        h('h1.serif-title', s.name),
-        h('div.label.dark', [plural(s.count, 'obra', 'obras'), s.publisher || info?.publisher, s.years ? `${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''].filter(Boolean).join(' · ')),
-        info?.description ? h('p.prose', info.description) : null,
-        h('div.row', { style: { gap: '14px' } }, ring(s.count ? read / s.count : 0, { size: 64, stroke: 4 }), h('div.label', `${read} de ${s.count} lidas`)),
-        h('div.row.wrap',
-          next ? button(readingState(S.progress[next.id]) === 'reading' ? `Continuar ${numberLabel(next) || ''}` : `Ler ${numberLabel(next) || displayTitle(next)}`, { kind: 'primary', iconName: 'book-open', onClick: () => read(next) }) : null,
-          busyButton('Baixar série', { iconName: 'download' }, async () => {
+    h('button.link-btn.back-link', { onclick: back }, icon('arrow-left'), 'Voltar'),
+    h('section.series-head',
+      h('div.fan', (covers.length ? covers : s.works.slice(0, 1)).map((w) => coverEl(w, imageUrl(w.cover), { cls: 'lifted', lazy: false }))),
+      h('div.grow', { style: { minWidth: 0 } },
+        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `Série · ${KIND_LABEL[s.kind]}`), s.works[0]?.category ? h('span.chip', s.works[0].category) : null, s.publisher || info?.publisher ? h('span.chip', s.publisher || info.publisher) : null),
+        h('div.hero-title', { style: { marginTop: '14px' } }, s.name),
+        h('div.hero-sub', [plural(s.count, 'edição', 'edições'), s.years ? `${s.years[0]}${s.years[1] !== s.years[0] ? ` – ${s.years[1]}` : ''}` : '', people.join(', ')].filter(Boolean).join(' · ')),
+        info?.description ? h('div.hero-desc', info.description) : null,
+        h('div.row.wrap', { style: { gap: '10px', marginTop: '12px' } },
+          next ? button(readingState(S.progress[next.id]) === 'reading' ? `Continuar ${numberLabel(next) || displayTitle(next)}` : `Ler ${numberLabel(next) ? `o ${numberLabel(next)}` : displayTitle(next)}`, { kind: 'primary', iconName: 'book-open', onClick: () => read(next) }) : null,
+          busyButton('Baixar a série', { iconName: 'download' }, async () => {
             const r = await api.dl.series(s.name);
             if (r?.error) toast('error', r.error); else toast('success', `${plural(r.queued, 'obra entrou', 'obras entraram')} na fila de downloads.`, { action: { label: 'Ver', run: () => go('downloads') } });
-          })))),
-    panel('Obras da série', h('table.data', h('thead', h('tr', h('th', 'Nº'), h('th', ''), h('th', 'Título'), h('th', 'Ano'), h('th', 'Págs.'), h('th', 'Situação'), h('th', ''))),
-      h('tbody', s.works.map((w) => h(`tr.clickable${S.selected === w.id ? '.selected' : ''}`, { dataset: { work: w.id }, onclick: () => select(w.id), ondblclick: () => read(w) },
-        h('td.mono', numberLabel(w) || '—'), h('td.thumb', coverEl(w, imageUrl(w.cover), { label: false })), h('td', h('div.t-title', displayTitle(w))), h('td.mono', w.year || '—'), h('td.mono', w.pages || '—'), h('td', statusBadge(w)),
-        h('td', w.file ? button('Ler', { size: 'small', iconName: 'book-open', onClick: (e) => { e.stopPropagation(); read(w); } }) : null)))))));
+          }),
+          h('div.hero-progress', { style: { margin: '0 0 0 12px' } }, h('div.progress.signal', { style: { width: '180px' } }, h('div', { style: { width: `${s.count ? (done / s.count) * 100 : 0}%` } })), h('span.label', `${done} de ${s.count} lidas`))))),
+    section('Edições', h('div.book-grid', s.works.map((w) => bookCard(w)))));
 }
 
 // ── Página da obra ───────────────────────────────────────────────────────
 
-function workActions(w, { large = false } = {}) {
-  const st = readingState(progressOf(w));
-  const p = progressOf(w);
-  const size = large ? 'large' : '';
-  return h('div.row.wrap',
-    w.file ? button(st === 'reading' ? `Continuar${p?.pages ? ` (pág. ${(p.page ?? 0) + 1})` : ''}` : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size, iconName: 'book-open', onClick: () => read(w) })
-      : h('span.badge.warn', 'Chegando ao canal…'),
-    w.file ? button('Baixar', { size, iconName: 'download', onClick: () => download([w]) }) : null,
-    button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size, kind: 'ghost', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }));
-}
-
 function metaRows(w) {
   return [
-    ['Tipo', `${KIND_LABEL[w.kind]}`],
     ['Série', w.series ? h('a', { onclick: () => go('seriesDetail', { name: w.series }) }, w.series) : ''],
     ['Número', numberLabel(w)],
     ['Autor', (w.authors || []).length ? linkList(w.authors, 'person') : ''],
@@ -531,12 +452,12 @@ function metaRows(w) {
     ['Tradução', w.translators],
     ['Editora', w.publisher ? h('a', { onclick: () => filterBy('publisher', w.publisher) }, w.publisher) : ''],
     ['Ano', w.year ? `${w.month ? `${String(w.month).padStart(2, '0')}/` : ''}${w.year}` : ''],
-    ['Idioma', langName(w.language)],
     ['Gênero', w.category ? h('a', { onclick: () => filterBy('category', w.category) }, w.category) : ''],
-    ['Páginas', w.pages ? String(w.pages) : ''],
-    ['Formato', `${FORMAT_NAME[w.format] || w.format}${w.file ? ` · ${formatBytes(w.file.size)}` : ''}`],
+    ['Idioma', langName(w.language)],
+    ['Formato', `${FORMAT_NAME[w.format] || w.format}${w.pages ? ` · ${w.pages} pág.` : ''}${w.file ? ` · ${formatBytes(w.file.size)}` : ''}`],
     ['ISBN', w.isbn],
     ['Título orig.', w.originalTitle],
+    ['Registro', codes.get(w.id) || ''],
   ];
 }
 
@@ -554,65 +475,33 @@ function workView() {
   const w = workById(S.view.params.id);
   if (!w) return emptyState('book', 'Obra não encontrada', 'Ela pode ter sido removida do acervo no Admin.', button('Voltar', { onClick: back }));
   const p = progressOf(w);
+  const st = readingState(p);
   const same = w.series ? findSeries(works(), w.series)?.works.filter((x) => x.id !== w.id) || [] : [];
   const author = (w.authors || [])[0];
   const byAuthor = author ? works().filter((x) => x.id !== w.id && (x.authors || []).some((a) => normalize(a) === normalize(author)) && normalize(x.series) !== normalize(w.series)).slice(0, 12) : [];
+  const pct = Math.round((p?.fraction || 0) * 100);
+  const facts = metaRows(w).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length));
   return h('div.page.work-page',
-    h('div.row', button('Voltar', { kind: 'ghost', size: 'small', iconName: 'arrow-left', onClick: back })),
-    h('section.work-hero',
-      h('div.hero-cover', coverEl(w, imageUrl(w.cover), { lazy: false })),
-      h('div.col.grow', { style: { gap: '12px', minWidth: 0 } },
-        h('div.row', { style: { gap: '8px' } }, h('span.label', codes.get(w.id) || ''), statusBadge(w), S.cached.has(w.id) ? h('span.badge.outline', 'Neste computador') : null),
-        h('h1.serif-title', displayTitle(w)),
-        subtitleOf(w) ? h('div.hero-sub', subtitleOf(w)) : null,
-        workActions(w, { large: true }),
-        p && readingState(p) === 'reading' ? h('div.col', { style: { gap: '6px', maxWidth: '420px' } }, h('div.progress.signal', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })), h('div.label', `${Math.round((p.fraction || 0) * 100)}% lido${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
-        w.description ? h('div.prose', w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', 'Sem descrição.'),
-        (w.tags || []).length ? h('div.row.wrap', { style: { gap: '6px' } }, w.tags.map((t) => h('button.chip', { onclick: () => { S.filters = { ...S.filters, tags: [t] }; go('library', {}); } }, `#${t}`))) : null),
-      h('div.hero-meta', kvTable(metaRows(w)), (w.links || []).length ? h('div.col', { style: { gap: '4px', marginTop: '10px' } }, h('div.label', 'Referências'), w.links.map((u) => h('a.small.ellipsis', { href: u }, u.replace(/^https?:\/\/(www\.)?/, '')))) : null)),
-    same.length ? panel(`Na mesma série · ${w.series}`, h('div.work-grid.row-grid.compact', same.slice(0, 14).map((x) => workCard(x, { compact: true }))), viewAll('Ver série', () => go('seriesDetail', { name: w.series }))) : null,
-    byAuthor.length ? panel(`Mais de ${author}`, h('div.work-grid.row-grid.compact', byAuthor.map((x) => workCard(x, { compact: true })))) : null);
-}
-
-// ── Inspetor (ficha à direita) ───────────────────────────────────────────
-
-function renderInspector() {
-  const host = document.getElementById('inspector');
-  if (!host) return;
-  const w = S.selected && workById(S.selected);
-  const head = h('div.insp-head', h('span', 'Ficha do registro'), h('span.spacer'), button('', { kind: 'ghost', size: 'small', iconName: 'minus', title: 'Esconder', onClick: () => { S.inspector = false; render(); } }));
-  if (!w) {
-    const stats = catalogStats(S.cat.catalog);
-    clear(host, head, h('div.insp-body',
-      h('div.empty-insp', icon('archive'), h('div.label', 'Nenhum registro selecionado'), h('p.small.muted', 'Clique numa obra para ver a ficha completa aqui. Dois cliques abrem a página da obra.')),
-      S.cat.catalog ? h('div.panel.pad', kvTable([['Obras', String(stats.works)], ['HQs', String(stats.comics + stats.manga)], ['Livros', String(stats.books)], ['Séries', String(stats.series)], ['Editoras', String(stats.publishers)], ['Volume', formatBytes(stats.bytes)]])) : null));
-    return;
-  }
-  const p = progressOf(w);
-  const st = readingState(p);
-  clear(host, head, h('div.insp-body',
-    h('div.record-id', h('div', h('div.label', 'Código'), h('div.code', codes.get(w.id) || '—')), barcode(w.id)),
-    h('div.kv-lines',
-      h('div.row', h('span.label', 'Tipo'), h('span.spacer'), h('span', KIND_LABEL[w.kind]), kindIcon(w.kind)),
-      h('div.row', h('span.label', 'Situação'), h('span.spacer'), statusBadge(w))),
-    h('div.insp-cover', coverEl(w, imageUrl(w.cover), { lazy: false })),
-    h('div.insp-title', displayTitle(w)),
-    subtitleOf(w) ? h('div.insp-sub', subtitleOf(w)) : null,
-    w.description ? h('p.small.muted.clamp-3.selectable', { title: w.description }, w.description) : null,
-    workActions(w),
-    h('div.insp-section', h('div.label', 'Detalhes'), kvTable(metaRows(w).slice(0, 11))),
-    (w.tags || []).length ? h('div.insp-section', h('div.label', 'Tags'), h('div.row.wrap', { style: { gap: '5px' } }, w.tags.map((t) => h('button.chip', { onclick: () => { S.filters = { ...S.filters, tags: [t] }; go('library', {}); } }, t)))) : null,
-    h('div.insp-section', h('div.label', 'Progresso'),
-      h('div.row', { style: { gap: '16px', alignItems: 'center' } },
-        ring(p?.fraction || 0, { size: 84, stroke: 5 }),
-        h('ul.milestones',
-          [['Início', (p?.fraction || 0) > 0], ['Metade', (p?.fraction || 0) >= 0.5], ['Reta final', (p?.fraction || 0) >= 0.85], ['Concluída', st === 'finished']].map(([label, on]) => h(`li${on ? '.on' : ''}`, label, on ? icon('check') : h('i.dot')))))),
-    h('div.insp-section', h('div.label', 'Datas'), kvTable([
-      ['Adicionada', dateStamp(Date.parse(w.addedAt))],
-      ['Começou', p?.startedAt ? dateStamp(p.startedAt) : '—'],
-      ['Última vez', p?.updatedAt ? dateTimeStamp(p.updatedAt) : '—'],
-    ])),
-    button('Abrir página da obra', { kind: 'ghost', size: 'small', iconName: 'arrow-right', onClick: () => go('work', { id: w.id }) })));
+    h('button.link-btn.back-link', { onclick: back }, icon('arrow-left'), 'Voltar'),
+    h('div.work-wrap',
+      h('div', h('div.cover-wrap', { style: { position: 'relative' } }, coverEl(w, imageUrl(w.cover), { cls: 'lifted', lazy: false }),
+        st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${pct}%` } })) : null,
+        st === 'finished' ? h('span.cover-done', icon('check')) : null)),
+      h('div', { style: { minWidth: 0 } },
+        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, statusBadge(w), S.cached.has(w.id) ? h('span.badge.outline', 'Neste computador') : null),
+        h('div.work-title', displayTitle(w)),
+        h('div.hero-sub', { style: { fontSize: '16px' } }, [w.series && numberLabel(w) && !displayTitle(w).startsWith(w.series) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || []).join(', '), w.year, w.publisher].filter(Boolean).join(' · ')),
+        w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
+        h('div.row.wrap', { style: { gap: '10px' } },
+          w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
+          w.file ? button('Baixar', { size: 'large', iconName: 'download', onClick: () => download([w]) }) : null,
+          button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),
+        st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
+        h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),
+        (w.tags || []).length ? h('div.row.wrap', { style: { gap: '6px', marginTop: '6px' } }, w.tags.map((t) => h('button.chip', { onclick: () => { S.filters = { ...S.filters, tags: [t] }; go('library', {}); } }, `#${t}`))) : null,
+        (w.links || []).length ? h('div.row.wrap', { style: { gap: '12px', marginTop: '10px' } }, w.links.map((u) => h('a.small', { href: u }, u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)))) : null)),
+    same.length ? section(`Na mesma série · ${w.series}`, h('div.shelf.small', same.slice(0, 20).map((x) => bookCard(x))), viewAll('Ver a série', () => go('seriesDetail', { name: w.series }))) : null,
+    byAuthor.length ? section(`Mais de ${author}`, h('div.shelf.small', byAuthor.map((x) => bookCard(x)))) : null);
 }
 
 // ── Lendo ────────────────────────────────────────────────────────────────
@@ -627,9 +516,9 @@ function readingView() {
   const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
   const list = lists[tab];
   return h('div.page',
-    h('div.page-head', h('h1', 'Leituras'), h('span.spacer'),
+    h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    list.length ? workGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+    list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
 }
 
@@ -664,11 +553,11 @@ function downloadsView() {
       items.some((i) => ['done', 'canceled'].includes(i.stage)) ? button('Limpar concluídos', { kind: 'ghost', onClick: () => api.dl.clearFinished() }) : null,
       items.some((i) => ['waiting', 'downloading'].includes(i.stage)) ? button('Cancelar todos', { kind: 'ghost danger', onClick: () => api.dl.cancelAll() }) : null),
     h('p.muted', 'As obras baixadas vão para ', h('span.mono', ls?.downloadsDir || '…'), ' com nomes legíveis (série, número, título e ano). Troque a pasta em Configurações.'),
-    items.length ? panel('Fila', list) : h('div.panel.pad', h('div.empty-line', icon('download'), 'Nada baixado nesta sessão. Use "Baixar" numa obra ou "Baixar série" na página de uma série.')),
-    panel(`Guardadas para leitura · ${formatBytes(ls?.cacheBytes || 0)} de ${formatBytes(ls?.limitBytes || 0)}`,
+    items.length ? section('Fila', h('div.panel.pad', list)) : h('div.panel.pad', h('div.empty-line', icon('download'), 'Nada baixado nesta sessão. Use "Baixar" numa obra ou "Baixar a série" na página de uma série.')),
+    section(`Guardadas para leitura · ${formatBytes(ls?.cacheBytes || 0)} de ${formatBytes(ls?.limitBytes || 0)}`,
       cachedWorks.length ? h('div.col', { style: { gap: '8px' } },
         h('p.small.muted', 'Cópias usadas para abrir rápido (HQs e e-books precisam do arquivo inteiro). Ficam numa pasta do app e as lidas há mais tempo saem sozinhas quando passa do limite.'),
-        h('div.work-grid.compact', cachedWorks.map((w) => workCard(w, { compact: true }))))
+        h('div.shelf.small', cachedWorks.map((w) => bookCard(w))))
         : h('div.empty-line', icon('hard-drive'), 'Nenhuma obra guardada ainda.'),
       cachedWorks.length ? busyButton('Limpar', { size: 'small', kind: 'ghost', iconName: 'trash' }, async () => {
         if (!(await confirmDialog({ title: 'Apagar as cópias de leitura?', message: 'As obras continuam no canal e são baixadas de novo quando você abrir. O progresso de leitura não é apagado.', confirmLabel: 'Apagar', danger: true }))) return;
@@ -817,20 +706,44 @@ function needsWelcome() {
 }
 
 let welcomeLogin = null;
+let manualSetup = false;
+
+/** Cartão de boas-vindas (centralizado, como nos outros apps da família). */
+function welcomeCard(steps, idx, body, { back: backTo } = {}) {
+  return h('div.welcome', h('div.drag.welcome-drag'),
+    h('div.wl-card',
+      h('div.wl-head', readerMark(), h('div.grow', h('div.wl-name', 'ALEXANDRIA'), h('div.wl-sub', 'Gibis, álbuns, mangás e livros — num acervo só, lembrando onde você parou.')), h('span.chip', `v${S.info.version}`)),
+      h('div.wl-steps', steps.map(([, label], i) => h(`div.wl-step${i === idx ? '.on' : i < idx ? '.done' : ''}`, h('b', i < idx ? icon('check') : String(i + 1)), label))),
+      h('div.wl-body', body, backTo ? h('div.row', button('Voltar', { kind: 'ghost', iconName: 'arrow-left', onClick: backTo })) : null)));
+}
+
 function renderWelcome() {
   welcomeLogin?.dispose();
   welcomeLogin = null;
   const step = S.welcomeStep;
-  const steps = [['credentials', 'Credenciais'], ['login', 'Entrar no Telegram'], ['channel', 'Canal do acervo']];
+  const steps = [['credentials', 'Acesso ao acervo'], ['login', 'Entrar no Telegram'], ['channel', 'Canal']];
   const idx = steps.findIndex(([k]) => k === step);
-  const stepper = h('div.steps', steps.flatMap(([, label], i) => [i ? h('div.sep') : null, h(`div.step${i === idx ? '.active' : i < idx ? '.done' : ''}`, h('span.num', i < idx ? icon('check') : `0${i + 1}`), label)]));
+  const goBack = () => { S.welcomeStep = steps[Math.max(0, idx - 1)][0]; manualSetup = false; renderWelcome(); };
   let body;
-  if (step === 'credentials') {
+  if (step === 'credentials' && !manualSetup) {
+    const importHidden = importButton(async (st) => { S.tg = st; advanceWelcome(); });
     body = h('div.col', { style: { gap: '16px' } },
-      h('p.muted', 'Se você tem um arquivo de configuração (gerado no Alexandria Admin), use-o — é o jeito mais fácil. Senão, preencha as credenciais.'),
-      h('div.row', importButton(async (st) => { S.tg = st; advanceWelcome(); })),
-      h('div.faint.small', '— ou —'),
-      credentialsForm({ settings: S.settings, onSaved: (st) => { S.tg = st; advanceWelcome(); } }));
+      h('p.muted', { style: { lineHeight: 1.55 } }, 'O acervo fica num canal privado do Telegram, montado por quem usa o ', h('b', 'Alexandria Admin'), '. Para começar, você precisa do acesso a esse canal.'),
+      h('button.wl-option.main', { onclick: () => importHidden.click() },
+        h('div.ic', icon('file-in')),
+        h('div.grow', h('div.t', 'Tenho o arquivo de configuração'), h('div.small.faint', 'Um arquivo "configuracao.alexandria" que quem cuida do acervo gera no Admin. É o jeito mais fácil: tudo preenchido.')),
+        h('span.btn.primary', 'Escolher arquivo')),
+      h('button.wl-option', { onclick: () => { manualSetup = true; renderWelcome(); } },
+        h('div.ic', icon('edit')),
+        h('div.grow', h('div.t', 'Configurar à mão'), h('div.small.faint', 'Com o api_id e o api_hash criados em my.telegram.org (2 minutos, uma vez só).')),
+        h('span.btn', 'Preencher')),
+      h('div.row.small.faint', icon('info'), 'Nada é publicado em seu nome: o Alexandria só lê o canal.'),
+      h('div.hidden', importHidden));
+  } else if (step === 'credentials') {
+    body = h('div.col', { style: { gap: '14px' } },
+      h('p.muted', 'Preencha as credenciais do aplicativo (o mesmo par serve para o Admin e para o Alexandria).'),
+      credentialsForm({ settings: S.settings, onSaved: (st) => { S.tg = st; manualSetup = false; advanceWelcome(); } }),
+      h('div.row', button('Voltar', { kind: 'ghost', iconName: 'arrow-left', onClick: () => { manualSetup = false; renderWelcome(); } })));
   } else if (step === 'login') {
     welcomeLogin = loginPanel({ accountHint: 'Entre com a conta do Telegram que participa do canal do acervo.', onLoggedIn: async (u) => { toast('success', `Conectado como ${u?.name || 'você'}.`); S.tg = await api.tg.status(); advanceWelcome(); } });
     body = welcomeLogin.el;
@@ -838,18 +751,7 @@ function renderWelcome() {
     body = h('div.col', { style: { gap: '14px' } }, h('p.muted', 'Escolha o canal onde as obras são publicadas.'),
       channelPicker({ selectedId: S.tg?.channelId, onSelected: async () => { S.tg = await api.tg.status(); advanceWelcome(); } }).el);
   }
-  clear(root, h('div.welcome',
-    h('aside.welcome-side',
-      h('div.brand-block', h('img.app-logo.big', { src: '../../assets/icon-256.png', alt: '' })),
-      h('div.brand-name', 'ALEXANDRIA'),
-      h('div.brand-sub', 'Arquivo pessoal de HQs & livros'),
-      h('p.welcome-quote', 'Gibis antigos, álbuns, mangás e livros — num acervo só, com capa, série e número, lembrando onde você parou.'),
-      h('div.label.side-foot', `v${S.info.version}`)),
-    h('main.welcome-main', h('div.drag.welcome-drag'), h('div.welcome-card',
-      h('div.label', 'Configuração inicial'),
-      h('h1', 'Boas-vindas'),
-      stepper, body,
-      step !== 'credentials' ? h('div.row', button('Voltar', { kind: 'ghost', iconName: 'arrow-left', onClick: () => { S.welcomeStep = steps[Math.max(0, idx - 1)][0]; renderWelcome(); } })) : null))));
+  clear(root, welcomeCard(steps, idx, body, { back: idx > 0 ? goBack : null }));
 }
 
 function advanceWelcome() {
@@ -890,14 +792,14 @@ async function boot() {
     if (needsWelcome()) { render(); return; }
     if (isViewerOpen()) return;
     if (before?.state !== st.state || before?.channel?.id !== st.channel?.id || before?.channelError !== st.channelError) render();
-    else root.querySelector('.sidebar')?.replaceWith(sidebar());
+    else refreshTop();
   });
   api.on('catalog:state', (st) => {
     const had = !!S.cat.catalog;
     S.cat = st;
     if (S.welcomeStep || isViewerOpen()) return;
     if (!had || ['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
-    else paintSidebarStats();
+    else refreshTop();
   });
   api.on('catalog:updated', () => toast('info', 'Chegaram novidades no acervo.'));
   api.on('dl:item', (i) => {
@@ -908,20 +810,19 @@ async function boot() {
   api.on('dl:summary', (s) => {
     const changed = (s.active > 0) !== (S.dlSummary.active > 0) || s.active !== S.dlSummary.active;
     S.dlSummary = s;
-    if (!isViewerOpen() && changed) { root.querySelector('.sidebar')?.replaceWith(sidebar()); root.querySelector('.statusbar')?.replaceWith(statusbar()); }
+    if (!isViewerOpen() && changed) refreshTop();
   });
   api.on('toast', ({ kind, message }) => toast(kind, message));
 
   document.addEventListener('keydown', (e) => {
     if (isTyping(e) || isViewerOpen()) return;
     if (e.key === 'Backspace' && S.history.length) back();
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); root.querySelector('.topbar .search input')?.focus(); }
-    if (e.key === 'Enter' && S.selected && !e.target.closest?.('button')) { const w = workById(S.selected); if (w) read(w); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); root.querySelector('.top .search input')?.focus(); }
   });
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => e.preventDefault());
 
-  if (S.info.dev) window.__alexandria = { S, go, read, select };
+  if (S.info.dev) window.__alexandria = { S, go, read, select, render };
   render();
 }
 

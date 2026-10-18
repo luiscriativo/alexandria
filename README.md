@@ -13,7 +13,7 @@
 
 [**⬇ Baixar**](https://github.com/luiscriativo/alexandria/releases/latest) · [Todas as versões](https://github.com/luiscriativo/alexandria/releases)
 
-![Painel do Alexandria: visão geral do acervo, continuar lendo e adicionados recentemente](docs/screenshots/leitor-painel.png)
+![Início do Alexandria: continuar lendo com a ficha de registro, leituras em andamento e próximas da série](docs/screenshots/leitor-painel.png)
 </div>
 
 ---
@@ -29,16 +29,21 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 ## ✨ Recursos
 
 **📚 Ler (Alexandria)**
-- **Painel** com o acervo em números, o que você está lendo, as leituras da semana e os adicionados recentemente.
-- **Acervo** em capas ou lista, com busca por título, série, autor, editora, ano ou ISBN (sem ligar para acentos) e filtros por tipo, gênero, editora, autor/artista, década, idioma, situação e tags.
-- **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler nº X" para seguir de onde parou. "Baixar série" leva todas de uma vez.
-- **Ficha do registro** ao lado: código de arquivo, capa, sinopse, autores e editora clicáveis (viram filtro), progresso.
-- **Continuar lendo** e **Próximas da série** (a edição seguinte de uma que você terminou).
+- **Início** com a leitura mais recente em destaque (com a ficha de registro: código, série, edição, formato), o que mais está em andamento, as **próximas da série**, os adicionados recentemente e as séries.
+- **HQs** e **Livros** em capas ou lista, com busca por título, série, autor, editora, ano ou ISBN (sem ligar para acentos) e filtros por gênero, editora, autor/artista, década, idioma, situação e tags.
+- **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler o nº X" para seguir de onde parou. "Baixar a série" leva todas de uma vez.
+- **Página da obra** com capa grande, sinopse, autores e editora clicáveis (viram filtro) e o progresso.
+- **Minha estante**: lendo agora, lidas e próximas da série.
+- **Tema** papel (claro), escuro ou automático, em Configurações › Geral.
 - **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`.
 
-| Acervo com a ficha ao lado | Página de uma série |
+| HQs em capas | Página de uma série |
 |---|---|
-| ![Acervo](docs/screenshots/leitor-acervo.png) | ![Série](docs/screenshots/leitor-serie.png) |
+| ![HQs](docs/screenshots/leitor-acervo.png) | ![Série](docs/screenshots/leitor-serie.png) |
+
+| Tema escuro | Primeiro acesso |
+|---|---|
+| ![Tema escuro](docs/screenshots/leitor-escuro.png) | ![Boas-vindas](docs/screenshots/leitor-boasvindas.png) |
 
 **📖 O leitor**
 
@@ -62,9 +67,13 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Aviso de obra repetida** (mesmo arquivo, ou mesma série e número), **edição em lote** (série, editora, gênero, autores, numeração em sequência) e **capa** a partir do arquivo, de uma imagem do computador ou da busca.
 - **Fila de envio** com progresso, velocidade e tempo restante; fechou no meio, retoma depois. No acervo: trocar capa, **trocar o arquivo** por um scan melhor, reenviar, apagar (também do canal) e escrever a descrição das séries.
 
-| Importar: lista e ficha da obra | Acervo no Admin |
+O Admin é sempre escuro (tinta), para não confundir com o Alexandria, que é de papel. Na primeira vez, um passo a passo de 4 etapas: credenciais, conta, canal e as fontes de metadados (Google Books e Claude), com "Pular por agora". Com o acervo vazio, a tela Importar mostra os **primeiros passos** (inclusive gerar o arquivo para o Alexandria).
+
+| Importar: lista, ficha da obra e envio | Acervo no Admin |
 |---|---|
 | ![Importar](docs/screenshots/admin-importar.png) | ![Acervo no Admin](docs/screenshots/admin-acervo.png) |
+
+![Primeiro acesso do Admin: fontes de metadados](docs/screenshots/admin-boasvindas.png)
 
 ## ⚙️ Como funciona
 
@@ -127,7 +136,7 @@ Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (
 |---|---|
 | Leitor de HQ e PDF | `←` `→` ou `Espaço` virar a página · `Home` `End` início e fim · `1` `2` `3` uma página, dupla, rolagem · `W` `H` `P` ajuste · `+` `−` zoom · `T` miniaturas · `F` tela cheia · `Esc` fechar |
 | Leitor de livro | `←` `→` ou `Espaço` virar a página · `F` tela cheia · `Esc` fechar |
-| Alexandria | `Ctrl/⌘ F` buscar · `Enter` ler a obra selecionada · `Backspace` voltar |
+| Alexandria | `Ctrl/⌘ F` buscar · `Backspace` voltar |
 | Admin | `Ctrl/⌘ O` importar arquivos · `Ctrl/⌘ F` buscar no acervo |
 
 ## 🛠 Desenvolvimento
@@ -153,11 +162,11 @@ npm run admin        # ou: npm run reader
 alexandria/
 ├── shared/               código comum (copiado para cada app por scripts/sync-shared.js)
 │   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), formatos e arquivos compactados (CBZ/CBR/CB7/CBT), atualização
-│   └── renderer/         visual de arquivo (base.css, archive.css, fontes), login, diagnóstico, peças (capa, anel, código de barras), foliate-js
+│   └── renderer/         visual de arquivo (base.css, archive.css, fontes), marcas dos apps, login, diagnóstico, peças (capa, código de barras), foliate-js
 ├── admin/src/main/       importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), Claude, capas, imagens/PDF (janela escondida), fila, catálogo
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
-├── reader/src/renderer/  painel, acervo, séries, ficha, leitor (páginas, PDF e e-books)
+├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release
 ```

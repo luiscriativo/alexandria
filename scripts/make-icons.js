@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Gera os ícones dos dois apps (SVG → PNG) com o sharp, no estilo de arquivo do Alexandria:
-//   reader/assets/icon.png (1024) e icon-256.png — Alexandria: "A" de compasso num anel fino,
-//     sobre um livro aberto, em papel creme sobre tinta escura
-//   admin/assets/icon.png  (1024) e icon-256.png — Alexandria Admin: o mesmo "A" em tinta sobre
-//     papel, com a gaveta de fichas do catálogo
+// Gera os ícones dos dois apps (SVG → PNG) com o sharp, no estilo de arquivo do Alexandria
+// (as mesmas marcas de shared/renderer/logos.js, desenhadas aqui em 1024 px):
+//   reader/assets/icon.png (1024) e icon-256.png — Alexandria: livro aberto com um balão de
+//     gibi, tinta sobre papel
+//   admin/assets/icon.png  (1024) e icon-256.png — Alexandria Admin: gaveta de fichas com a
+//     seta de envio, papel sobre tinta
 // Uso: node scripts/make-icons.js
 'use strict';
 
@@ -13,40 +14,25 @@ const sharp = require('sharp');
 
 const root = path.join(__dirname, '..');
 const INK = '#1B1A16';
-const PAPER = '#ECE5D3';
+const PAPER = '#F1ECDF';
+const RUST = '#B0522B';
+const RUST_DARK = '#D9774B';
 
-// "A" de compasso: dois traços, a barra e o anel com as marcas de grau
-function mark(color, { cy = 470 } = {}) {
-  const ticks = Array.from({ length: 24 }, (_, i) => {
-    const a = (i / 24) * Math.PI * 2;
-    const r1 = 300; const r2 = i % 6 === 0 ? 270 : 286;
-    return `<line x1="${512 + Math.cos(a) * r1}" y1="${cy + Math.sin(a) * r1}" x2="${512 + Math.cos(a) * r2}" y2="${cy + Math.sin(a) * r2}" stroke="${color}" stroke-width="${i % 6 === 0 ? 10 : 6}" stroke-linecap="round"/>`;
-  }).join('');
-  return `
-    <circle cx="512" cy="${cy}" r="300" fill="none" stroke="${color}" stroke-width="14"/>
-    ${ticks}
-    <path d="M512 ${cy - 230} L362 ${cy + 196} M512 ${cy - 230} L662 ${cy + 196}" stroke="${color}" stroke-width="34" stroke-linecap="round" fill="none"/>
-    <path d="M410 ${cy + 64} L614 ${cy + 64}" stroke="${color}" stroke-width="26" stroke-linecap="round"/>
-    <circle cx="512" cy="${cy - 230}" r="22" fill="${color}"/>`;
-}
+// Desenho em 64 × 64 (o mesmo de logos.js), ampliado para 1024 com margem para o sistema
+const wrap = (inner) => `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-4 -4 72 72">${inner}</svg>`;
 
-const READER = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="190" fill="${INK}"/>
-  <rect x="96" y="96" width="832" height="832" rx="160" fill="none" stroke="#3A372F" stroke-width="6"/>
-  ${mark(PAPER, { cy: 452 })}
-  <!-- livro aberto na base -->
-  <path d="M262 812 Q387 760 512 812 Q637 760 762 812 L762 846 Q637 796 512 846 Q387 796 262 846 Z" fill="${PAPER}"/>
-  <path d="M512 812 L512 846" stroke="${INK}" stroke-width="8"/>
-</svg>`;
+const READER = wrap(`<rect x="1" y="1" width="62" height="62" rx="12" fill="${PAPER}" stroke="${INK}" stroke-width="2"/>
+<path d="M10 24c7-3 15-3 22 2v26c-7-5-15-5-22-2z" fill="none" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M54 24c-7-3-15-3-22 2v26c7-5 15-5 22-2z" fill="${INK}"/>
+<path d="M38 8h16a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4h-4a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3z" fill="${RUST}"/>
+<path d="M41 14h12M41 18h8" stroke="${PAPER}" stroke-width="2" stroke-linecap="round"/>`);
 
-const ADMIN = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="64" y="64" width="896" height="896" rx="190" fill="${PAPER}"/>
-  <rect x="96" y="96" width="832" height="832" rx="160" fill="none" stroke="#B9AF97" stroke-width="6"/>
-  ${mark(INK, { cy: 430 })}
-  <!-- gaveta do fichário -->
-  <rect x="300" y="772" width="424" height="104" rx="14" fill="${INK}"/>
-  <rect x="452" y="804" width="120" height="30" rx="8" fill="${PAPER}"/>
-</svg>`;
+const ADMIN = wrap(`<rect x="1" y="1" width="62" height="62" rx="12" fill="${INK}" stroke="#4A463C" stroke-width="2"/>
+<rect x="10" y="14" width="44" height="36" rx="2" fill="none" stroke="${PAPER}" stroke-width="2.4"/>
+<path d="M10 26h44M10 38h44" stroke="${PAPER}" stroke-width="2"/>
+<rect x="26" y="18" width="12" height="4" rx="1" fill="${PAPER}"/><rect x="26" y="30" width="12" height="4" rx="1" fill="${PAPER}"/><rect x="26" y="42" width="12" height="4" rx="1" fill="${RUST_DARK}"/>
+<circle cx="50" cy="50" r="10" fill="${RUST_DARK}" stroke="${INK}" stroke-width="2.5"/>
+<path d="M50 55v-9m-3.5 3.5L50 46l3.5 3.5" stroke="${INK}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`);
 
 async function make(dir, svg) {
   const out = path.join(root, dir, 'assets');

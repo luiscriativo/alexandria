@@ -1,7 +1,7 @@
 // Alexandria Admin — processo principal do app de catalogação.
 'use strict';
 
-const { app, dialog, shell } = require('electron');
+const { app, dialog, shell, nativeTheme } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -31,11 +31,14 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 const core = new AppCore({
   appName: 'Alexandria Admin',
   defaults: {
-    theme: 'light', onlineLookup: true,
+    theme: 'dark', onlineLookup: true, setupExported: false,
     claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '',
   },
   settingsRules: {
     onlineLookup: (v) => !!v,
+    setupExported: (v) => !!v,
+    // O Admin é sempre escuro (tinta): é o que o diferencia do Alexandria, que é de papel
+    theme: () => { nativeTheme.themeSource = 'dark'; return 'dark'; },
     claudeOn: (v) => !!v,
     claudePath: (v) => { const p = String(v || '').trim(); if (p && !fs.existsSync(p)) throw new Error('Esse arquivo não existe.'); return p; },
     claudeModel: (v) => String(v || '').trim().slice(0, 60),
@@ -599,6 +602,7 @@ async function exportSetup() {
   if (r.canceled || !r.filePath) return { ok: false, canceled: true };
   const data = { kind: 'alexandria-setup', version: 1, apiId, apiHash, channelId: String(channelId), channelTitle: core.settings.get('channelTitle') || '' };
   fs.writeFileSync(r.filePath, JSON.stringify(data, null, 2));
+  core.settings.set({ setupExported: true });
   return { ok: true, file: r.filePath };
 }
 
@@ -682,6 +686,8 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   core.init();
+  core.settings.set({ theme: 'dark' });
+  nativeTheme.themeSource = 'dark';
   const ud = app.getPath('userData');
   sources = readJson(path.join(ud, 'sources.json'), {});
   store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId') });

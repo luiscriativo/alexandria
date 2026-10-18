@@ -58,16 +58,16 @@ function statusOf(d) {
 
 function row(d) {
   const w = asWork(d);
-  const check = h('input.check', { type: 'checkbox', checked: S.impChecked.has(d.id), onclick: (e) => e.stopPropagation(), onchange: (e) => { if (e.target.checked) S.impChecked.add(d.id); else S.impChecked.delete(d.id); repaint(); } });
-  return h(`tr.clickable${S.impSelected === d.id ? '.selected' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id }, onclick: () => { S.impSelected = d.id; repaint(); } },
-    h('td', check),
-    h('td.thumb', coverEl(w, fileUrl(d.cover?.file), { label: false })),
-    h('td', h('div.t-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', { title: d.path }, d.name)),
-    h('td', KIND_LABEL[d.meta.kind] || '—'),
-    h('td.mono', FORMAT_NAME[d.format] || '?'),
-    h('td.mono', d.pages || '—'),
-    h('td.mono', formatBytes(d.size)),
-    h('td', statusOf(d)));
+  const check = h(`button.ck${S.impChecked.has(d.id) ? '.on' : ''}`, { title: 'Marcar', onclick: (e) => { e.stopPropagation(); if (S.impChecked.has(d.id)) S.impChecked.delete(d.id); else S.impChecked.add(d.id); repaint(); } }, S.impChecked.has(d.id) ? icon('check') : null);
+  const sub = [d.meta.kind === 'book' ? (d.meta.authors || [])[0] : d.meta.publisher, d.meta.year, d.name].filter(Boolean).join(' · ');
+  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id }, onclick: () => { S.impSelected = d.id; repaint(); } },
+    check,
+    h('div.item-cover', coverEl(w, fileUrl(d.cover?.file), { label: false })),
+    h('div.grow', { style: { minWidth: 0 } }, h('div.item-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', { title: d.path }, sub)),
+    h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
+    h('span.fmt', FORMAT_NAME[d.format] || '?'),
+    h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
+    h('div', { style: { width: '120px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
 }
 
 function scanStrip() {
@@ -92,16 +92,31 @@ function claudeStrip() {
   return null;
 }
 
+/** Primeiros passos (aparece com a importação vazia). */
+export function firstSteps() {
+  const has = (S.catalog?.works || []).length > 0;
+  const line = (done, text, sub, action) => h('div.check-line', h(`span.check-box${done ? '.on' : ''}`, done ? icon('check') : null),
+    h('div.grow', h('div', text), sub ? h('div.small.faint', sub) : null), done ? null : action);
+  return h('div.card.pad.steps-card',
+    h('div.label', { style: { marginBottom: '6px' } }, 'Primeiros passos'),
+    line(!!S.tg?.channel, 'Conectar o canal do acervo', S.tg?.channelTitle || null, button('Escolher', { size: 'small', onClick: () => go('settings', { section: 'telegram' }) })),
+    line(has, 'Importar as primeiras obras', 'Arraste arquivos ou uma pasta para cá', null),
+    line(!!S.settings?.setupExported, 'Gerar o arquivo para o Alexandria', 'Para abrir o acervo no app de leitura', busyButton('Gerar', { size: 'small' }, async () => {
+      const r = await api.setup.export();
+      if (r?.error) toast('error', r.error); else if (r?.ok) { toast('success', `Salvo em ${r.file}`); S.settings = await api.settings.get(); repaint(); }
+    })),
+    line(!!S.settings?.claudeOn || false, 'Pesquisa automática dos dados', S.settings?.claudeOn ? 'Claude ligado em Configurações › Metadados' : 'Opcional: ligue o Claude em Configurações › Metadados', button('Configurar', { size: 'small', onClick: () => go('settings', { section: 'metadata' }) })));
+}
+
 function dropzone() {
-  const zone = h('div.dropzone',
+  return h('div.dropzone',
     icon('inbox'),
     h('h2', 'Solte aqui HQs, livros ou pastas'),
-    h('p.muted', 'CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2. Uma pasta só com imagens vira uma HQ (CBZ). Pastas com várias obras são percorridas.'),
+    h('p.muted', 'CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2. Uma pasta só com imagens vira uma HQ. Pastas com várias obras são percorridas — os originais não são alterados.'),
     h('div.row', { style: { gap: '8px', justifyContent: 'center' } },
       button('Escolher arquivos', { kind: 'primary', iconName: 'file-in', onClick: pickFiles }),
       button('Escolher pasta', { iconName: 'folder-open', onClick: pickFolder })),
-    h('p.small.faint', 'Os dados vêm do nome do arquivo e de dentro dele (ComicInfo.xml, EPUB, PDF). Depois dá para completar com o Google Books, a Open Library ou o Claude. Os arquivos originais não são alterados.'));
-  return zone;
+    h('p.small.faint', 'Os dados vêm do nome do arquivo e de dentro dele (ComicInfo.xml, EPUB, PDF). Depois dá para completar com o Google Books, a Open Library ou o Claude.'));
 }
 
 function bulkDialog(ids) {
@@ -156,50 +171,64 @@ async function commit(ids) {
   if (!drafts().length) go('library'); else repaint();
 }
 
+/**
+ * Tela Importar: { actions (cabeçalho), body (lista), foot (rodapé com o envio) }.
+ * Sem obras: área para soltar os arquivos e os primeiros passos.
+ */
 export function importView() {
   const list = drafts();
-  const page = h('div.page.import-page');
-  page.addEventListener('dragover', (e) => { e.preventDefault(); page.classList.add('drop'); });
-  page.addEventListener('dragleave', (e) => { if (!page.contains(e.relatedTarget)) page.classList.remove('drop'); });
-  page.addEventListener('drop', (e) => { e.preventDefault(); page.classList.remove('drop'); addPaths(filesFromDrop(e)); });
+  const dropTarget = (el) => {
+    el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop'); });
+    el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
+    el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); addPaths(filesFromDrop(e)); });
+    return el;
+  };
   if (!list.length && !S.imp?.scan) {
-    clear(page, h('div.page-head', h('h1', 'Importar')), dropzone(),
-      S.imp?.skipped?.length ? skippedPanel() : null);
-    return page;
+    return {
+      chips: [h('span.chip', (S.catalog?.works || []).length ? 'nada na importação' : 'acervo vazio')],
+      actions: [],
+      body: dropTarget(h('div.import-empty', dropzone(), h('div.col', { style: { gap: '14px' } }, firstSteps(), S.imp?.skipped?.length ? skippedPanel() : null))),
+      foot: null,
+    };
   }
   const checked = checkedIds();
   const target = checked.length ? checked : list.map((d) => d.id);
   const ready = readyOf(list.filter((d) => target.includes(d.id)));
-  const allBox = h('input.check', { type: 'checkbox', checked: checked.length && checked.length === list.length, onchange: (e) => { if (e.target.checked) list.forEach((d) => S.impChecked.add(d.id)); else S.impChecked.clear(); repaint(); } });
-  allBox.indeterminate = checked.length > 0 && checked.length < list.length;
   const running = S.imp?.claude?.state === 'running';
-  clear(page,
-    h('div.page-head', h('h1', 'Importar'), h('span.count-label', `${plural(list.length, 'obra', 'obras')}${checked.length ? ` · ${checked.length} marcada(s)` : ''}`), h('span.spacer'),
-      button('Arquivos', { iconName: 'file-in', onClick: pickFiles, title: 'Acrescentar arquivos' }),
-      button('Pasta', { iconName: 'folder-open', onClick: pickFolder, title: 'Acrescentar uma pasta' }),
-      button('Cancelar importação', { kind: 'ghost', iconName: 'x', onClick: async () => {
-        if (!(await confirmDialog({ title: 'Cancelar a importação?', message: 'A lista e o que você editou aqui são descartados. Os arquivos originais não são tocados.', confirmLabel: 'Descartar', danger: true }))) return;
-        await api.importer.clear(); S.imp = null; S.impChecked.clear(); S.impSelected = null; repaint();
-      } })),
+  const allOn = checked.length > 0 && checked.length === list.length;
+  const totalSize = list.reduce((n, d) => n + (d.size || 0), 0);
+  const body = dropTarget(h('div.import-list',
     scanStrip(), claudeStrip(),
-    h('div.toolbar-row',
-      busyButton(running ? 'Pesquisando…' : `Pesquisar com o Claude${checked.length ? ` (${checked.length})` : ''}`, { iconName: 'sparkles', disabled: running || !S.settings.claudeOn }, async () => {
+    h('div.row.list-tools',
+      h(`button.ck${allOn ? '.on' : ''}`, { title: allOn ? 'Desmarcar todas' : 'Marcar todas', onclick: () => { if (allOn) S.impChecked.clear(); else list.forEach((d) => S.impChecked.add(d.id)); repaint(); } }, allOn ? icon('check') : null),
+      h('span.small.muted', checked.length ? `${checked.length} marcada(s)` : 'Marque para editar várias de uma vez'),
+      checked.length > 1 ? button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkDialog(checked) }) : null,
+      checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'trash', onClick: () => apply(api.importer.remove(checked)) }) : null,
+      h('span.spacer'), h('span.small.faint', 'Arraste mais arquivos para cá')),
+    h('div.items', list.map(row)),
+    S.imp?.skipped?.length ? skippedPanel() : null));
+  return {
+    chips: [h('span.chip', plural(list.length, 'obra', 'obras'))],
+    actions: [
+      button('Arquivos', { size: 'small', iconName: 'file-in', onClick: pickFiles, title: 'Acrescentar arquivos' }),
+      button('Pasta', { size: 'small', iconName: 'folder-open', onClick: pickFolder, title: 'Acrescentar uma pasta' }),
+      busyButton(running ? 'Pesquisando…' : `Pesquisar com o Claude${checked.length ? ` (${checked.length})` : ''}`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', disabled: running || !S.settings.claudeOn }, async () => {
         S.claudeLog = [];
         const r = await api.importer.suggest(checked);
         if (r?.error) toast('error', r.error);
         else if (r?.state) { setState(r.state); repaint(); }
       }),
-      checked.length > 1 ? button('Editar em lote', { iconName: 'edit', onClick: () => bulkDialog(checked) }) : null,
-      checked.length ? button('Tirar da lista', { kind: 'ghost', iconName: 'trash', onClick: () => apply(api.importer.remove(checked)) }) : null,
+    ],
+    body,
+    foot: h('div.a-foot',
+      h('span.small.faint', `Nada é alterado nos arquivos originais · ${plural(list.length, 'obra', 'obras')} · ${formatBytes(totalSize)}`),
       h('span.spacer'),
-      busyButton(`Enviar ${plural(ready.length, 'obra', 'obras')}`, { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || !!S.imp?.scan }, () => commit(checked))),
-    h('div.panel', h('table.data.works-table.import-table.fixed',
-      h('colgroup', [30, 46, null, 76, 72, 60, 80, 110].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
-      h('thead', h('tr', h('th', allBox), h('th', ''), h('th', 'Obra'), h('th', 'Tipo'), h('th', 'Formato'), h('th', 'Págs.'), h('th', 'Tamanho'), h('th', 'Situação'))),
-      h('tbody', list.map(row)))),
-    S.imp?.skipped?.length ? skippedPanel() : null,
-    h('p.small.faint', 'Arraste mais arquivos para esta tela para acrescentar. Clique numa obra para ver e corrigir os dados na ficha à direita.'));
-  return page;
+      button('Descartar', { kind: 'ghost', onClick: async () => {
+        if (!(await confirmDialog({ title: 'Descartar a importação?', message: 'A lista e o que você editou aqui são descartados. Os arquivos originais não são tocados.', confirmLabel: 'Descartar', danger: true }))) return;
+        await api.importer.clear(); S.imp = null; S.impChecked.clear(); S.impSelected = null; repaint();
+      } }),
+      busyButton(`Enviar ${plural(ready.length, 'obra', 'obras')} para o canal`, { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || !!S.imp?.scan }, () => commit(checked))),
+  };
 }
 
 function skippedPanel() {
@@ -226,13 +255,16 @@ export function draftInspector() {
       if (!res?.error) toast('success', 'Dados aplicados.');
     },
   });
-  return h('div.insp-body.draft-insp',
-    h('div.insp-cover', coverEl(w, fileUrl(d.cover?.file), { lazy: false })),
-    h('div.row.wrap', { style: { gap: '6px', justifyContent: 'center' } },
-      button('Trocar capa', { size: 'small', iconName: 'image', onClick: () => setCover({ kind: 'file' }) }),
-      d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null),
-    h('div.insp-title', displayTitle(w)),
-    h('div.insp-sub', [numberLabel(w) && w.series ? `${w.series} ${numberLabel(w)}` : '', (w.authors || [])[0], w.year].filter(Boolean).join(' · ')),
+  return h('div.panel-body.draft-insp',
+    h('div.panel-hero',
+      h('div.panel-cover', coverEl(w, fileUrl(d.cover?.file), { lazy: false, cls: 'lifted' })),
+      h('div.col', { style: { gap: '7px', minWidth: 0 } },
+        h('div.label', 'Ficha da obra'),
+        h('div.panel-title', displayTitle(w)),
+        h('div.small.faint', [FORMAT_NAME[d.format] || '?', d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
+        h('div.row.wrap', { style: { gap: '6px' } },
+          button('Trocar capa', { size: 'small', iconName: 'image', onClick: () => setCover({ kind: 'file' }) }),
+          d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
     d.duplicateOf ? h('div.banner.warn', icon('alert'), h('div.text', `Parece com "${d.duplicateOf.title}", que já está no acervo${d.duplicateOf.exact ? ' — é o mesmo arquivo' : ''}.`)) : null,
     d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
@@ -248,8 +280,8 @@ export function draftInspector() {
 /** Atualiza só a linha da tabela (o editor fica como está, sem perder o foco). */
 function refreshRow(id) {
   const d = draftById(id);
-  const tr = document.querySelector(`tr[data-draft="${id}"]`);
-  if (d && tr) tr.replaceWith(row(d));
-  const t = document.querySelector('.draft-insp .insp-title');
+  const el = document.querySelector(`.item[data-draft="${id}"]`);
+  if (d && el) el.replaceWith(row(d));
+  const t = document.querySelector('.draft-insp .panel-title');
   if (d && t && S.impSelected === id) t.textContent = displayTitle(asWork(d));
 }

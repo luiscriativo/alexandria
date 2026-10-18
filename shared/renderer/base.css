@@ -71,30 +71,30 @@
 /* O tema vem do processo principal (nativeTheme) em <html data-theme> */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #12110E;
-  --bg-2: #0E0D0B;
-  --surface: #1A1915;
-  --surface-2: #22201B;
-  --surface-3: #2D2A23;
-  --border: #2E2B24;
-  --border-strong: #4A4639;
-  --rule: #E9E2CF;
-  --text: #E9E2CF;
-  --text-2: #BDB49E;
-  --text-3: #8A836E;
+  --bg: #151512;
+  --bg-2: #10100E;
+  --surface: #1D1C18;
+  --surface-2: #25231E;
+  --surface-3: #302E27;
+  --border: #302E28;
+  --border-strong: #4A463C;
+  --rule: #EDE6D6;
+  --text: #EDE6D6;
+  --text-2: #B3AB98;
+  --text-3: #7E776A;
   --shadow-l: 0 24px 60px rgba(0, 0, 0, .6);
   --overlay: rgba(5, 5, 4, .7);
-  --accent: #E9E2CF;
-  --accent-ink: #12110E;
-  --accent-text: #E9E2CF;
-  --accent-soft: rgba(233, 226, 207, .08);
-  --signal: #E07A4B;
-  --signal-soft: rgba(224, 122, 75, .14);
-  --ok: #6CC27A; --ok-bg: rgba(108, 194, 122, .12);
-  --warn: #E5B058; --warn-bg: rgba(229, 176, 88, .12);
-  --err: #F08070; --err-bg: rgba(240, 128, 112, .12);
+  --accent: #E8E2D2;
+  --accent-ink: #1B1A16;
+  --accent-text: #EDE6D6;
+  --accent-soft: rgba(232, 226, 210, .08);
+  --signal: #D9774B;
+  --signal-soft: rgba(217, 119, 75, .14);
+  --ok: #6DB27A; --ok-bg: rgba(109, 178, 122, .12);
+  --warn: #D9A04A; --warn-bg: rgba(217, 160, 74, .12);
+  --err: #E06A55; --err-bg: rgba(224, 106, 85, .12);
   --info: #8EAEE0; --info-bg: rgba(142, 174, 224, .12);
-  --side-bg: #0B0B09;
+  --side-bg: #10100E;
   --side-2: #151411;
   --side-border: #2A2823;
   --paper-grain: none;
@@ -453,3 +453,7 @@ a[href] { cursor: pointer; }
 /* Texto longo (descrições) */
 .prose { font-family: var(--font-serif); font-size: 15.5px; line-height: 1.6; color: var(--text-2); user-select: text; }
 .prose p + p { margin-top: .7em; }
+
+/* Cores da marca do app (logos.js) */
+:root { --mark-bg: #F1ECDF; --mark-fg: #1B1A16; --mark-signal: #B0522B; }
+:root[data-theme="dark"] { --mark-bg: #1B1A16; --mark-fg: #E8E2D2; --mark-signal: #D9774B; }

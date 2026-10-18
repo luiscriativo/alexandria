@@ -1,31 +1,101 @@
-/* Alexandria Admin — telas próprias do Admin (o resto vem de shared/base.css e shared/archive.css). */
+/* Alexandria Admin — barra de ícones, cabeçalho, lista com a ficha ao lado e rodapé de envio.
+   O Admin é sempre escuro (tinta); os tokens e o resto vêm de shared/base.css e archive.css. */
 
-:root { --inspector-w: 400px; }
-.setting-row .info { min-width: 0; flex: 1; }
+.admin-app { height: 100vh; display: grid; grid-template-columns: 68px 1fr; }
 
-.works-table.fixed { table-layout: fixed; width: 100%; }
-.works-table.fixed td { max-width: none; }
-.toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.toolbar-row.selection { padding: 8px 12px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--accent-soft); }
-.sidebar nav button .count.err { background: var(--err); color: #fff; }
+/* ── Barra de ícones ── */
+.rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 0 16px; border-right: 1px solid var(--border); background: var(--bg-2); min-height: 0; -webkit-app-region: drag; }
+.platform-darwin .rail { padding-top: 40px; }
+.rail > * { -webkit-app-region: no-drag; }
+.rail-logo { margin-bottom: 14px; }
+.rail-logo .app-mark { width: 38px; height: 38px; }
+.rail .r { position: relative; width: 44px; height: 44px; border-radius: 3px; border: 0; background: transparent; color: var(--text-3); display: grid; place-items: center; cursor: pointer; }
+.rail .r .icon { width: 20px; height: 20px; }
+.rail .r:hover { background: var(--surface-2); color: var(--text); }
+.rail .r.on { background: var(--surface-2); color: var(--text); }
+.rail .r.on::before { content: ""; position: absolute; left: -12px; top: 12px; bottom: 12px; width: 3px; background: var(--signal); }
+.rail .cnt { position: absolute; top: 3px; right: 2px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 2px; background: var(--signal); color: #fff; font-family: var(--font-mono); font-size: 10px; display: grid; place-items: center; }
+.rail .cnt.err { background: var(--err); }
+.rail .led { width: 9px; height: 9px; }
+.rail-av { width: 34px; height: 34px; border-radius: 3px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 12px; margin-top: 6px; }
+
+/* ── Área principal ── */
+.a-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.a-top { height: 58px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 150px 0 26px; border-bottom: 1px solid var(--border-strong); -webkit-app-region: drag; }
+.platform-darwin .a-top { padding-right: 26px; }
+.a-top > * { -webkit-app-region: no-drag; }
+.a-top .spacer { -webkit-app-region: drag; align-self: stretch; }
+.a-title { font-family: var(--font-mono); font-size: 15px; font-weight: 500; letter-spacing: .14em; text-transform: uppercase; }
+.a-top .search { width: min(300px, 24vw); }
+.a-top .search .input { height: 32px; background: var(--bg); font-family: var(--font); letter-spacing: 0; }
+.a-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; }
+.a-body.with-panel { grid-template-columns: 1fr 420px; }
+.a-scroll { min-width: 0; min-height: 0; overflow: auto; padding: 22px 26px 40px; }
+.a-panel { display: none; min-height: 0; overflow: auto; border-left: 1px solid var(--border-strong); background: var(--bg-2); }
+.a-body.with-panel .a-panel { display: block; }
+.a-foot { height: 64px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 26px; border-top: 1px solid var(--border-strong); background: var(--bg-2); }
+.page.wide { max-width: none; }
+.page.narrow { max-width: 760px; }
+
+/* ── Ficha (painel à direita) ── */
+.panel-body { padding: 20px 22px 30px; display: flex; flex-direction: column; gap: 16px; }
+.panel-hero { display: flex; gap: 16px; align-items: flex-start; }
+.panel-cover { width: 118px; flex: none; }
+.panel-title { font-family: var(--font-serif); font-size: 24px; line-height: 1.1; }
+.panel-body .insp-section { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px dashed var(--border-strong); }
+.empty-insp { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 30px 10px 10px; color: var(--text-3); }
+.empty-insp .icon { width: 30px; height: 30px; }
+.kv-lines { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.kv-lines .icon { width: 15px; height: 15px; color: var(--text-3); }
+
+/* ── Marcar ── */
+.ck { width: 18px; height: 18px; border-radius: 2px; border: 1.5px solid var(--border-strong); background: transparent; flex: none; display: grid; place-items: center; cursor: pointer; padding: 0; color: var(--accent-ink); }
+.ck.on { background: var(--accent); border-color: var(--accent); }
+.ck .icon { width: 12px; height: 12px; stroke-width: 3; }
 
 /* ── Importar ── */
-.dropzone { border: 1.5px dashed var(--border-strong); border-radius: var(--radius-l); background: var(--surface); padding: 46px 30px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
-.dropzone > .icon { width: 42px; height: 42px; color: var(--text-3); }
-.dropzone h2 { font-family: var(--font-serif); font-size: 26px; font-weight: 500; text-transform: none; letter-spacing: 0; }
-.dropzone p { max-width: 620px; }
-.import-page.drop .dropzone, .import-page.drop .panel { border-color: var(--rule); background: var(--accent-soft); }
-.import-table tr.failed td { color: var(--text-3); }
-.import-table td:first-child, .works-table td:first-child, .works-table th:first-child { width: 28px; padding-right: 0; }
+.import-empty { display: grid; grid-template-columns: 1fr 380px; gap: 24px; align-items: start; }
+.dropzone { border: 1.5px dashed var(--border-strong); border-radius: var(--radius); padding: 48px 30px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.dropzone > .icon { width: 44px; height: 44px; color: var(--text-3); }
+.dropzone h2 { font-family: var(--font-serif); font-size: 30px; font-weight: 500; }
+.dropzone p { max-width: 560px; line-height: 1.55; }
+.drop .dropzone, .import-list.drop { outline: 2px dashed var(--signal); outline-offset: 4px; }
+.import-list { display: flex; flex-direction: column; gap: 14px; }
+.list-tools { gap: 10px; }
+.items { display: flex; flex-direction: column; gap: 8px; }
+.item { display: flex; align-items: center; gap: 14px; padding: 9px 14px 9px 12px; border-radius: 3px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; }
+.item:hover { border-color: var(--border-strong); }
+.item.sel { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 6%, var(--surface)); }
+.item.failed { opacity: .75; }
+.item-cover { width: 44px; flex: none; }
+.item-cover .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.item-title { font-family: var(--font-serif); font-size: 16px; }
+.fmt { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-2); border: 1px solid var(--border-strong); border-radius: 2px; padding: 2px 6px; }
+.steps-card .check-line { font-size: 13.5px; }
 .notes { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 3px; }
+.btn.signal-line { color: var(--signal); border-color: color-mix(in srgb, var(--signal) 55%, transparent); }
+
+/* ── Acervo em capas ── */
+.book-grid.tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 22px 18px; }
+.tile .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.tile.sel .cover { box-shadow: 0 0 0 2px var(--signal); }
+.tile-ck { position: absolute; right: 8px; top: 8px; z-index: 3; background: rgba(10, 10, 9, .7); opacity: 0; }
+.tile:hover .tile-ck, .tile-ck.on { opacity: 1; }
+.tile-status { position: absolute; left: 8px; bottom: 10px; z-index: 2; }
+.tile-status .badge { background: rgba(14, 13, 11, .88); }
+.tile-status .badge.ok { display: none; }
+.toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toolbar-row.selection { padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--surface); }
+.works-table.fixed { table-layout: fixed; width: 100%; }
+.works-table.fixed td { max-width: none; }
 
 /* ── Ficha de metadados ── */
 .meta-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
 .meta-form .field.wide { grid-column: 1 / -1; }
 .meta-form .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .meta-form .label-row { display: flex; align-items: baseline; gap: 6px; justify-content: space-between; }
-.meta-form .src { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .04em; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meta-form .input { height: 32px; }
+.meta-form .src { font-size: 10.5px; color: var(--signal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta-form .input { height: 32px; background: var(--bg); }
 .meta-form textarea.input { height: auto; min-height: 60px; line-height: 1.45; font-family: var(--font); }
 .meta-form .segmented { align-self: flex-start; }
 .meta-form details.more { border-top: 1px dashed var(--border-strong); padding-top: 8px; }
@@ -35,7 +105,7 @@
 /* ── Busca online ── */
 .lookup { display: flex; flex-direction: column; gap: 10px; }
 .lookup-results { display: flex; flex-direction: column; gap: 8px; }
-.lookup-item { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); }
+.lookup-item { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .lk-cover { width: 46px; flex: none; aspect-ratio: 2 / 3; background: var(--surface-2); display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); }
 .lk-cover img { width: 100%; height: 100%; object-fit: cover; }
 .lk-title { font-family: var(--font-serif); font-size: 15px; line-height: 1.2; }
@@ -44,11 +114,11 @@
 .jobs { display: flex; flex-direction: column; }
 .job { display: grid; grid-template-columns: 30px 1fr auto; gap: 12px; align-items: center; padding: 10px 2px; border-bottom: 1px dashed var(--border); }
 .job:last-child { border-bottom: 0; }
-.job .ji { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--text-2); }
+.job .ji { width: 30px; height: 30px; border-radius: 3px; display: grid; place-items: center; background: var(--surface-2); color: var(--text-2); }
 .job.active .ji { background: var(--signal-soft); color: var(--signal); }
 .job.done .ji { background: var(--ok-bg); color: var(--ok); }
 .job.error .ji { background: var(--err-bg); color: var(--err); }
-.job .name { font-weight: 500; }
+.job .name { font-family: var(--font-serif); font-size: 15.5px; }
 .job .detail { font-size: 12px; color: var(--text-3); margin-top: 2px; }
 .job .progress { margin-top: 6px; }
 .stages { display: flex; gap: 12px; margin-top: 6px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
@@ -62,9 +132,13 @@
 .series-edit { display: flex; gap: 14px; }
 .series-edit-cover { width: 64px; flex: none; }
 
-/* ── Sugestões ── */
+/* ── Sugestões, ocupado ── */
 .suggest-table td { vertical-align: top; white-space: normal; }
-
-/* ── Ocupado ── */
 .busy-overlay { position: fixed; inset: 0; z-index: 900; background: var(--overlay); display: grid; place-items: center; }
-.busy-card { display: flex; align-items: center; gap: 12px; min-width: 340px; max-width: 520px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--shadow-l); font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; }
+.busy-card { display: flex; align-items: center; gap: 12px; min-width: 340px; max-width: 520px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius-s); box-shadow: var(--shadow-l); font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; }
+.setting-row .info { min-width: 0; flex: 1; }
+
+@media (max-width: 1280px) {
+  .a-body.with-panel { grid-template-columns: 1fr 380px; }
+  .import-empty { grid-template-columns: 1fr; }
+}

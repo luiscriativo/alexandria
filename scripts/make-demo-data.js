@@ -168,8 +168,8 @@ async function bookCover(file, b) {
   <text x="400" y="190" font-family="${SERIF}" font-size="34" letter-spacing="6" text-anchor="middle" fill="${c.fg}">${esc(b.authors[0].toUpperCase())}</text>
   <line x1="300" y1="230" x2="500" y2="230" stroke="${c.fg}" stroke-width="2"/>
   ${lines.map((l, i) => `<text x="400" y="${420 + i * 92}" font-family="${SERIF}" font-size="80" font-style="italic" text-anchor="middle" fill="${c.fg}">${esc(l)}</text>`).join('')}
-  <g transform="translate(400 ${560 + lines.length * 92})" stroke="${c.fg}" fill="none" stroke-width="3">
-    <circle r="70"/><circle r="52" stroke-width="1.5"/><path d="M0 -40 L-26 34 M0 -40 L26 34 M-15 6 L15 6"/>
+  <g transform="translate(400 ${600 + lines.length * 92})" stroke="${c.fg}" fill="none" stroke-width="2.5">
+    <path d="M-120 0h90M30 0h90"/><path d="M-12 -12l12 12-12 12M12 -12l-12 12 12 12" stroke-width="2"/>
   </g>
   <text x="400" y="1060" font-family="${SERIF}" font-size="26" letter-spacing="8" text-anchor="middle" fill="${c.fg}">${esc((b.publisher || 'DOMÍNIO PÚBLICO').toUpperCase())} · ${b.year}</text>
 </svg>`;

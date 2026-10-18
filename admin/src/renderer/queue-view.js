@@ -73,7 +73,7 @@ export function queueView() {
   };
   const renderHead = () => {
     const active = S.jobs.filter(isActiveJob).length;
-    clear(head, h('h1', 'Fila de envio'),
+    clear(head,
       h('span.count-label', active && S.queueSummary.paused ? `${plural(active, 'obra', 'obras')} · aguardando a conexão com o canal` : active ? `${plural(active, 'obra', 'obras')} · uma de cada vez` : 'nada em andamento'),
       h('span.spacer'),
       S.jobs.some((j) => ['error', 'interrupted'].includes(j.stage)) ? button('Tentar todos de novo', { iconName: 'refresh', onClick: () => api.queue.retryAll() }) : null,
