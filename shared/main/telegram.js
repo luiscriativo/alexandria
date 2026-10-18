@@ -313,6 +313,7 @@ class TelegramService extends EventEmitter {
       id: String(ch.id),
       title: ch.title || 'Sem nome',
       isBroadcast: !!ch.broadcast,
+      isCreator: !!ch.creator,
       isAdmin: !!(ch.creator || ch.adminRights),
       canPost: !!(ch.creator || ch.adminRights?.postMessages || (!ch.broadcast && !ch.defaultBannedRights?.sendMedia)),
       isPrivate: !ch.username,

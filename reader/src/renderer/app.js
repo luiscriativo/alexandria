@@ -668,7 +668,8 @@ function settingsView() {
     if (want) root.querySelector(`#set-${want}`)?.scrollIntoView({ block: 'start' });
     const mark = () => {
       if (!page.isConnected) { scroller.removeEventListener('scroll', mark); return; }
-      const top = scroller.getBoundingClientRect().top + 90;
+      const box = scroller.getBoundingClientRect();
+      const top = box.top + box.height * 0.35;
       let cur = SETTINGS_SECTIONS[0][0];
       for (const [k] of SETTINGS_SECTIONS) if ((page.querySelector(`#set-${k}`)?.getBoundingClientRect().top ?? 1e9) <= top) cur = k;
       nav.querySelectorAll('button[data-sec]').forEach((b) => b.classList.toggle('active', b.dataset.sec === cur));

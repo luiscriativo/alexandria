@@ -185,52 +185,57 @@ export function installPasswordPrompt() {
 // ── 3. Canal ─────────────────────────────────────────────────────────────
 
 /**
- * Lista de canais com busca. Por padrão mostra só os que interessam:
- *  - requireAdmin (Admin): canais/grupos em que a conta pode postar;
- *  - senão (Player): canais (não grupos).
- * Uma caixa "Mostrar todos" libera o resto.
+ * Lista para escolher o canal do acervo. Grupos e canais públicos nunca aparecem.
+ * - Admin (requireAdmin): só os canais que a conta criou (se não criou nenhum, os que ela pode postar).
+ * - Leitor: os canais que a conta criou; quem não criou nenhum (alguém que você adicionou ao
+ *   seu canal) vê os canais privados de que participa — e o seu está entre eles.
+ * O canal já escolhido aparece sempre.
  */
 export function channelPicker({ selectedId, requireAdmin = false, onSelected, autofocus = true }) {
   const list = h('div.channel-list', [1, 2, 3].map(() => h('div.skeleton', { style: { height: '62px' } })));
   const status = h('div');
   const search = h('input.input', { type: 'search', placeholder: 'Procurar canal pelo nome…', autocomplete: 'off', 'aria-label': 'Procurar canal' });
-  const showAll = h('input', { type: 'checkbox' });
   const count = h('span.small.faint');
   const filters = h('div.row', { style: { gap: '12px', flexWrap: 'wrap' } },
     h('div.input-wrap.grow', { style: { minWidth: '220px' } }, icon('search'), search),
-    h('label.row.small', { style: { gap: '6px', cursor: 'pointer' } }, showAll, requireAdmin ? 'Mostrar também os que não posso postar' : 'Mostrar também grupos'),
     count);
   const host = h('div.col', { style: { gap: '12px' } }, status, filters, list);
   let channels = [];
   let selected = String(selectedId ?? '');
 
-  const relevant = (c) => (requireAdmin ? c.canPost : c.isBroadcast);
   const norm = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+  /** Os canais que entram na lista (ver o comentário acima). */
+  function candidates() {
+    const isSel = (c) => String(c.id) === selected;
+    const own = channels.filter((c) => c.isBroadcast && c.isCreator);
+    let base = own;
+    if (!own.length) base = requireAdmin ? channels.filter((c) => c.isBroadcast && c.canPost) : channels.filter((c) => c.isBroadcast && c.isPrivate);
+    const cur = channels.find(isSel);
+    return cur && !base.includes(cur) ? [cur, ...base] : base;
+  }
 
   function render() {
     const q = norm(search.value.trim());
-    const base = showAll.checked ? channels : channels.filter((c) => relevant(c) || String(c.id) === selected);
+    const base = candidates();
     const shown = base.filter((c) => !q || norm(c.title).includes(q));
-    const hidden = channels.length - base.length;
-    count.textContent = `${shown.length} de ${channels.length}${!showAll.checked && hidden ? ` · ${hidden} ${hidden === 1 ? 'oculto' : 'ocultos'}` : ''}`;
+    count.textContent = q ? `${shown.length} de ${base.length}` : (base.length === 1 ? '1 canal' : `${base.length} canais`);
     if (!shown.length) {
       clear(list, h('div.empty', { style: { padding: '24px' } }, icon('search'),
-        h('p', q ? `Nenhum canal com "${search.value.trim()}".` : (requireAdmin ? 'Nenhum canal em que esta conta possa postar.' : 'Nenhum canal encontrado.')),
-        !showAll.checked && hidden ? button(`Mostrar todos (${channels.length})`, { size: 'small', onClick: () => { showAll.checked = true; render(); } }) : null));
+        h('p', q ? `Nenhum canal com "${search.value.trim()}".` : requireAdmin ? 'Nenhum canal criado por esta conta. Crie um canal privado no Telegram (Novo canal → Privado) e volte aqui.' : 'Nenhum canal privado nesta conta. Peça para ser adicionado(a) ao canal do acervo e aceite o convite.'),
+        q ? null : button('Atualizar', { size: 'small', iconName: 'refresh', onClick: load })));
       return;
     }
     clear(list, shown.map((c) => {
-      const disabled = requireAdmin && !c.canPost;
       const isSel = String(c.id) === selected;
-      const el = h(`button.channel-option${isSel ? '.selected' : ''}`, { disabled, style: disabled ? { opacity: .5, cursor: 'not-allowed' } : {} },
+      const el = h(`button.channel-option${isSel ? '.selected' : ''}`,
         h('div.avatar', { style: { background: colorFor(c.title) } }, initials(c.title)),
         h('div.grow',
           h('div', { style: { fontWeight: 650 } }, c.title),
-          h('div.small.muted', [c.isBroadcast ? 'Canal' : 'Grupo', c.isPrivate ? 'privado' : 'público', c.isAdmin ? '· você é administrador' : ''].join(' '))),
-        disabled ? h('span.badge.warn', 'sem permissão para postar') : (c.isBroadcast && c.isAdmin && c.isPrivate ? h('span.badge.ok', 'recomendado') : null),
+          h('div.small.muted', [c.isPrivate ? 'Canal privado' : 'Canal público', c.isCreator ? '· criado por você' : c.isAdmin ? '· você é administrador' : ''].join(' '))),
+        c.isCreator ? h('span.badge.ok', 'seu canal') : null,
         isSel ? icon('check-circle') : null);
       el.addEventListener('click', async () => {
-        if (disabled) return;
         [...list.children].forEach((x) => x.classList.remove('selected'));
         el.classList.add('selected');
         const rr = await api.tg.selectChannel(c.id);
@@ -261,14 +266,11 @@ export function channelPicker({ selectedId, requireAdmin = false, onSelected, au
       return;
     }
     filters.classList.remove('hidden');
-    // Se nada "relevante" existir, já mostra tudo para não parecer vazio
-    if (!channels.some(relevant)) showAll.checked = true;
     render();
     if (autofocus) setTimeout(() => search.focus(), 30);
   }
 
   search.addEventListener('input', render);
-  showAll.addEventListener('change', render);
   load();
   return { el: host, reload: load };
 }

@@ -10,7 +10,7 @@ const { userError } = require('./errors');
 const { readJson, writeJsonAtomic } = require('./store');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isAdmin: true, canPost: true, isPrivate: true };
+const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
 
 class FakeTelegramService extends EventEmitter {
   constructor({ dir, getConfig, saveSession, latencyMs = 60 }) {
@@ -79,7 +79,7 @@ class FakeTelegramService extends EventEmitter {
       ['Promoções Tech', true, false, false], ['Futebol de Várzea', false, false, true], ['Clube do Livro', false, true, true],
       ['Cinema Clássico (público)', true, false, false], ['Avisos do Condomínio', true, false, false], ['Backup de Fotos', true, true, true],
       ['Igreja Matriz', true, false, false], ['Turma 1985', false, false, true], ['Ofertas de Viagem', true, false, false],
-    ].map(([title, isBroadcast, isAdmin, canPost], i) => ({ id: String(3000 + i), title, isBroadcast, isAdmin, canPost, isPrivate: !/público/.test(title) }));
+    ].map(([title, isBroadcast, isAdmin, canPost], i) => ({ id: String(3000 + i), title, isBroadcast, isCreator: isAdmin && title !== 'Cursos', isAdmin, canPost, isPrivate: !/público/.test(title) }));
     return [DEMO_CHANNEL, ...others];
   }
 
