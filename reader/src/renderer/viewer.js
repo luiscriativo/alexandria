@@ -232,7 +232,8 @@ async function pdfSource(book, api) {
       signal?.addEventListener('abort', () => task.cancel(), { once: true });
       try { await task.promise; } catch (err) { if (err?.name !== 'RenderingCancelledException') throw err; }
     },
-    destroy() { doc.destroy().catch(() => {}); },
+    // No pdf.js 6 quem encerra o documento (e o worker) é a tarefa de carregamento
+    destroy() { Promise.resolve(task.destroy?.()).catch(() => {}); },
   };
 }
 
@@ -769,8 +770,11 @@ async function ebookEngine({ work, book, ctx, shell, resume, saveProgress, close
   shell.mount = async () => {
     origMount();
     try {
-      await view.init({ lastLocation: resume?.cfi || null, showTextStart: !resume?.cfi });
-      if (resume?.cfi) toast('info', 'Continuando de onde você parou.', { timeout: 2500 });
+      // Sem CFI (progresso salvo só como fração, ex.: vindo de outro aparelho) vai pela fração
+      const byFraction = !resume?.cfi && resume?.fraction > 0;
+      await view.init({ lastLocation: resume?.cfi || null, showTextStart: !resume?.cfi && !byFraction });
+      if (byFraction) await view.goToFraction(resume.fraction);
+      if (resume?.cfi || byFraction) toast('info', 'Continuando de onde você parou.', { timeout: 2500 });
     } catch {
       await view.renderer.next?.();
     }

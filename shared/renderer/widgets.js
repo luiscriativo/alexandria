@@ -76,7 +76,9 @@ export function kvTable(rows) {
   const dl = h('dl.kv');
   for (const [k, v] of rows) {
     if (v == null || v === '' || (Array.isArray(v) && !v.length)) continue;
-    dl.append(h('dt', k), h('dd', Array.isArray(v) ? v.join(', ') : v));
+    // Lista de textos vira "a, b"; lista com elementos (links) entra como está
+    const value = Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v;
+    dl.append(h('dt', k), h('dd', value));
   }
   return dl;
 }

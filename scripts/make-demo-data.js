@@ -188,12 +188,17 @@ async function comicPage(s, i, n) {
     const pw = w * (W - 2 * m) - (x ? g / 2 : 0) - (x + w < 1 ? g / 2 : 0); const ph = h * (H - 2 * m) - (y ? g / 2 : 0) - (y + h < 1 ? g / 2 : 0);
     const hue = [c.bg, c.sun, c.light, c.band][(i + k) % 4];
     const text = BALLOONS[(i * 3 + k) % BALLOONS.length];
-    const bw = Math.min(pw - 40, 26 + text.length * 11);
+    // Quebra o texto em linhas que cabem no quadrinho (~12 px por letra, com folga)
+    const perLine = Math.max(8, Math.floor((pw - 72) / 12));
+    const tl = [];
+    for (const x of text.split(' ')) { const last = tl[tl.length - 1]; if (last && `${last} ${x}`.length <= perLine) tl[tl.length - 1] = `${last} ${x}`; else tl.push(x); }
+    const bw = Math.min(pw - 32, 40 + Math.max(...tl.map((l) => l.length)) * 12);
+    const bh = 30 + tl.length * 27;
     return `<g><rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="${hue}"/><rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="url(#ht)" opacity=".3"/>
       <circle cx="${px + pw * (.3 + ((i + k) % 3) * .2)}" cy="${py + ph * .62}" r="${Math.min(pw, ph) * .22}" fill="${c.dark}" opacity=".85"/>
       <path d="M${px} ${py + ph} L${px + pw * .35} ${py + ph * .7} L${px + pw * .7} ${py + ph * .85} L${px + pw} ${py + ph * .66} L${px + pw} ${py + ph} Z" fill="${c.dark}"/>
-      <rect x="${px + 16}" y="${py + 16}" rx="22" width="${bw}" height="58" fill="#fff" stroke="#111" stroke-width="3"/>
-      <text x="${px + 30}" y="${py + 53}" font-family="Comic Sans MS, Segoe Print, sans-serif" font-size="21" fill="#111">${esc(text)}</text>
+      <rect x="${px + 16}" y="${py + 16}" rx="22" width="${bw}" height="${bh}" fill="#fff" stroke="#111" stroke-width="3"/>
+      ${tl.map((l, j) => `<text x="${px + 34}" y="${py + 52 + j * 27}" font-family="Comic Sans MS, Segoe Print, sans-serif" font-size="21" fill="#111">${esc(l)}</text>`).join('')}
       <rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="none" stroke="#111" stroke-width="5"/></g>`;
   }).join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs>${halftone('ht', c.dot, 12, 2.6)}</defs><rect width="${W}" height="${H}" fill="#f4eedf"/>${panels}

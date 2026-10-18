@@ -1,6 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { parseRange, readRange, CHUNK } = require('../main/range-reader');
 const { StreamServer } = require('../main/stream-server');
 
@@ -64,37 +67,81 @@ function get(url, headers = {}, method = 'GET') {
 test('servidor de streaming: 200, 206, 416, HEAD, token e imagem', async (t) => {
   const f = fakeFile(CHUNK * 2 + 777);
   const server = new StreamServer({
-    resolveVideo: async (id) => { if (id !== '42') throw new Error('MESSAGE_ID_INVALID'); return { size: f.data.length, mimeType: 'video/mp4', fetchChunk: f.fetchChunk }; },
+    resolveFile: async (id) => { if (id !== '42') throw new Error('MESSAGE_ID_INVALID'); return { size: f.data.length, mimeType: 'application/pdf', fetchChunk: f.fetchChunk }; },
+    onError: () => {},
     resolveImage: async (id) => (id === '7' ? { buffer: Buffer.from('jpg'), mimeType: 'image/jpeg' } : null),
   });
   await server.start();
   t.after(() => server.stop());
 
-  const full = await get(server.videoUrl('42'));
+  const full = await get(server.fileUrl('42'));
   assert.equal(full.status, 200);
   assert.ok(full.body.equals(f.data));
   assert.equal(full.headers['accept-ranges'], 'bytes');
 
-  const part = await get(server.videoUrl('42'), { Range: `bytes=${CHUNK - 5}-${CHUNK + 4}` });
+  const part = await get(server.fileUrl('42'), { Range: `bytes=${CHUNK - 5}-${CHUNK + 4}` });
   assert.equal(part.status, 206);
   assert.equal(part.headers['content-range'], `bytes ${CHUNK - 5}-${CHUNK + 4}/${f.data.length}`);
   assert.ok(part.body.equals(f.data.subarray(CHUNK - 5, CHUNK + 5)));
 
-  assert.equal((await get(server.videoUrl('42'), { Range: 'bytes=999999999-' })).status, 416);
-  const head = await get(server.videoUrl('42'), {}, 'HEAD');
+  assert.equal((await get(server.fileUrl('42'), { Range: 'bytes=999999999-' })).status, 416);
+  const head = await get(server.fileUrl('42'), {}, 'HEAD');
   assert.equal(head.status, 200);
   assert.equal(Number(head.headers['content-length']), f.data.length);
 
-  assert.equal((await get(server.videoUrl('42').replace(server.token, 'x'.repeat(server.token.length)))).status, 404);
-  assert.equal((await get(server.videoUrl('99'))).status, 502);
+  assert.equal((await get(server.fileUrl('42').replace(server.token, 'x'.repeat(server.token.length)))).status, 404);
+  assert.equal((await get(server.fileUrl('99'))).status, 502);
   const img = await get(server.imageUrl('7'));
   assert.equal(img.status, 200);
   assert.equal(img.body.toString(), 'jpg');
   assert.equal((await get(server.imageUrl('8'))).status, 404);
+  // O tipo informado pelo catálogo vale mais que o da mensagem
+  assert.equal((await get(server.fileUrl('42', 'application/epub+zip'), {}, 'HEAD')).headers['content-type'], 'application/epub+zip');
+});
+
+test('páginas de HQ: esperam a extração, 404 fora do intervalo e erro quando a extração falha', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alex-pg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const page = path.join(dir, '0.jpg');
+  fs.writeFileSync(page, 'pagina0');
+  const server = new StreamServer({ resolveFile: async () => null, resolveImage: async () => null, onError: () => {} });
+  await server.start();
+  t.after(() => server.stop());
+
+  const { base } = server.openBook('hq', 2);
+  const pending = get(`${base}0`);
+  await new Promise((r) => setTimeout(r, 20));
+  server.pageReady('hq', 0, page);
+  const r0 = await pending;
+  assert.equal(r0.status, 200);
+  assert.equal(r0.body.toString(), 'pagina0');
+  assert.equal(r0.headers['content-type'], 'image/jpeg');
+  assert.equal((await get(`${base}5`)).status, 404);
+
+  const waiting = get(`${base}1`);
+  await new Promise((r) => setTimeout(r, 20));
+  server.bookFailed('hq', 'arquivo corrompido');
+  assert.equal((await waiting).status, 500);
+  server.closeBook('hq');
+  assert.equal((await get(`${base}0`)).status, 404);
+});
+
+test('arquivos fixos do app não deixam sair da pasta', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alex-st-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'a.wasm'), 'w');
+  const server = new StreamServer({ resolveFile: async () => null, resolveImage: async () => null });
+  await server.start();
+  t.after(() => server.stop());
+  const base = server.addStatic('pdfjs', dir);
+  const ok = await get(`${base}a.wasm`);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['content-type'], 'application/wasm');
+  assert.equal((await get(`${base}..%2F..%2Fetc%2Fpasswd`)).status, 404);
 });
 
 test('servidor escuta só em 127.0.0.1', async (t) => {
-  const server = new StreamServer({ resolveVideo: async () => null, resolveImage: async () => null });
+  const server = new StreamServer({ resolveFile: async () => null, resolveImage: async () => null });
   await server.start();
   t.after(() => server.stop());
   assert.equal(server.server.address().address, '127.0.0.1');

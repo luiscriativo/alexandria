@@ -95,7 +95,7 @@ class AppCore extends EventEmitter {
     this.telegram.on('status', () => this.sendTelegramStatus());
 
     this.stream = new StreamServer({
-      resolveFile: (id) => this.telegram.fileSource(Number(id)),
+      resolveFile: async (id) => { await this.waitForChannel(); return this.telegram.fileSource(Number(id)); },
       resolveImage: (id) => this.resolveImage(id),
       onError: (err) => { if (!isCancel(err)) this.send('stream:error', { message: friendlyError(err) }); },
     });
@@ -150,6 +150,19 @@ class AppCore extends EventEmitter {
     }
   }
 
+  /**
+   * Espera o canal abrir (no máximo `ms`). Ao abrir o app, as capas do catálogo guardado são
+   * pedidas antes de a conexão terminar; sem isso falhariam todas de uma vez.
+   */
+  waitForChannel(ms = 20000) {
+    if (this.telegram.channel) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); this.off('channel-ready', done); resolve(); };
+      const timer = setTimeout(done, ms);
+      this.on('channel-ready', done);
+    });
+  }
+
   telegramStatus() {
     const st = this.telegram.status;
     return {
@@ -181,6 +194,7 @@ class AppCore extends EventEmitter {
       fs.utimes(file, now, now, () => {});
       return { buffer, mimeType: 'image/jpeg' };
     } catch { /* não está no cache */ }
+    await this.waitForChannel();
     const buffer = await this.telegram.downloadImage(Number(id));
     if (!buffer) return null;
     fs.mkdirSync(path.dirname(file), { recursive: true });

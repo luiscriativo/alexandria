@@ -2,114 +2,129 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const v = require('../main/catalog-view');
 
-const file = (id, extra = {}) => ({ messageId: id, size: 1000, mimeType: 'video/mp4', name: `${id}.mp4`, ...extra });
-const item = (id, kind, extra = {}) => ({ id, kind, title: '', file: kind === 'text' ? null : file(Number(id.replace(/\D/g, '')) || 1), text: kind === 'text' ? 'texto' : '', durationSec: 0, subtitles: [], ...extra });
-const lesson = (id, items, extra = {}) => ({ id, title: `Aula ${id}`, text: '', hidden: false, items, ...extra });
-const course = (id, modules, extra = {}) => ({ id, title: `Curso ${id}`, author: '', category: '', tags: [], cover: null, modules, addedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', ...extra });
-
-const c1 = course('c1', [
-  { id: 'm1', title: 'Começo', lessons: [lesson('l1', [item('i1', 'video', { durationSec: 600 }), item('i2', 'pdf')]), lesson('l2', [], { text: 'só texto' }), lesson('lx', [item('i9', 'video')], { hidden: true })] },
-  { id: 'm2', title: 'Fim', lessons: [lesson('l3', [item('i3', 'file')]), lesson('l4', [item('i4', 'audio', { durationSec: 120 })])] },
-  { id: 'm3', title: 'Só oculta', lessons: [lesson('ly', [], { hidden: true, text: 'x' })] },
-], { cover: { messageId: 99 } });
-
-test('item principal: vídeo antes de PDF; aula só de arquivo não tem principal', () => {
-  assert.equal(v.mainItem(c1.modules[0].lessons[0]).id, 'i1');
-  assert.deepEqual(v.attachments(c1.modules[0].lessons[0]).map((i) => i.id), ['i2']);
-  assert.equal(v.mainItem(c1.modules[1].lessons[0]), null);
-  assert.equal(v.lessonKind(c1.modules[1].lessons[0]), 'file');
-  assert.equal(v.lessonKind(c1.modules[0].lessons[1]), 'text');
+const at = (d) => `2026-01-${String(d).padStart(2, '0')}T00:00:00Z`;
+const file = (id) => ({ messageId: id, size: 1000, mimeType: 'application/zip', name: `${id}.cbz` });
+const work = (id, extra = {}) => ({
+  id, kind: 'comic', format: 'cbz', title: `Obra ${id}`, originalTitle: '', series: '', number: '', volume: null, authors: [], artists: [], translators: [],
+  publisher: '', year: null, month: null, language: 'pt', isbn: '', category: '', tags: [], description: '', rtl: false, pages: 20,
+  cover: null, file: file(Number(String(id).replace(/\D/g, '')) || 1), addedAt: at(1), updatedAt: at(1), ...extra,
 });
 
-test('aulas ocultas ficam de fora da ordem, da navegação e dos números', () => {
-  assert.deepEqual(v.lessonsInOrder(c1).map((x) => x.lesson.id), ['l1', 'l2', 'l3', 'l4']);
-  assert.deepEqual(v.visibleModules(c1).map((m) => m.id), ['m1', 'm2']);
-  assert.equal(v.nextLesson(c1, 'l2').id, 'l3');
-  assert.equal(v.prevLesson(c1, 'l3').id, 'l2');
-  assert.equal(v.nextLesson(c1, 'l4'), null);
-  assert.deepEqual(v.lessonPosition(c1, 'l3'), { module: 2, lesson: 1, modules: 2, moduleTitle: 'Fim' });
-  const s = v.courseStats(c1);
-  assert.equal(s.lessons, 4);
-  assert.equal(s.hidden, 2);
-  assert.equal(s.modules, 2);
-  assert.equal(s.durationSec, 720);
-  assert.equal(s.pdfs, 1);
+const tex = (n, extra = {}) => work(`t${n}`, { title: 'Tex', series: 'Tex', number: String(n), publisher: 'Editora Vecchi', year: 1970 + n, authors: ['G. L. Bonelli'], artists: ['Galep'], category: 'Faroeste', tags: ['bonelli'], ...extra });
+const works = [
+  tex(10, { addedAt: at(3) }), tex(2, { addedAt: at(2), cover: { messageId: 50 } }), tex(1, { title: 'O Vale da Morte', addedAt: at(1) }),
+  work('b1', { kind: 'book', format: 'epub', title: 'Dom Casmurro', authors: ['Machado de Assis'], year: 1899, category: 'romance', tags: ['clássico'], addedAt: at(5) }),
+  work('m1', { kind: 'manga', title: 'Akira', series: 'Akira', volume: 1, rtl: true, year: 1984, category: 'Ficção científica', addedAt: at(4) }),
+  work('p1', { kind: 'magazine', format: 'pdf', title: 'Almanaque 1979', series: 'Almanaque do Riso', number: '1', year: 1979, file: null, addedAt: at(6) }),
+];
+const catalog = { works };
+
+test('títulos: série com número, sem artigo na ordenação e linha de baixo', () => {
+  assert.equal(v.displayTitle(works[0]), 'Tex nº 10');
+  assert.equal(v.displayTitle(works[2]), 'O Vale da Morte');
+  assert.equal(v.subtitleOf(works[2]), 'Tex nº 1');
+  assert.equal(v.subtitleOf(works[3]), 'Machado de Assis · 1899');
+  assert.equal(v.numberLabel(works[4]), 'Vol. 1');
+  assert.equal(v.numberLabel(work('x', { number: 'Anual 3' })), 'Anual 3');
+  assert.equal(v.sortKey('O Fantasma'), 'fantasma');
+  assert.ok(v.naturalCompare('nº 2', 'nº 10') < 0);
 });
 
-test('itens sem arquivo contam como pendentes (menos os textos)', () => {
-  const c = course('p', [{ id: 'm', title: '', lessons: [lesson('a', [item('i1', 'video', { file: null }), item('i2', 'text')])] }]);
-  assert.equal(v.courseStats(c).pending, 1);
-  assert.equal(v.isPending(c.modules[0].lessons[0].items[1]), false);
+test('séries em ordem natural, com capa, editora, anos e vizinhas', () => {
+  const list = v.seriesList(works);
+  assert.deepEqual(list.map((s) => s.name), ['Akira', 'Almanaque do Riso', 'Tex']);
+  const s = v.findSeries(works, 'tex');
+  assert.deepEqual(s.works.map((w) => w.number), ['1', '2', '10']);
+  assert.equal(s.cover.messageId, 50);
+  assert.equal(s.publisher, 'Editora Vecchi');
+  assert.deepEqual(s.years, [1971, 1980]);
+  assert.equal(v.seriesNeighbor(works, works[2]).id, 't2');
+  assert.equal(v.seriesNeighbor(works, works[0]), null);
+  assert.equal(v.seriesNeighbor(works, works[2], -1), null);
 });
 
-test('mensagens referenciadas: capa, arquivos e legendas', () => {
-  const c = course('r', [{ id: 'm', title: '', lessons: [lesson('a', [item('i5', 'video', { subtitles: [{ messageId: 77 }] })])] }], { cover: { messageId: 1 } });
-  assert.deepEqual([...v.referencedMessageIds({ courses: [c] })].sort((a, b) => a - b), [1, 5, 77]);
+test('números do acervo e mensagens usadas pelo catálogo', () => {
+  const s = v.catalogStats(catalog);
+  assert.equal(s.works, 6);
+  assert.equal(s.comics, 3);
+  assert.equal(s.books, 1);
+  assert.equal(s.manga, 1);
+  assert.equal(s.magazines, 1);
+  assert.equal(s.series, 3);
+  assert.equal(s.pending, 1);
+  assert.deepEqual([...v.referencedMessageIds(catalog)].sort((a, b) => a - b), [1, 2, 10, 50]);
 });
 
-test('busca ignora acentos e procura em autor, categoria e tags; categorias somam grafias', () => {
-  const list = [course('a', [], { title: 'Programação Python', author: 'Ana', category: 'Tecnologia' }), course('b', [], { title: 'Pão', category: 'tecnologia', tags: ['fermentação'] }), course('c', [], { title: 'Violão', category: 'Música' })];
-  assert.deepEqual(v.searchCourses(list, 'programacao ana').map((c) => c.id), ['a']);
-  assert.deepEqual(v.searchCourses(list, 'FERMENTACAO').map((c) => c.id), ['b']);
-  assert.deepEqual(v.categories(list), [{ name: 'Tecnologia', count: 2 }, { name: 'Música', count: 1 }]);
-  assert.deepEqual(v.filterByCategory(list, 'TECNOLOGIA').map((c) => c.id), ['a', 'b']);
+test('códigos de arquivo: tipo, ano e ordem de cadastro, estáveis', () => {
+  const codes = v.catalogCodes(works);
+  assert.equal(codes.get('t1'), 'HQ-1971-0001');
+  assert.equal(codes.get('b1'), 'LV-1899-0005');
+  assert.equal(codes.get('m1'), 'MG-1984-0004');
+  assert.equal(v.catalogCodes([...works].reverse()).get('t1'), 'HQ-1971-0001');
 });
 
-test('tags: contagem sem repetir grafias, filtro estreita e fileiras do Início por categoria', () => {
-  const list = [
-    course('a', [], { title: 'A', category: 'Tecnologia', tags: ['Python', 'iniciante', '#python'], addedAt: '2026-01-01T00:00:00Z' }),
-    course('b', [], { title: 'B', category: 'tecnologia', tags: ['python', 'Dados'], addedAt: '2026-03-01T00:00:00Z' }),
-    course('c', [], { title: 'C', category: 'Música', tags: ['Iniciante'], addedAt: '2026-02-01T00:00:00Z' }),
-    course('d', [], { title: 'D' }),
-  ];
-  assert.deepEqual(v.tagsOf(list), [{ name: 'iniciante', count: 2 }, { name: 'Python', count: 2 }, { name: 'Dados', count: 1 }]);
-  assert.deepEqual(v.filterByTags(list, ['PYTHON']).map((c) => c.id), ['a', 'b']);
-  assert.deepEqual(v.filterByTags(list, ['python', 'iniciante']).map((c) => c.id), ['a']);
-  assert.equal(v.filterByTags(list, []), list);
-  const rows = v.categoryRows(list);
-  assert.deepEqual(rows.map((r) => [r.name, r.courses.map((c) => c.id)]), [['Tecnologia', ['b', 'a']]], 'Música tem um curso só');
-  assert.deepEqual(v.categoryRows(list, { minCourses: 1 }).map((r) => r.name), ['Tecnologia', 'Música']);
-  assert.deepEqual(v.categoryRows([list[0], list[1]]), [], 'uma categoria só não vira fileira');
+test('busca ignora acentos, junta palavras e entende "nº"', () => {
+  assert.deepEqual(v.searchWorks(works, 'machado casmurro').map((w) => w.id), ['b1']);
+  assert.deepEqual(v.searchWorks(works, 'classico').map((w) => w.id), ['b1']);
+  assert.deepEqual(v.searchWorks(works, 'tex nº 10').map((w) => w.id), ['t10']);
+  assert.deepEqual(v.searchWorks(works, 'galep vale').map((w) => w.id), ['t1']);
+  assert.equal(v.searchWorks(works, '').length, works.length);
 });
 
-test('ordenação natural e por título sem artigo', () => {
-  assert.deepEqual(['Aula 10', 'Aula 2', 'aula 1'].sort(v.naturalCompare), ['aula 1', 'Aula 2', 'Aula 10']);
-  assert.equal(v.sortKey('O Curso de Pão'), 'curso de pao');
+test('facetas somam grafias diferentes; filtros combinam', () => {
+  const cats = v.categories([...works, work('z', { category: 'Romance' })]);
+  assert.deepEqual(cats.find((c) => v.normalize(c.name) === 'romance').count, 2);
+  assert.deepEqual(v.decades(works).map((d) => d.name), ['1890', '1970', '1980']);
+  // "HQs" inclui mangás
+  assert.equal(v.filterWorks(works, { kind: 'comic' }).length, 4);
+  assert.deepEqual(v.filterWorks(works, { kind: 'comic', decade: 1980 }).map((w) => w.id), ['t10', 'm1']);
+  assert.deepEqual(v.filterWorks(works, { tags: ['#Bonelli'], person: 'galep' }).length, 3);
+  assert.deepEqual(v.filterWorks(works, { availableOnly: true, series: 'almanaque do riso' }), []);
+  const progress = { b1: { fraction: 0.5, updatedAt: 1 } };
+  assert.deepEqual(v.filterWorks(works, { status: 'reading' }, progress).map((w) => w.id), ['b1']);
 });
 
-test('vídeo terminado: margem proporcional (vídeos curtos não terminam no começo)', () => {
-  assert.equal(v.isFinished(4, 24), false);
-  assert.equal(v.isFinished(22, 24), true);
-  assert.equal(v.isFinished(3500, 3600), true);
-  assert.equal(v.isFinished(3000, 3600), false);
-  assert.equal(v.isFinished(0, 0), false);
-  const p = v.applyProgress(null, 22, 24);
-  assert.equal(p.watched, true);
-  assert.equal(p.position, 0);
-  assert.equal(v.resumePosition({ position: 300, duration: 3600 }), 300);
-  assert.equal(v.resumePosition({ position: 5, duration: 3600 }), 0);
+test('ordenações', () => {
+  assert.equal(v.sortWorks(works, 'recent')[0].id, 'p1');
+  assert.deepEqual(v.sortWorks(works, 'title').slice(0, 2).map((w) => w.id), ['m1', 'p1']);
+  assert.equal(v.sortWorks(works, 'year')[0].id, 'b1');
+  assert.deepEqual(v.sortWorks(works.filter((w) => w.series === 'Tex'), 'series').map((w) => w.number), ['1', '2', '10']);
 });
 
-test('progresso do curso e aula para continuar', () => {
-  const prog = {};
-  assert.equal(v.resumeLesson(c1, prog).id, 'l1');
-  assert.deepEqual(v.courseProgress(c1, prog), { done: 0, total: 4, percent: 0, started: false });
-  prog.l1 = { done: true, updatedAt: 10 };
-  assert.equal(v.resumeLesson(c1, prog).id, 'l2', 'depois da última concluída');
-  prog.l3 = { done: false, updatedAt: 20 };
-  assert.equal(v.resumeLesson(c1, prog).id, 'l3', 'a última mexida, se não terminou');
-  prog.l3 = { done: true, updatedAt: 20 };
-  assert.equal(v.resumeLesson(c1, prog).id, 'l4');
-  prog[v.mediaKey('i4')] = { position: 50, duration: 120, updatedAt: 30 };
-  assert.equal(v.lastStudied(c1, prog), 30);
-  assert.equal(v.courseProgress(c1, prog).percent, 50);
+test('progresso: última página conclui; livro de texto a 98%; concluída continua concluída', () => {
+  const p1 = v.applyReadProgress(null, { page: 5, pages: 20, fraction: 0.3 }, 1000);
+  assert.equal(p1.finished, false);
+  assert.equal(p1.startedAt, 1000);
+  assert.equal(v.readingState(p1), 'reading');
+  const p2 = v.applyReadProgress(p1, { page: 19, pages: 20, fraction: 1 }, 2000);
+  assert.equal(p2.finished, true);
+  assert.equal(p2.startedAt, 1000);
+  assert.equal(v.applyReadProgress(p2, { page: 0, pages: 20, fraction: 0 }, 3000).finished, true);
+  assert.equal(v.applyReadProgress(null, { fraction: 0.985, cfi: 'epubcfi(/6/4)' }).finished, true);
+  assert.equal(v.applyReadProgress(null, { fraction: 0.5, cfi: 'x' }).cfi, 'x');
+  assert.equal(v.readingState(undefined), 'unread');
 });
 
-test('continuar estudando: só cursos começados e não terminados, mais recentes primeiro', () => {
-  const c2 = course('c2', [{ id: 'mm', title: '', lessons: [lesson('z1', [item('i7', 'video')])] }]);
-  const prog = { l1: { done: true, updatedAt: 5 }, z1: { done: false, updatedAt: 50 } };
-  const list = v.continueLearning({ courses: [c1, c2] }, prog);
-  assert.deepEqual(list.map((x) => x.course.id), ['c2', 'c1']);
-  prog.z1.done = true;
-  assert.deepEqual(v.continueLearning({ courses: [c1, c2] }, prog).map((x) => x.course.id), ['c1'], 'curso terminado sai');
+test('continuar lendo e próximas da série', () => {
+  const progress = {
+    t1: { fraction: 1, finished: true, updatedAt: 50 },
+    b1: { fraction: 0.4, updatedAt: 30 },
+    m1: { fraction: 0.2, page: 3, updatedAt: 40 },
+    p1: { fraction: 0.2, updatedAt: 60 }, // sem arquivo: não entra
+  };
+  assert.deepEqual(v.continueReading(catalog, progress).map((x) => x.work.id), ['m1', 'b1']);
+  assert.deepEqual(v.nextUp(catalog, progress).map((x) => x.work.id), ['t2']);
+  const st = v.readingStats(catalog, progress, 100);
+  assert.equal(st.reading, 3);
+  assert.equal(st.finished, 1);
+  assert.equal(st.unread, 2);
+});
+
+test('atividade da semana conta os dias de leitura', () => {
+  const now = Date.parse('2026-01-10T12:00:00');
+  const today = new Date(now); today.setHours(1, 0, 0, 0);
+  const days = v.weekActivity({ a: { days: [today.getTime(), today.getTime() - 86400000], updatedAt: today.getTime() } }, now);
+  assert.equal(days.length, 7);
+  assert.equal(days[6].count, 2);
+  assert.equal(days[5].count, 1);
 });

@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const DIRS = ['shared', 'scripts', 'player/src', 'player/test', 'admin/src', 'admin/test'];
+const DIRS = ['shared', 'scripts', 'reader/src', 'reader/test', 'admin/src', 'admin/test'];
 const SKIP = /node_modules|[\\/]dist[\\/]|[\\/]out[\\/]|\.git/;
 let failed = 0;
 
@@ -44,7 +44,7 @@ const all = DIRS.flatMap((d) => walk(path.join(root, d)));
 const js = all.filter((f) => /\.(c|m)?js$/.test(f));
 js.forEach(nodeCheck);
 
-for (const f of ['package.json', 'player/package.json', 'admin/package.json', ...all.filter((x) => x.endsWith('manifest.json')).map((x) => path.relative(root, x))]) {
+for (const f of ['package.json', 'reader/package.json', 'admin/package.json', ...all.filter((x) => x.endsWith('manifest.json')).map((x) => path.relative(root, x))]) {
   try { JSON.parse(fs.readFileSync(path.join(root, f), 'utf8')); } catch (e) { failed++; console.error(`✗ ${f}: ${e.message}`); }
 }
 

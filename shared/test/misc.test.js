@@ -42,7 +42,7 @@ test('formatação em pt-BR', () => {
 });
 
 test('configurações: segredos criptografados e arquivo corrompido não derruba o app', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pergamus-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-'));
   const file = path.join(dir, 'settings.json');
   const crypto = { encrypt: (t) => Buffer.from(t).toString('base64').split('').reverse().join(''), decrypt: (s) => Buffer.from(s.split('').reverse().join(''), 'base64').toString() };
   const s = new SettingsStore(file, { defaults: { theme: 'system' }, secretKeys: ['apiHash'], crypto });

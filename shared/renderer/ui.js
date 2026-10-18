@@ -6,7 +6,8 @@ import { icon } from './icons.js';
  * Filhos: string, número, Node, arrays, null/false (ignorados).
  */
 export function h(sel, props, ...children) {
-  if (props instanceof Node || typeof props === 'string' || Array.isArray(props) || props == null) {
+  // Só um objeto simples é lista de propriedades; números (ano, páginas) também são conteúdo
+  if (props == null || typeof props !== 'object' || props instanceof Node || Array.isArray(props)) {
     if (props != null) children.unshift(props);
     props = {};
   }
