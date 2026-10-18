@@ -1,0 +1,214 @@
+// Alexandria — processo principal do app de leitura.
+'use strict';
+
+const { app, ipcMain, shell, dialog } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { AppCore, applyDevProfile } = require('./shared/app-core');
+const { CatalogManager } = require('./catalog-manager');
+const { ProgressStore } = require('./progress-store');
+const { ReadingCache, DownloadQueue, publicItem } = require('./library');
+const { BookOpener } = require('./books');
+const { plural, formatBytes } = require('./shared/format');
+const { catalogStats, findSeries } = require('./shared/catalog-view');
+const { friendlyError } = require('./shared/errors');
+
+applyDevProfile();
+// Identidade no Windows (barra de tarefas e notificações). A versão de desenvolvimento
+// (electron.exe) usa outra, senão o Windows mostra o ícone do Electron no lugar do app.
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'io.github.luiscriativo.alexandria' : 'io.github.luiscriativo.alexandria.dev');
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+const ZOOM = { normal: 1, large: 1.12, xlarge: 1.25 };
+const GB = 1024 ** 3;
+const oneOf = (list, label) => (v) => { if (!list.includes(v)) throw new Error(`${label} inválido`); return v; };
+
+const core = new AppCore({
+  appName: 'Alexandria',
+  defaults: {
+    theme: 'light', textSize: 'normal',
+    comicMode: 'single', comicFit: 'height', comicDirection: 'auto', comicGap: true,
+    pdfMode: 'scroll', pdfFit: 'width',
+    bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
+    libraryView: 'grid', librarySort: 'recent',
+    downloadsDir: '', cacheLimitGb: 4,
+  },
+  settingsRules: {
+    textSize: (v) => { if (!ZOOM[v]) throw new Error('Tamanho inválido'); core.win?.webContents.setZoomFactor(ZOOM[v]); return v; },
+    comicMode: oneOf(['single', 'double', 'scroll'], 'Modo'),
+    comicFit: oneOf(['height', 'width', 'page'], 'Ajuste'),
+    comicDirection: oneOf(['auto', 'ltr', 'rtl'], 'Sentido'),
+    comicGap: (v) => !!v,
+    pdfMode: oneOf(['single', 'double', 'scroll'], 'Modo'),
+    pdfFit: oneOf(['height', 'width', 'page'], 'Ajuste'),
+    bookFont: oneOf(['serif', 'sans', 'mono', 'publisher'], 'Fonte'),
+    bookSize: (v) => { const n = Number(v); if (!(n >= 12 && n <= 34)) throw new Error('Tamanho inválido'); return Math.round(n); },
+    bookTheme: oneOf(['paper', 'white', 'sepia', 'night'], 'Tema'),
+    bookLayout: oneOf(['paginated', 'scrolled'], 'Layout'),
+    bookSpacing: (v) => { const n = Number(v); if (!(n >= 1.1 && n <= 2.2)) throw new Error('Espaçamento inválido'); return Math.round(n * 100) / 100; },
+    bookWidth: (v) => { const n = Number(v); if (!(n >= 480 && n <= 1200)) throw new Error('Largura inválida'); return Math.round(n); },
+    libraryView: oneOf(['grid', 'list'], 'Visualização'),
+    librarySort: oneOf(['recent', 'title', 'year', 'series'], 'Ordem'),
+    downloadsDir: (v) => String(v || ''),
+    cacheLimitGb: (v) => { const n = Number(v); if (![1, 2, 4, 8, 16, 32].includes(n)) throw new Error('Limite inválido'); setImmediate(() => cache?.trim()); return n; },
+  },
+  rendererDir: path.join(__dirname, '..', 'renderer'),
+  preload: path.join(__dirname, 'preload.js'),
+  icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
+  window: { width: 1440, height: 900, minWidth: 1060, minHeight: 660 },
+  extraChecks: async () => readerChecks(),
+  isBusy: () => (downloads?.isBusy() ? 'Há obras sendo baixadas.' : null),
+});
+
+let catalog;
+let progress;
+let cache;
+let downloads;
+let opener;
+
+const downloadsDir = () => core.settings.get('downloadsDir') || path.join(app.getPath('downloads'), 'Alexandria');
+const works = () => catalog?.state.catalog?.works || [];
+const workById = (id) => works().find((w) => w.id === id) || null;
+
+function readerChecks() {
+  const st = catalog.state;
+  const checks = [];
+  const add = (group, id, label, state, detail, fix) => checks.push({ group, id, label, state, detail, fix });
+  if (st.status === 'ready') {
+    const s = catalogStats(st.catalog);
+    add('Acervo', 'catalog', 'Catálogo', st.warnings.length ? 'warn' : 'ok',
+      `${plural(s.works, 'obra', 'obras')} (${plural(s.comics + s.manga, 'HQ', 'HQs')}, ${plural(s.books, 'livro', 'livros')}) em ${plural(s.series, 'série', 'séries')}.`
+        + (st.warnings.length ? ` ${plural(st.warnings.length, 'obra ignorada', 'obras ignoradas')} por estar com problema.` : '')
+        + (st.error ? ` Usando a cópia salva: ${st.error}` : ''),
+      { id: 'reload-catalog', label: 'Atualizar' });
+  } else if (st.status === 'no-catalog') {
+    add('Acervo', 'catalog', 'Catálogo', 'warn', 'O canal ainda não tem um catálogo publicado. Ele é criado pelo Alexandria Admin.', { id: 'reload-catalog', label: 'Procurar de novo' });
+  } else if (st.status === 'error') {
+    add('Acervo', 'catalog', 'Catálogo', 'error', st.error, { id: 'reload-catalog', label: 'Tentar de novo' });
+  } else {
+    add('Acervo', 'catalog', 'Catálogo', 'busy', 'Carregando…', null);
+  }
+  const limit = core.settings.get('cacheLimitGb') * GB;
+  const used = cache.size();
+  add('Este computador', 'reading-cache', 'Obras guardadas para leitura', used > limit * 0.95 ? 'warn' : 'ok',
+    `${formatBytes(used)} de ${formatBytes(limit)} (as lidas há mais tempo saem sozinhas). Mais ${formatBytes(opener.pagesSize())} em páginas de HQ já preparadas.`,
+    used ? { id: 'clear-library', label: 'Limpar' } : null);
+  let dirOk = true;
+  try { fs.mkdirSync(downloadsDir(), { recursive: true }); fs.accessSync(downloadsDir(), fs.constants.W_OK); } catch { dirOk = false; }
+  add('Este computador', 'downloads-dir', 'Pasta de downloads', dirOk ? 'ok' : 'error', dirOk ? downloadsDir() : `Não consigo gravar em ${downloadsDir()}.`, { id: dirOk ? 'open-downloads' : 'pick-downloads', label: dirOk ? 'Abrir' : 'Escolher outra' });
+  return checks;
+}
+
+const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
+  try { return await fn(...a); } catch (err) { return { ok: false, error: friendlyError(err) }; }
+});
+
+app.whenReady().then(async () => {
+  core.init();
+  const ud = app.getPath('userData');
+  catalog = new CatalogManager({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId') });
+  progress = new ProgressStore(ud);
+  cache = new ReadingCache({ dir: path.join(ud, 'obras'), telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), getLimitBytes: () => core.settings.get('cacheLimitGb') * GB });
+  downloads = new DownloadQueue({ telegram: core.telegram, cache, getDir: downloadsDir });
+  opener = new BookOpener({ cache, stream: core.stream, pagesDir: path.join(ud, 'paginas') });
+
+  catalog.on('state', (st) => core.send('catalog:state', st));
+  catalog.on('updated', (c) => core.send('catalog:updated', { works: c.works.length }));
+  cache.on('fetch', (p) => core.send('book:fetch', p));
+  opener.on('pages', (p) => core.send('book:pages', p));
+  downloads.on('item', (i) => core.send('dl:item', publicItem(i)));
+  downloads.on('reset', (list) => core.send('dl:reset', list.map(publicItem)));
+  downloads.on('changed', (s) => {
+    core.send('dl:summary', { ...s, current: s.current ? publicItem(s.current) : null });
+    if (core.win && !core.win.isDestroyed()) core.win.setProgressBar(s.overall == null ? -1 : Math.max(0.01, s.overall));
+  });
+  let doneInBatch = 0;
+  downloads.on('done', () => { doneInBatch++; });
+  downloads.on('failed', (i) => core.notify('Um download falhou', `${i.title}: ${i.error}`));
+  downloads.on('idle', () => {
+    if (doneInBatch) core.notify('Downloads concluídos', `${plural(doneInBatch, 'obra baixada', 'obras baixadas')} em ${downloadsDir()}. Clique para abrir a pasta.`, () => shell.openPath(downloadsDir()));
+    doneInBatch = 0;
+  });
+  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); });
+  core.on('channel-changed', () => { opener.closeAll(); catalog.reset(); });
+  core.on('logged-out', () => catalog.reset());
+
+  handle('catalog:get', () => {
+    if (catalog.state.status === 'empty') catalog.loadCached();
+    return catalog.state;
+  });
+  handle('catalog:refresh', async () => catalog.refresh({ force: true }));
+
+  handle('progress:all', () => progress.all());
+  handle('progress:update', (workId, pos) => progress.update(workId, pos));
+  handle('progress:finished', (workId, finished) => progress.setFinished(workId, finished));
+
+  handle('book:open', async (workId) => {
+    const w = workById(workId);
+    if (!w) return { ok: false, error: 'Esta obra não está mais no acervo.' };
+    return { ok: true, book: await opener.open(w) };
+  });
+  handle('book:close', (key) => { opener.close(key); return { ok: true }; });
+  // Fontes, mapas de caracteres e decodificadores (JBIG2/JPEG 2000) do PDF.js, servidos pelo
+  // servidor local: o leitor de PDF busca com fetch(), que não lê arquivos file://
+  core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
+  handle('book:assets', () => ({ ok: true, pdfjs: `${core.stream.base()}/s/${core.stream.token}/pdfjs/` }));
+  handle('book:cancel', (workId) => { cache.cancel(workId); return { ok: true }; });
+
+  handle('library:status', () => ({
+    ok: true, cacheBytes: cache.size(), pagesBytes: opener.pagesSize(), limitBytes: core.settings.get('cacheLimitGb') * GB,
+    cached: works().filter((w) => cache.isCached(w)).map((w) => w.id), downloadsDir: downloadsDir(),
+  }));
+  handle('library:clear', () => { opener.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
+  handle('library:remove', (workId) => { const w = workById(workId); if (w) cache.remove(w); return { ok: true }; });
+
+  handle('dl:add', (workIds) => {
+    const list = (workIds || []).map(workById).filter(Boolean);
+    const n = downloads.add(list);
+    return { ok: true, queued: n, skipped: list.length - n, dir: downloadsDir() };
+  });
+  handle('dl:series', (name) => {
+    const s = findSeries(works(), name);
+    if (!s) return { ok: false, error: 'Série não encontrada.' };
+    const n = downloads.add(s.works);
+    return { ok: true, queued: n, skipped: s.works.length - n, dir: downloadsDir() };
+  });
+  handle('dl:list', () => downloads.list().map(publicItem));
+  handle('dl:cancel', (id) => { downloads.cancel(id); return { ok: true }; });
+  handle('dl:cancelAll', () => { downloads.cancelAll(); return { ok: true }; });
+  handle('dl:retry', (id) => { downloads.retry(id); return { ok: true }; });
+  handle('dl:clearFinished', () => { downloads.clearFinished(); return { ok: true }; });
+  handle('dl:reveal', (id) => {
+    const i = downloads.list().find((x) => x.id === id);
+    if (i?.path && fs.existsSync(i.path)) shell.showItemInFolder(i.path); else shell.openPath(downloadsDir());
+    return { ok: true };
+  });
+  handle('dl:openItem', async (id) => {
+    const i = downloads.list().find((x) => x.id === id);
+    if (!i?.path || !fs.existsSync(i.path)) return { ok: false, error: 'O arquivo não está mais na pasta.' };
+    const err = await shell.openPath(i.path);
+    return err ? { ok: false, error: `Nenhum programa deste computador abre arquivos .${path.extname(i.path).slice(1)}.` } : { ok: true };
+  });
+  handle('dl:openFolder', () => { fs.mkdirSync(downloadsDir(), { recursive: true }); shell.openPath(downloadsDir()); return { ok: true }; });
+  handle('dl:pickDir', async () => {
+    const r = await dialog.showOpenDialog(core.win, { title: 'Pasta para as obras baixadas', defaultPath: downloadsDir(), properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
+    core.settings.set({ downloadsDir: r.filePaths[0] });
+    return { ok: true, dir: r.filePaths[0] };
+  });
+
+  const win = core.createWindow();
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(ZOOM[core.settings.get('textSize')] || 1));
+  catalog.loadCached(); // mostra o acervo mesmo antes de conectar
+  catalog.startPolling();
+  core.start().catch(() => {});
+});
+
+app.on('second-instance', () => core.showMain());
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => {
+  progress?.flush();
+  catalog?.stop();
+  opener?.closeAll();
+  core.shutdown();
+});

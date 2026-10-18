@@ -1,0 +1,33 @@
+{
+  "name": "alexandria-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Alexandria (para ler) e Alexandria Admin (para catalogar): HQs antigas e livros guardados num canal privado do Telegram.",
+  "author": {
+    "name": "Luis Criativo",
+    "email": "luiscriativo@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/luiscriativo/alexandria",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luiscriativo/alexandria.git"
+  },
+  "scripts": {
+    "setup": "npm ci && npm ci --prefix reader && npm ci --prefix admin",
+    "sync": "node scripts/sync-shared.js",
+    "check": "node scripts/check.js",
+    "test": "node scripts/sync-shared.js && node --test \"shared/test/*.test.js\" && npm test --prefix reader && npm test --prefix admin",
+    "reader": "npm start --prefix reader",
+    "admin": "npm start --prefix admin",
+    "demo:data": "node scripts/make-demo-data.js",
+    "demo:reader": "npm run demo --prefix reader",
+    "demo:admin": "npm run demo --prefix admin",
+    "icons": "node scripts/make-icons.js"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.5",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
+  }
+}

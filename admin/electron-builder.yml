@@ -1,0 +1,88 @@
+# electron-builder — Pergamus Admin (app de cadastro)
+# Os instaladores são gerados pelo GitHub Actions (.github/workflows/release.yml).
+# Antes de empacotar, o "npm run sync" copia shared/ para src/ (feito pelos scripts dist*).
+
+appId: io.github.luiscriativo.pergamus-admin
+productName: Pergamus Admin
+copyright: Copyright © 2026 luiscriativo
+
+directories:
+  buildResources: build
+  output: dist
+
+asar: true
+npmRebuild: false
+files:
+  - src/**/*
+  - assets/**/*
+  - package.json
+  - "!**/*.map"
+  - "!src/**/LEIA-ME.txt"
+# O ffmpeg é executado como programa: precisa ficar fora do .asar
+asarUnpack:
+  - node_modules/ffmpeg-static/**/*
+
+extraResources:
+  - from: build/LICENSE.txt
+    to: LICENSE.txt
+
+# Mesmo repositório do Pergamus: o Admin usa o canal "admin" (arquivos admin*.yml),
+# assim cada app só enxerga as próprias atualizações na mesma release.
+publish:
+  provider: github
+  owner: luiscriativo
+  repo: pergamus
+  releaseType: release
+  channel: admin
+
+afterSign: build/adhoc-sign.js
+
+# Arquivos com prefixo sem espaço: PergamusAdmin-<versão>-<sistema>-<arquitetura>
+win:
+  executableName: PergamusAdmin
+  icon: assets/icon.png
+  # Sem win-arm64: o ffmpeg-static não tem binário para Windows ARM (o x64 roda emulado)
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+
+nsis:
+  artifactName: PergamusAdmin-${version}-win-${arch}-setup.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Pergamus Admin
+  deleteAppDataOnUninstall: false
+
+portable:
+  artifactName: PergamusAdmin-${version}-win-${arch}-portable.${ext}
+
+mac:
+  icon: assets/icon.png
+  category: public.app-category.education
+  notarize: false
+  artifactName: PergamusAdmin-${version}-mac-${arch}.${ext}
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+
+dmg:
+  title: Pergamus Admin
+  iconSize: 80
+  window:
+    width: 540
+    height: 380
+
+linux:
+  icon: assets/icon.png
+  executableName: pergamus-admin
+  category: Education
+  maintainer: luiscriativo <luiscriativo@gmail.com>
+  artifactName: PergamusAdmin-${version}-linux-${arch}.${ext}
+  target:
+    - target: AppImage
+    - target: deb
+    - target: rpm

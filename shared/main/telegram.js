@@ -1,0 +1,551 @@
+// Conexão com o Telegram como conta de usuário (MTProto, via GramJS).
+//
+// Bots não servem: a API de bots só baixa arquivos de até 20 MB. Como usuário, o app lê o
+// canal privado como o próprio Telegram faz e consegue baixar qualquer trecho de um arquivo
+// (o leitor de PDF abre a página 300 sem baixar as 299 anteriores).
+//
+// As credenciais (api_id/api_hash) e a sessão vêm de fora (Configurações do app,
+// criptografadas) — nada fica escrito no código.
+'use strict';
+
+const { EventEmitter } = require('events');
+const { CHUNK } = require('./range-reader');
+const { userError, floodWaitSeconds, rawMessage } = require('./errors');
+
+const CATALOG_FILENAME = 'alexandria-catalogo.json.gz';
+const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30 min
+
+let tg; // carregado sob demanda (a biblioteca é pesada)
+function lib() {
+  if (!tg) {
+    const telegram = require('telegram');
+    const { StringSession } = require('telegram/sessions');
+    const { Logger, LogLevel } = require('telegram/extensions/Logger');
+    const { CustomFile } = require('telegram/client/uploads');
+    tg = { ...telegram, StringSession, Logger, LogLevel, CustomFile };
+  }
+  return tg;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const abortError = () => Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
+
+function fileNameOf(doc) {
+  const a = doc?.attributes?.find((x) => x.className === 'DocumentAttributeFilename');
+  return a ? a.fileName : '';
+}
+
+class TelegramService extends EventEmitter {
+  /**
+   * @param {object} o
+   * @param {() => { apiId: number, apiHash: string, session: string }} o.getConfig
+   * @param {(session: string) => void} o.saveSession
+   * @param {string} o.appName       ex.: "Alexandria"
+   * @param {string} o.appVersion
+   */
+  constructor({ getConfig, saveSession, appName, appVersion }) {
+    super();
+    this.getConfig = getConfig;
+    this.saveSession = saveSession;
+    this.appName = appName;
+    this.appVersion = appVersion;
+    this.client = null;
+    this.status = { state: 'idle', user: null, error: null };
+    this.channel = null;      // entidade Api.Channel
+    this.channelInfo = null;  // { id, title, isAdmin, isBroadcast }
+    this.messageCache = new Map(); // id → { msg, at }
+    this.connecting = null;
+    this.loginAbort = null;
+    this.phoneLogin = null;
+  }
+
+  _set(patch) {
+    this.status = { ...this.status, ...patch };
+    this.emit('status', this.status);
+  }
+
+  hasCredentials() {
+    const c = this.getConfig();
+    return !!(c.apiId && c.apiHash);
+  }
+
+  /** Conecta (ou reconecta) e descobre se já existe login. Pode ser chamado várias vezes. */
+  connect() {
+    if (this.connecting) return this.connecting;
+    this.connecting = this._connect().finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  async _connect() {
+    const cfg = this.getConfig();
+    if (!cfg.apiId || !cfg.apiHash) { this._set({ state: 'no-credentials', user: null, error: null }); return this.status; }
+    if (this.client?.connected && this.status.state === 'ready') return this.status;
+    const { TelegramClient, StringSession, Logger, LogLevel } = lib();
+    this._set({ state: 'connecting', error: null });
+    try {
+      if (!this.client) {
+        this.client = new TelegramClient(new StringSession(cfg.session || ''), Number(cfg.apiId), cfg.apiHash, {
+          connectionRetries: 5,
+          retryDelay: 1500,
+          autoReconnect: true,
+          floodSleepThreshold: 30,
+          deviceModel: `${this.appName} (${process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'})`,
+          systemVersion: process.platform,
+          appVersion: this.appVersion,
+          langCode: 'pt',
+          systemLangCode: 'pt-BR',
+          baseLogger: new Logger(LogLevel.NONE),
+        });
+      }
+      await this.client.connect();
+      const authorized = await this.client.checkAuthorization();
+      if (!authorized) { this._set({ state: 'logged-out', user: null }); return this.status; }
+      await this._afterLogin();
+      return this.status;
+    } catch (err) {
+      const msg = rawMessage(err);
+      if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/.test(msg)) {
+        this.saveSession('');
+        await this._dropClient();
+        this._set({ state: 'logged-out', user: null, error: err });
+        return this.status;
+      }
+      this._set({ state: 'error', error: err });
+      throw err;
+    }
+  }
+
+  async _afterLogin() {
+    const me = await this.client.getMe();
+    this.saveSession(this.client.session.save());
+    this._set({
+      state: 'ready',
+      error: null,
+      user: {
+        id: String(me.id),
+        name: [me.firstName, me.lastName].filter(Boolean).join(' ') || me.username || 'Conta do Telegram',
+        username: me.username || '',
+        phone: me.phone ? `+${me.phone}` : '',
+        premium: !!me.premium, // Premium envia arquivos de até 4 GB (comum: 2 GB)
+      },
+    });
+  }
+
+  async _dropClient() {
+    const c = this.client;
+    this.client = null;
+    this.channel = null;
+    this.messageCache.clear();
+    if (c) { try { await c.destroy(); } catch { /* já desconectado */ } }
+  }
+
+  /** Credenciais trocadas: recomeça do zero. */
+  async reset() {
+    this.cancelLogin();
+    await this._dropClient();
+    this._set({ state: 'idle', user: null, error: null });
+  }
+
+  async disconnect() { await this._dropClient(); }
+
+  _requireClient() {
+    if (!this.client) throw userError('O app não está conectado ao Telegram.', 'NOT_CONNECTED');
+    return this.client;
+  }
+
+  _apiCreds() {
+    const c = this.getConfig();
+    return { apiId: Number(c.apiId), apiHash: c.apiHash };
+  }
+
+  // ── Login por QR code ─────────────────────────────────────────────────────
+
+  cancelLogin() {
+    this.loginAbort?.abort();
+    this.loginAbort = null;
+    this.phoneLogin = null;
+  }
+
+  /**
+   * Entra escaneando um QR code com o celular (Telegram → Configurações → Dispositivos →
+   * Conectar dispositivo). onQr(url, expiresAt) é chamado a cada novo código.
+   * onPassword(hint) → Promise<string> quando a conta tem verificação em duas etapas.
+   */
+  async loginWithQr({ onQr, onPassword, onPasswordError }) {
+    const { Api } = lib();
+    await this.connect();
+    if (this.status.state === 'ready') return this.status.user;
+    const client = this._requireClient();
+    this.cancelLogin();
+    const ac = new AbortController();
+    this.loginAbort = ac;
+    const creds = this._apiCreds();
+
+    let scanned = false;
+    let wake = null;
+    const handler = (update) => {
+      if (update instanceof Api.UpdateLoginToken) { scanned = true; wake?.(); }
+    };
+    client.addEventHandler(handler);
+    ac.signal.addEventListener('abort', () => wake?.());
+
+    try {
+      let result;
+      for (;;) {
+        if (ac.signal.aborted) throw abortError();
+        result = await client.invoke(new Api.auth.ExportLoginToken({ ...creds, exceptIds: [] }));
+        if (result instanceof Api.auth.LoginTokenMigrateTo) {
+          await client._switchDC(result.dcId);
+          result = await client.invoke(new Api.auth.ImportLoginToken({ token: result.token }));
+        }
+        if (result instanceof Api.auth.LoginTokenSuccess) break;
+        if (scanned) continue; // escaneado: o próximo export devolve o sucesso
+        const url = `tg://login?token=${Buffer.from(result.token).toString('base64url')}`;
+        const expiresAt = result.expires * 1000;
+        onQr(url, expiresAt);
+        const waitMs = Math.max(5000, Math.min(expiresAt - Date.now() - 2000, 30000));
+        await new Promise((resolve) => { wake = resolve; setTimeout(resolve, waitMs); });
+        wake = null;
+      }
+      await this._afterLogin();
+      return this.status.user;
+    } catch (err) {
+      if (rawMessage(err).includes('SESSION_PASSWORD_NEEDED')) {
+        await this._passwordStep({ onPassword, onPasswordError, signal: ac.signal });
+        return this.status.user;
+      }
+      throw err;
+    } finally {
+      client.removeEventHandler(handler, undefined);
+      if (this.loginAbort === ac) this.loginAbort = null;
+    }
+  }
+
+  async _passwordStep({ onPassword, onPasswordError, signal }) {
+    const client = this._requireClient();
+    await client.signInWithPassword(this._apiCreds(), {
+      password: async (hint) => {
+        if (signal?.aborted) throw abortError();
+        const pw = await onPassword(hint || '');
+        if (!pw) throw abortError();
+        return pw;
+      },
+      onError: async (err) => {
+        if (signal?.aborted || /USER_CANCELED/.test(rawMessage(err))) return true;
+        onPasswordError?.(err);
+        return false; // pede a senha de novo
+      },
+    });
+    await this._afterLogin();
+  }
+
+  // ── Login por telefone ────────────────────────────────────────────────────
+
+  async sendPhoneCode(phone) {
+    await this.connect();
+    const client = this._requireClient();
+    const clean = String(phone).replace(/[^\d+]/g, '');
+    const r = await client.sendCode(this._apiCreds(), clean);
+    this.phoneLogin = { phone: clean, phoneCodeHash: r.phoneCodeHash };
+    return { viaApp: r.isCodeViaApp };
+  }
+
+  async signInWithCode(code, { onPassword, onPasswordError }) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    if (!this.phoneLogin) throw userError('Peça o código primeiro.', 'NO_CODE');
+    try {
+      await client.invoke(new Api.auth.SignIn({
+        phoneNumber: this.phoneLogin.phone,
+        phoneCodeHash: this.phoneLogin.phoneCodeHash,
+        phoneCode: String(code).replace(/\D/g, ''),
+      }));
+      await this._afterLogin();
+    } catch (err) {
+      if (!rawMessage(err).includes('SESSION_PASSWORD_NEEDED')) throw err;
+      const ac = new AbortController();
+      this.loginAbort = ac;
+      await this._passwordStep({ onPassword, onPasswordError, signal: ac.signal });
+    }
+    this.phoneLogin = null;
+    return this.status.user;
+  }
+
+  async logout() {
+    const { Api } = lib();
+    try { if (this.client) await this.client.invoke(new Api.auth.LogOut()); } catch { /* já saiu */ }
+    this.saveSession('');
+    await this._dropClient();
+    this.channelInfo = null;
+    this._set({ state: 'logged-out', user: null, error: null });
+  }
+
+  // ── Canal ────────────────────────────────────────────────────────────────
+
+  /** Canais e grupos da conta (para escolher o canal do catálogo). */
+  async listChannels() {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const dialogs = await client.getDialogs({ limit: 500 });
+    return dialogs
+      .filter((d) => d.entity instanceof Api.Channel)
+      .map((d) => this._describeChannel(d.entity))
+      .sort((a, b) => Number(b.isBroadcast) - Number(a.isBroadcast) || a.title.localeCompare(b.title, 'pt-BR'));
+  }
+
+  _describeChannel(ch) {
+    return {
+      id: String(ch.id),
+      title: ch.title || 'Sem nome',
+      isBroadcast: !!ch.broadcast,
+      isAdmin: !!(ch.creator || ch.adminRights),
+      canPost: !!(ch.creator || ch.adminRights?.postMessages || (!ch.broadcast && !ch.defaultBannedRights?.sendMedia)),
+      isPrivate: !ch.username,
+    };
+  }
+
+  /** Abre o canal pelo id. A "chave de acesso" é de cada conta, então é sempre buscada aqui. */
+  async useChannel(channelId) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    if (this.channel && String(this.channel.id) === String(channelId)) return this.channelInfo;
+    this.channel = null;
+    this.messageCache.clear();
+    const dialogs = await client.getDialogs({ limit: 500 });
+    const d = dialogs.find((x) => x.entity instanceof Api.Channel && String(x.entity.id) === String(channelId));
+    if (!d) throw userError('O canal não foi encontrado nesta conta. Confira se a conta participa do canal (e se o convite foi aceito).', 'CHANNEL_NOT_FOUND');
+    this.channel = d.entity;
+    this.channelInfo = this._describeChannel(d.entity);
+    return this.channelInfo;
+  }
+
+  _requireChannel() {
+    if (!this.channel) throw userError('Nenhum canal escolhido. Escolha o canal em Configurações.', 'NO_CHANNEL');
+    return this.channel;
+  }
+
+  async getMessage(id, { fresh = false } = {}) {
+    const cached = this.messageCache.get(id);
+    if (!fresh && cached && Date.now() - cached.at < MESSAGE_TTL_MS) return cached.msg;
+    const client = this._requireClient();
+    const [msg] = await client.getMessages(this._requireChannel(), { ids: [Number(id)] });
+    if (!msg || msg.className === 'MessageEmpty') {
+      this.messageCache.delete(id);
+      throw userError('A mensagem não existe mais no canal (pode ter sido apagada).', 'MESSAGE_NOT_FOUND');
+    }
+    this.messageCache.set(id, { msg, at: Date.now() });
+    return msg;
+  }
+
+  // ── Download (streaming) ─────────────────────────────────────────────────
+
+  /** Fonte de um arquivo para o servidor local e os downloads: tamanho, tipo e leitor de pedaços. */
+  async fileSource(messageId) {
+    const id = Number(messageId);
+    const msg = await this.getMessage(id);
+    const doc = msg.media?.document;
+    if (!doc) throw userError('Esta mensagem não tem um arquivo.', 'NOT_FILE');
+    return {
+      size: Number(doc.size),
+      mimeType: doc.mimeType || 'application/octet-stream',
+      fetchChunk: (offset, limit) => this.fetchChunk(id, offset, limit),
+    };
+  }
+
+  /** Um pedaço do arquivo de uma mensagem. Trata referência expirada, troca de servidor e pausas. */
+  async fetchChunk(messageId, offset, limit = CHUNK) {
+    const { Api, utils, errors } = lib();
+    const client = this._requireClient();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const msg = await this.getMessage(messageId, { fresh: attempt > 0 });
+      const info = utils.getFileInfo(msg.media);
+      let sender = await client.getSender(info.dcId);
+      try {
+        const req = new Api.upload.GetFile({ location: info.location, offset: require('big-integer')(offset), limit, precise: false });
+        let r;
+        try {
+          r = await client.invokeWithSender(req, sender);
+        } catch (err) {
+          if (err instanceof errors.FileMigrateError) {
+            sender = await client.getSender(err.newDc);
+            r = await client.invokeWithSender(req, sender);
+          } else throw err;
+        }
+        if (r instanceof Api.upload.FileCdnRedirect) throw userError('Este arquivo está num servidor CDN do Telegram, ainda não suportado.', 'CDN');
+        return Buffer.from(r.bytes);
+      } catch (err) {
+        const raw = rawMessage(err);
+        const wait = floodWaitSeconds(err);
+        if (/FILE_REFERENCE_(EXPIRED|INVALID)/.test(raw)) continue; // busca a mensagem de novo
+        if (wait && wait <= 60) { await sleep(wait * 1000); continue; }
+        if (/TIMEOUT|Not connected|disconnected/i.test(raw) && attempt < 3) { await sleep(800 * (attempt + 1)); continue; }
+        throw err;
+      }
+    }
+    throw userError('O Telegram não entregou o arquivo depois de várias tentativas.', 'DOWNLOAD_FAILED');
+  }
+
+  /** Baixa o arquivo inteiro de uma mensagem (arquivos pequenos). */
+  async downloadFile(messageId) { return this.downloadImage(messageId); }
+
+  /** Baixa uma imagem (capa) inteira. */
+  async downloadImage(messageId) {
+    const client = this._requireClient();
+    let msg = await this.getMessage(Number(messageId));
+    try {
+      return await client.downloadMedia(msg, {});
+    } catch (err) {
+      if (!/FILE_REFERENCE/.test(rawMessage(err))) throw err;
+      msg = await this.getMessage(Number(messageId), { fresh: true });
+      return client.downloadMedia(msg, {});
+    }
+  }
+
+  // ── Catálogo ─────────────────────────────────────────────────────────────
+
+  _isCatalogMessage(msg) {
+    return !!msg?.media?.document && fileNameOf(msg.media.document) === CATALOG_FILENAME;
+  }
+
+  /** Acha a mensagem do catálogo: primeiro a fixada; se não for ela, procura nos documentos do canal. */
+  async findCatalogMessage() {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    try {
+      const full = await client.invoke(new Api.channels.GetFullChannel({ channel }));
+      const pinned = full.fullChat.pinnedMsgId;
+      if (pinned) {
+        const msg = await this.getMessage(pinned, { fresh: true }).catch(() => null);
+        if (this._isCatalogMessage(msg)) return msg;
+      }
+    } catch { /* segue para a busca */ }
+    // Sem a fixação, procura entre os documentos do mais novo para o mais antigo. Num canal
+    // grande (cada legenda também é documento) o catálogo pode estar bem para trás.
+    for await (const m of client.iterMessages(channel, { limit: 5000, filter: new Api.InputMessagesFilterDocument() })) {
+      if (this._isCatalogMessage(m)) return m;
+    }
+    return null;
+  }
+
+  /** { data (Buffer), messageId, editDate } ou null se o canal ainda não tem catálogo. */
+  async readCatalog() {
+    const client = this._requireClient();
+    const msg = await this.findCatalogMessage();
+    if (!msg) return null;
+    this.messageCache.set(msg.id, { msg, at: Date.now() });
+    const buf = await client.downloadMedia(msg, {});
+    return { data: Buffer.from(buf), messageId: msg.id, editDate: msg.editDate || msg.date };
+  }
+
+  /** Data de edição da mensagem do catálogo (para o Player saber se mudou, sem baixar). */
+  async catalogStamp(messageId) {
+    const msg = await this.getMessage(messageId, { fresh: true });
+    if (!this._isCatalogMessage(msg)) return null;
+    return msg.editDate || msg.date;
+  }
+
+  // ── Escrita (só no Admin) ────────────────────────────────────────────────
+
+  /**
+   * Publica o catálogo. Tenta substituir o arquivo na mesma mensagem (mantém o número e a
+   * fixação); se não der, envia uma nova, fixa sem notificar e apaga a anterior.
+   */
+  async writeCatalog(data, caption, previousMessageId) {
+    const { CustomFile } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    const file = () => new CustomFile(CATALOG_FILENAME, buf.length, '', buf);
+    if (previousMessageId) {
+      try {
+        await client.editMessage(channel, { message: Number(previousMessageId), text: caption, file: file(), forceDocument: true });
+        this.messageCache.delete(Number(previousMessageId));
+        return Number(previousMessageId);
+      } catch (err) {
+        if (/CHAT_ADMIN_REQUIRED|CHAT_WRITE_FORBIDDEN|FLOOD_WAIT/.test(rawMessage(err))) throw err;
+        // mensagem apagada ou edição recusada: segue enviando uma nova
+      }
+    }
+    const msg = await client.sendFile(channel, { file: file(), caption, forceDocument: true, silent: true });
+    await this._pinQuietly(msg.id);
+    if (previousMessageId && Number(previousMessageId) !== msg.id) await this.deleteMessages([Number(previousMessageId)]).catch(() => {});
+    return msg.id;
+  }
+
+  async _pinQuietly(messageId) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    try {
+      const r = await client.invoke(new Api.messages.UpdatePinnedMessage({ peer: this._requireChannel(), id: messageId, silent: true }));
+      // No canal, fixar cria uma mensagem de serviço ("fixou uma mensagem"): apaga para não poluir
+      const service = (r?.updates || [])
+        .map((u) => u.message)
+        .filter((m) => m && m.className === 'MessageService')
+        .map((m) => m.id);
+      if (service.length) await this.deleteMessages(service).catch(() => {});
+    } catch { /* sem fixar, a busca por documento ainda encontra o catálogo */ }
+  }
+
+  /**
+   * Envia um arquivo do computador como documento (PDF, EPUB, CBZ…), com progresso e a
+   * capa como miniatura (thumbPath: JPEG de até 320 px). Devolve { messageId, size, mimeType, name }.
+   */
+  async sendFile(filePath, { caption, fileName, mimeType, thumbPath, onProgress, signal }) {
+    const { CustomFile } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    const progressCallback = (fraction) => onProgress?.({ fraction: Math.min(1, Number(fraction) || 0) });
+    if (signal) {
+      if (signal.aborted) throw abortError();
+      signal.addEventListener('abort', () => { progressCallback.isCanceled = true; }, { once: true });
+    }
+    const size = require('fs').statSync(filePath).size;
+    const name = fileName || require('path').basename(filePath);
+    const msg = await client.sendFile(channel, {
+      file: new CustomFile(name, size, filePath),
+      caption,
+      thumb: thumbPath || undefined,
+      forceDocument: true,
+      workers: 4,
+      silent: true,
+      progressCallback,
+    });
+    if (signal?.aborted) { await this.deleteMessages([msg.id]).catch(() => {}); throw abortError(); }
+    const doc = msg.media?.document;
+    return { messageId: msg.id, size: Number(doc?.size || size), mimeType: doc?.mimeType || mimeType || 'application/octet-stream', name };
+  }
+
+  /** Envia uma imagem (capa) como foto. */
+  async sendPhoto(fileOrBuffer, caption) {
+    const { CustomFile } = lib();
+    const client = this._requireClient();
+    const file = Buffer.isBuffer(fileOrBuffer) ? new CustomFile('capa.jpg', fileOrBuffer.length, '', fileOrBuffer) : fileOrBuffer;
+    const msg = await client.sendFile(this._requireChannel(), { file, caption, silent: true, forceDocument: false });
+    return { messageId: msg.id };
+  }
+
+  /** Envia um arquivo como documento (ex.: legenda .vtt). */
+  async sendDocument(buffer, fileName, caption) {
+    const { CustomFile } = lib();
+    const client = this._requireClient();
+    const msg = await client.sendFile(this._requireChannel(), { file: new CustomFile(fileName, buffer.length, '', buffer), caption, forceDocument: true, silent: true });
+    return { messageId: msg.id };
+  }
+
+  async editCaption(messageId, caption) {
+    const client = this._requireClient();
+    try { await client.editMessage(this._requireChannel(), { message: Number(messageId), text: caption }); } catch (err) {
+      if (!/MESSAGE_NOT_MODIFIED/.test(rawMessage(err))) throw err;
+    }
+  }
+
+  async deleteMessages(ids) {
+    if (!ids.length) return;
+    const client = this._requireClient();
+    await client.deleteMessages(this._requireChannel(), ids.map(Number), { revoke: true });
+    ids.forEach((id) => this.messageCache.delete(Number(id)));
+  }
+}
+
+module.exports = { TelegramService, CATALOG_FILENAME };

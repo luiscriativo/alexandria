@@ -1,0 +1,109 @@
+// Formato dos dados do Alexandria — o "contrato" entre o Admin (que escreve) e o leitor (que lê).
+//
+// O catálogo inteiro é um único arquivo alexandria-catalogo.json.gz guardado numa mensagem
+// fixada do canal do Telegram. Cada obra (uma HQ, um livro) é um arquivo enviado como
+// documento no mesmo canal, mais uma foto com a capa; o catálogo guarda o número dessas
+// mensagens (messageId).
+//
+// Regras de evolução:
+//  - Campo novo opcional → não precisa mudar SCHEMA_VERSION (apps antigos ignoram).
+//  - Mudança que apps antigos não entenderiam → SCHEMA_VERSION + 1 e migração em catalog.js.
+'use strict';
+
+const { z } = require('zod');
+const { FORMATS } = require('./formats');
+
+const SCHEMA_VERSION = 1;
+
+const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'data inválida');
+const text = (max) => z.string().trim().max(max);
+
+/** Tipos de obra. */
+const KINDS = ['comic', 'manga', 'book', 'magazine'];
+const KIND_LABEL = { comic: 'HQ', manga: 'Mangá', book: 'Livro', magazine: 'Revista' };
+
+/** De onde veio cada dado (mostrado no Admin; o leitor ignora). */
+const META_SOURCES = ['file', 'filename', 'comicinfo', 'googlebooks', 'openlibrary', 'claude', 'manual'];
+
+// Mensagem do canal com um arquivo
+const FileRef = z.object({
+  messageId: z.number().int().positive(),
+  size: z.number().int().nonnegative().default(0),
+  mimeType: z.string().max(120).default('application/octet-stream'),
+  name: text(300).default(''),
+});
+
+// Mensagem do canal com uma imagem (capa)
+const ImageRef = z.object({
+  messageId: z.number().int().positive(),
+  width: z.number().int().nonnegative().default(0),
+  height: z.number().int().nonnegative().default(0),
+});
+
+const names = z.array(text(160)).max(40).default([]);
+
+const Work = z.object({
+  id: z.string().min(1),
+  kind: z.enum(KINDS),
+  format: z.enum(FORMATS),
+  title: text(300).min(1, 'o título é obrigatório'),
+  originalTitle: text(300).default(''),
+  // Série / coleção e a posição nela ("12", "12A", "Anual 3", "Especial")
+  series: text(200).default(''),
+  number: text(24).default(''),
+  volume: z.number().int().min(0).max(9999).nullable().default(null),
+  authors: names,      // roteiro / autoria
+  artists: names,      // desenho, arte-final, cores
+  translators: names,
+  publisher: text(160).default(''),
+  year: z.number().int().min(1450).max(2100).nullable().default(null),
+  month: z.number().int().min(1).max(12).nullable().default(null),
+  language: text(16).default(''), // ISO 639-1 ("pt", "en")
+  isbn: text(20).default(''),
+  category: text(80).default(''), // gênero principal ("Faroeste", "Ficção científica")
+  tags: z.array(text(60)).max(20).default([]),
+  description: text(5000).default(''),
+  // Leitura da direita para a esquerda (mangá)
+  rtl: z.boolean().default(false),
+  pages: z.number().int().nonnegative().default(0),
+  cover: ImageRef.nullable().default(null),
+  // null enquanto o arquivo ainda não chegou ao canal
+  file: FileRef.nullable().default(null),
+  // Links de referência (página da obra em um banco de dados, editora…)
+  links: z.array(z.string().url().max(500)).max(8).default([]),
+  // Origem de cada campo (só informativo)
+  sources: z.record(z.string(), z.enum(META_SOURCES)).default({}),
+  // Nome do arquivo original e impressão digital (o Admin usa para não enviar duas vezes)
+  sourceName: text(500).default(''),
+  fingerprint: text(80).default(''),
+  addedAt: isoDate,
+  updatedAt: isoDate,
+});
+
+// Descrição de uma série (opcional; as séries em si vêm do campo "series" das obras)
+const SeriesInfo = z.object({
+  name: text(200).min(1),
+  description: text(3000).default(''),
+  publisher: text(160).default(''),
+});
+
+const Catalog = z.object({
+  schemaVersion: z.number().int().positive(),
+  // Aumenta a cada publicação: o Admin usa para perceber que o catálogo mudou em outro lugar
+  revision: z.number().int().nonnegative().default(0),
+  updatedAt: isoDate,
+  works: z.array(z.unknown()).default([]), // validadas uma a uma em catalog.js
+  series: z.array(z.unknown()).default([]),
+});
+
+// Arquivo que o Admin exporta para configurar o leitor sem digitar nada
+const SetupFile = z.object({
+  kind: z.literal('alexandria-setup'),
+  version: z.literal(1),
+  apiId: z.number().int().positive(),
+  apiHash: z.string().regex(/^[0-9a-f]{32}$/i, 'api_hash inválido'),
+  channelId: z.string().regex(/^-?\d+$/),
+  channelTitle: z.string().default(''),
+});
+
+module.exports = { SCHEMA_VERSION, KINDS, KIND_LABEL, META_SOURCES, FileRef, ImageRef, Work, SeriesInfo, Catalog, SetupFile };

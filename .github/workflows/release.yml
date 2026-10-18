@@ -1,0 +1,345 @@
+# Release do Pergamus + Pergamus Admin
+#
+# Como lançar uma versão (um clique, nada a fazer no computador):
+#   Actions → Release → Run workflow → escolha o tipo de versão → Run workflow
+#     patch  1.0.0 → 1.0.1   só correções
+#     minor  1.0.0 → 1.1.0   funcionalidades novas
+#     major  1.0.0 → 2.0.0   mudança grande
+#     teste  só confere que os instaladores são gerados (nada é guardado nem publicado)
+# O workflow checa o código, gera os instaladores dos DOIS apps em cada sistema e, só se
+# tudo passar, grava a versão nova nos package.json (commit "Versão X.Y.Z" na main), cria a
+# tag e publica a release — os apps instalados já veem a atualização.
+# Desmarcando "Publicar", a release fica como rascunho para revisar antes.
+# Depois, no GitKraken/VS Code, faça Pull para trazer o commit da versão.
+#
+# Também funciona enviando uma tag (versão já atualizada nos package.json):
+#   git tag v1.0.0 && git push origin v1.0.0   → cria um rascunho
+#
+# Caminho dos arquivos (sem usar a cota de artefatos do Actions, que enche com instaladores
+# de ~2-3 GB por versão): a Checagem cria a release em RASCUNHO (invisível para os apps),
+# cada máquina envia seus instaladores direto para ele, e o job Release junta os
+# latest*.yml, grava a versão e publica. Se uma máquina falhar, "Re-run failed jobs"
+# refaz só ela (o rascunho e o que as outras enviaram continuam lá).
+# Nenhum arquivo vai para a cota de artefatos do Actions (nem no modo "teste", que só
+# confere se tudo compila e empacota).
+#
+# Os dois apps saem na mesma release e com a mesma versão:
+#   Pergamus-<versão>-<sistema>-<arquitetura>        (latest*.yml → atualização do Pergamus)
+#   PergamusAdmin-<versão>-<sistema>-<arquitetura>   (admin*.yml  → atualização do Admin)
+# O Admin não tem build Windows ARM: o ffmpeg-static não tem binário para ele.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Tipo de versão (patch = correções, minor = novidades, major = mudança grande, teste = só builds)'
+        type: choice
+        options: [patch, minor, major, teste]
+        default: patch
+      publicar:
+        description: 'Publicar direto (desmarque para deixar como rascunho e revisar antes)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Versão
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Calcular a versão
+        env:
+          BUMP: ${{ inputs.versao }}
+        run: |
+          CURRENT="$(node -p "require('./player/package.json').version")"
+          ADMIN="$(node -p "require('./admin/package.json').version")"
+          if [ "$CURRENT" != "$ADMIN" ]; then
+            echo "::error::player/package.json ($CURRENT) e admin/package.json ($ADMIN) estão com versões diferentes."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "v$CURRENT" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::A tag $GITHUB_REF_NAME não bate com a versão dos package.json (v$CURRENT)."
+              exit 1
+            fi
+            VERSION="$CURRENT"; RELEASE=true
+          elif [ "$BUMP" = "teste" ]; then
+            VERSION="$CURRENT"; RELEASE=false
+          else
+            if [ "$GITHUB_REF_NAME" != "main" ]; then
+              echo "::error::Lance versões a partir da branch main (o run foi em $GITHUB_REF_NAME)."
+              exit 1
+            fi
+            VERSION="$(npx --yes semver@7 -i "$BUMP" "$CURRENT")"; RELEASE=true
+            if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+              echo "::error::A tag v$VERSION já existe no GitHub."
+              exit 1
+            fi
+          fi
+          echo "Versão: $CURRENT → $VERSION (release: $RELEASE)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Checagem
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # criar o rascunho da release
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: v${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - run: npm ci && npm ci --prefix player && npm ci --prefix admin
+      - name: Sintaxe
+        run: npm run check
+      - name: Testes
+        run: npm test
+      - name: Rascunho da release
+        # Só depois dos testes passarem. Um rascunho que sobrou de um run que falhou é
+        # apagado e recriado vazio; uma release já publicada com esta versão é erro.
+        if: needs.prepare.outputs.release == 'true'
+        run: |
+          if gh release view "$TAG" --json isDraft -q .isDraft > "$RUNNER_TEMP/draft" 2>/dev/null; then
+            if [ "$(cat "$RUNNER_TEMP/draft")" = "true" ]; then
+              echo "Rascunho anterior de $TAG encontrado: apagando para recomeçar"
+              gh release delete "$TAG" --yes
+            else
+              echo "::error::A release $TAG já está publicada."
+              exit 1
+            fi
+          fi
+          gh release create "$TAG" --draft --title "Pergamus $VERSION" --notes "Gerando os instaladores…"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: [prepare, check]
+    runs-on: ${{ matrix.os }}
+    # Dois apps por máquina (~15 min); se a máquina do GitHub travar, falha logo
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: mac-arm64
+            os: macos-15
+            args: --mac dmg --arm64
+            admin: --mac dmg --arm64
+          - name: mac-x64
+            os: macos-15-intel
+            args: --mac dmg --x64
+            admin: --mac dmg --x64
+          - name: win-x64
+            os: windows-latest
+            args: --win nsis portable --x64
+            admin: --win nsis portable --x64
+          - name: win-arm64
+            os: windows-11-arm
+            args: --win nsis --arm64
+            admin: ''
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux AppImage deb rpm --x64
+            admin: --linux AppImage deb rpm --x64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            args: --linux AppImage deb rpm --arm64
+            admin: --linux AppImage deb rpm --arm64
+    permissions:
+      contents: write # enviar os instaladores para o rascunho da release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      # Sem certificado: o macOS recebe assinatura ad-hoc (build/adhoc-sign.js).
+      # Com um Developer ID, configure CSC_LINK / CSC_KEY_PASSWORD como secrets e remova esta linha.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - name: Dependências do Linux
+        # rpm: para gerar o .rpm. Na máquina ARM o electron-builder não tem o fpm
+        # (ferramenta do .deb/.rpm) pronto para baixar: usa o instalado aqui.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q rpm libarchive-tools
+          if [ "$(uname -m)" = "aarch64" ]; then
+            sudo apt-get install -y -q ruby ruby-dev build-essential
+            sudo gem install --no-document fpm
+            echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+          fi
+      - name: Instalar dependências
+        # Limite + uma nova tentativa: travamentos de rede no npm ci acontecem nas máquinas do GitHub
+        timeout-minutes: 15
+        run: |
+          npm ci --prefix player || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix player)
+          if [ -n "${{ matrix.admin }}" ]; then
+            npm ci --prefix admin || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix admin)
+          fi
+      - name: Versão ${{ needs.prepare.outputs.version }}
+        # Só nesta máquina: o commit da versão é feito no fim, se tudo passar
+        run: |
+          (cd player && npm version ${{ needs.prepare.outputs.version }} --no-git-tag-version --allow-same-version)
+          (cd admin && npm version ${{ needs.prepare.outputs.version }} --no-git-tag-version --allow-same-version)
+      - name: Copiar o código comum (shared/)
+        run: node scripts/sync-shared.js
+      - name: Empacotar o Pergamus
+        working-directory: player
+        run: npx electron-builder ${{ matrix.args }} --publish never
+      - name: Empacotar o Pergamus Admin
+        if: matrix.admin != ''
+        working-directory: admin
+        run: npx electron-builder ${{ matrix.admin }} --publish never
+      - name: Enviar para o rascunho da release
+        # Direto para a release (sem passar pela cota de artefatos). Os latest*.yml têm o
+        # mesmo nome em máquinas diferentes (ex.: latest-mac.yml no Mac Intel e no M1), então
+        # vão com o prefixo "meta--<máquina>--" e o job Release junta e apaga esses arquivos.
+        if: needs.prepare.outputs.release == 'true'
+        run: |
+          shopt -s nullglob
+          # .blockmap só do Windows: é o que permite baixar só a diferença na atualização
+          files=(player/dist/*.exe player/dist/*.exe.blockmap player/dist/*.dmg player/dist/*.AppImage player/dist/*.deb player/dist/*.rpm
+                 admin/dist/*.exe admin/dist/*.exe.blockmap admin/dist/*.dmg admin/dist/*.AppImage admin/dist/*.deb admin/dist/*.rpm)
+          infos=(player/dist/latest*.yml admin/dist/admin*.yml)
+          if [ ${#files[@]} -eq 0 ] || [ ${#infos[@]} -eq 0 ]; then
+            echo "::error::Nenhum instalador ou arquivo de atualização foi gerado nesta máquina."
+            exit 1
+          fi
+          meta="$RUNNER_TEMP/meta"; mkdir -p "$meta"
+          for f in "${infos[@]}"; do cp "$f" "$meta/meta--${{ matrix.name }}--$(basename "$f")"; done
+          # Somas SHA-256 (com Node: o sha256sum não existe em todas as máquinas)
+          node -e "const c=require('crypto'),fs=require('fs'),p=require('path');for(const f of process.argv.slice(1))console.log(c.createHash('sha256').update(fs.readFileSync(f)).digest('hex')+'  '+p.basename(f))" "${files[@]}" > "$meta/meta--${{ matrix.name }}--SHA256SUMS.txt"
+          printf '%s\n' "${files[@]}" "$meta"/*
+          # Até 3 tentativas: a rede das máquinas do GitHub às vezes falha no meio de um envio grande
+          for i in 1 2 3; do
+            if gh release upload "$TAG" "${files[@]}" "$meta"/* --clobber; then exit 0; fi
+            echo "::warning::O envio falhou (tentativa $i de 3)"
+            sleep 20
+          done
+          exit 1
+
+  release:
+    name: Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Juntar os arquivos de atualização
+        # Baixa do rascunho só os arquivos pequenos de cada máquina (latest*.yml e somas)
+        run: |
+          gh release download "$TAG" --pattern 'meta--*' --dir "$RUNNER_TEMP/meta"
+          for f in "$RUNNER_TEMP"/meta/meta--*; do
+            n="$(basename "$f")"; n="${n#meta--}"; machine="${n%%--*}"; orig="${n#*--}"
+            mkdir -p "builds/$machine"; cp "$f" "builds/$machine/$orig"
+          done
+          gh release view "$TAG" --json assets -q '.assets[].name' | grep -v '^meta--' > "$RUNNER_TEMP/assets.txt"
+          echo "Instaladores no rascunho: $(wc -l < "$RUNNER_TEMP/assets.txt")"
+          npm install --prefix "$RUNNER_TEMP/yaml" --no-save --no-package-lock js-yaml@4
+          NODE_PATH="$RUNNER_TEMP/yaml/node_modules" node scripts/merge-update-info.cjs --assets "$RUNNER_TEMP/assets.txt" builds "$RUNNER_TEMP/release"
+          rm -f "$RUNNER_TEMP/release/SHA256SUMS.txt"
+          cat builds/*/SHA256SUMS.txt | sort -k2 -u > "$RUNNER_TEMP/release/SHA256SUMS.txt"
+      - name: Somas de verificação e tabela de downloads
+        run: |
+          cd "$RUNNER_TEMP/release"
+          V="$VERSION"; R="https://github.com/${GITHUB_REPOSITORY}/releases/download/v$V"; A="Pergamus"; B="PergamusAdmin"
+          {
+            # Novidades da versão (opcional): .github/NOVIDADES.md, usado só se a primeira linha
+            # citar esta versão — assim um texto antigo nunca sai na release errada
+            N="$GITHUB_WORKSPACE/.github/NOVIDADES.md"
+            if [ -f "$N" ] && head -n 1 "$N" | grep -qF "$V"; then cat "$N"; echo; echo "---"; echo; echo "# ⬇️ Downloads"; echo
+            elif [ -f "$N" ]; then echo "::warning::.github/NOVIDADES.md não cita a versão $V na primeira linha: a release sai sem a seção de novidades." >&2; fi
+            echo "## 📚 Pergamus — para estudar"
+            echo
+            echo "| Sistema | Arquivo |"
+            echo "|---|---|"
+            echo "| **Windows** (a maioria dos PCs) | [$A-$V-win-x64-setup.exe]($R/$A-$V-win-x64-setup.exe) · [portátil]($R/$A-$V-win-x64-portable.exe) |"
+            echo "| **Windows on ARM** | [$A-$V-win-arm64-setup.exe]($R/$A-$V-win-arm64-setup.exe) |"
+            echo "| **macOS** Apple Silicon (M1 ou mais novo) | [$A-$V-mac-arm64.dmg]($R/$A-$V-mac-arm64.dmg) |"
+            echo "| **macOS** Intel | [$A-$V-mac-x64.dmg]($R/$A-$V-mac-x64.dmg) |"
+            echo "| **Linux** x64 | [AppImage]($R/$A-$V-linux-x86_64.AppImage) · [.deb]($R/$A-$V-linux-amd64.deb) · [.rpm]($R/$A-$V-linux-x86_64.rpm) |"
+            echo "| **Linux** ARM | [AppImage]($R/$A-$V-linux-arm64.AppImage) · [.deb]($R/$A-$V-linux-arm64.deb) · [.rpm]($R/$A-$V-linux-aarch64.rpm) |"
+            echo
+            echo "## 🗂️ Pergamus Admin — para cadastrar os cursos"
+            echo
+            echo "| Sistema | Arquivo |"
+            echo "|---|---|"
+            echo "| **Windows** | [$B-$V-win-x64-setup.exe]($R/$B-$V-win-x64-setup.exe) · [portátil]($R/$B-$V-win-x64-portable.exe) |"
+            echo "| **macOS** Apple Silicon | [$B-$V-mac-arm64.dmg]($R/$B-$V-mac-arm64.dmg) |"
+            echo "| **macOS** Intel | [$B-$V-mac-x64.dmg]($R/$B-$V-mac-x64.dmg) |"
+            echo "| **Linux** x64 | [AppImage]($R/$B-$V-linux-x86_64.AppImage) · [.deb]($R/$B-$V-linux-amd64.deb) · [.rpm]($R/$B-$V-linux-x86_64.rpm) |"
+            echo "| **Linux** ARM | [AppImage]($R/$B-$V-linux-arm64.AppImage) · [.deb]($R/$B-$V-linux-arm64.deb) · [.rpm]($R/$B-$V-linux-aarch64.rpm) |"
+            echo
+            echo "**Já usa?** Os apps avisam sozinhos sobre esta versão: no Windows (e no AppImage) ela é baixada e instalada pelo próprio app; no Mac e nos pacotes .deb/.rpm o aviso abre esta página."
+            echo
+            echo "macOS: os apps não são notarizados — na primeira vez, clique com o botão direito → **Abrir**. Windows: o SmartScreen pode pedir confirmação (**Mais informações → Executar assim mesmo**). Somas SHA-256: \`SHA256SUMS.txt\`."
+            echo
+          } > "$RUNNER_TEMP/notes.md"
+          ls -la
+      - name: Gravar a versão (commit + tag)
+        # Run workflow: grava a versão nova na main e cria a tag, juntos (--atomic).
+        # Se a main recebeu commits durante o run, o push falha e nada é gravado:
+        # é só rodar de novo. Push com o token do workflow não dispara outro run.
+        if: github.ref_type != 'tag'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          (cd player && npm version "$VERSION" --no-git-tag-version --allow-same-version)
+          (cd admin && npm version "$VERSION" --no-git-tag-version --allow-same-version)
+          git commit -am "Versão $VERSION"
+          git tag "$TAG"
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+      - name: Completar a release
+        # Ainda em rascunho: os apps instalados só a enxergam completa, depois de publicada
+        run: |
+          gh release upload "$TAG" "$RUNNER_TEMP"/release/* --clobber
+          for a in $(gh release view "$TAG" --json assets -q '.assets[].name' | grep '^meta--'); do
+            gh release delete-asset "$TAG" "$a" --yes
+          done
+          # Lista de mudanças gerada pelo GitHub (link "Full Changelog"), depois das novidades e downloads
+          gen="$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -q .body 2>/dev/null || true)"
+          { cat "$RUNNER_TEMP/notes.md"; if [ -n "$gen" ]; then echo; echo "$gen"; fi; } > "$RUNNER_TEMP/notes-full.md"
+          gh release edit "$TAG" --title "Pergamus $VERSION" --notes-file "$RUNNER_TEMP/notes-full.md"
+      - name: Publicar
+        if: github.ref_type != 'tag' && inputs.publicar
+        run: gh release edit "$TAG" --draft=false --latest

@@ -1,0 +1,45 @@
+{
+  "name": "alexandria-admin",
+  "productName": "Alexandria Admin",
+  "description": "Catalogação de HQs e livros num canal privado do Telegram, com metadados automáticos e sugestões do Claude.",
+  "version": "0.1.0",
+  "main": "src/main/index.js",
+  "author": {
+    "name": "Luis Criativo",
+    "email": "luiscriativo@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/luiscriativo/alexandria",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luiscriativo/alexandria.git"
+  },
+  "scripts": {
+    "sync": "node ../scripts/sync-shared.js admin",
+    "prestart": "npm run sync",
+    "start": "electron .",
+    "demo": "npm run sync && electron . --user-data=../demo-data/admin-profile --demo=../demo-data",
+    "pretest": "npm run sync",
+    "test": "node --test \"test/*.test.js\"",
+    "predist": "npm run sync",
+    "dist": "electron-builder --publish never",
+    "dist:win": "npm run sync && electron-builder --win nsis portable --x64 --publish never",
+    "dist:mac": "npm run sync && electron-builder --mac dmg --publish never",
+    "dist:linux": "npm run sync && electron-builder --linux AppImage deb rpm --publish never"
+  },
+  "dependencies": {
+    "7z-wasm": "^1.2.0",
+    "big-integer": "^1.6.52",
+    "electron-updater": "^6.8.9",
+    "node-unrar-js": "^2.0.2",
+    "pdfjs-dist": "^6.4.299",
+    "qrcode": "^1.5.4",
+    "telegram": "^2.26.22",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "^44.9.0",
+    "electron-builder": "^26.15.3"
+  }
+}

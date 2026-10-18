@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+// Copia a pasta shared/ para dentro de cada app (reader/ e admin/), junto com o script
+// de assinatura do Mac e a licença (em <app>/build/).
+//
+// Cada app é empacotado sozinho, sem acesso a pastas de fora dele; por isso o código comum
+// é copiado para src/main/shared e src/renderer/shared antes de rodar, testar ou empacotar.
+// As cópias são ignoradas pelo git — edite sempre os arquivos em shared/.
+//
+// Os módulos sem require() listados em ESM_FROM_MAIN também ganham uma versão em módulo ES
+// para a interface (que não usa require).
+//
+// Uso: node scripts/sync-shared.js [reader|admin]   (sem argumento: os dois)
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const root = path.join(__dirname, '..');
+const shared = path.join(root, 'shared');
+const ESM_FROM_MAIN = ['format.js', 'catalog-view.js'];
+const NOTE = 'Pasta gerada automaticamente por scripts/sync-shared.js a partir de shared/.\nNão edite aqui: as mudanças seriam apagadas. Edite em shared/ na raiz do projeto.\n';
+
+function copyDir(from, to) {
+  fs.rmSync(to, { recursive: true, force: true, maxRetries: 3 });
+  fs.mkdirSync(to, { recursive: true });
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name);
+    const b = path.join(to, e.name);
+    if (e.isDirectory()) copyDir(a, b); else fs.copyFileSync(a, b);
+  }
+  fs.writeFileSync(path.join(to, 'LEIA-ME.txt'), NOTE);
+}
+
+function toEsm(src, name) {
+  if (/\brequire\(\s*['"]/.test(src)) throw new Error(`${name} não pode usar require() (é convertido para módulo ES)`);
+  const m = /module\.exports\s*=\s*\{([\s\S]*?)\};?\s*$/.exec(src);
+  if (!m) throw new Error(`${name}: module.exports = { ... } não encontrado no fim do arquivo`);
+  return `// Gerado a partir de shared/main/${name} — não edite.\n${src.slice(0, m.index).replace(/^'use strict';\n/m, '')}export {${m[1]}};\n`;
+}
+
+function sync(appName) {
+  const appDir = path.join(root, appName);
+  if (!fs.existsSync(appDir)) throw new Error(`Pasta ${appName}/ não encontrada`);
+  copyDir(path.join(shared, 'main'), path.join(appDir, 'src', 'main', 'shared'));
+  const rDir = path.join(appDir, 'src', 'renderer', 'shared');
+  copyDir(path.join(shared, 'renderer'), rDir);
+  for (const f of ESM_FROM_MAIN) {
+    fs.writeFileSync(path.join(rDir, f), toEsm(fs.readFileSync(path.join(shared, 'main', f), 'utf8'), f));
+  }
+  // O electron-builder só aceita arquivos de dentro da pasta do app
+  fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'scripts', 'adhoc-sign.js'), path.join(appDir, 'build', 'adhoc-sign.js'));
+  fs.copyFileSync(path.join(root, 'LICENSE'), path.join(appDir, 'build', 'LICENSE.txt'));
+}
+
+if (require.main === module) {
+  const which = process.argv[2];
+  const apps = which ? [which] : ['reader', 'admin'];
+  for (const a of apps) sync(a);
+  console.log(`✓ shared/ copiado para ${apps.join(' e ')}`);
+}
+
+module.exports = { toEsm };

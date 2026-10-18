@@ -1,0 +1,12 @@
+Fontes embutidas no Alexandria (subconjuntos latinos, formato WOFF2):
+
+- Geist e Geist Mono — Copyright 2024 The Geist Project Authors
+  (https://github.com/vercel/geist-font)
+- Newsreader — Copyright 2020 The Newsreader Project Authors
+  (https://github.com/productiontype/Newsreader), via Fontsource
+
+Todas licenciadas sob a SIL Open Font License, versão 1.1:
+https://openfontlicense.org/open-font-license-official-text/
+
+Podem ser usadas, embutidas e redistribuídas junto com o app; não podem ser vendidas
+sozinhas. Os nomes reservados das fontes não foram alterados.

@@ -1,0 +1,1 @@
+foliate-js (https://github.com/johnfactotum/foliate-js), MIT. Copiado sem alterações do commit em VERSION.txt, sem o pdf.js e a pasta vendor/pdfjs (o Alexandria usa o pdfjs-dist do npm).
