@@ -22,6 +22,7 @@ setNavigate(async (name, params = {}) => {
   S.view = { name, params };
   renderContent();
   root.querySelector('.a-scroll')?.scrollTo(0, 0);
+  if (name === 'import' && S.tg?.state === 'ready') api.limits(); // relê o Premium (no máximo a cada 5 min)
   return true;
 });
 
@@ -54,7 +55,7 @@ function rail() {
     h('button.r', { title: `${label}${st.revision ? ` · revisão ${st.revision}` : ''}`, onclick: () => go('diagnostics') }, h(`span.led.${led}`)),
     item('diagnostics', 'Diagnóstico', 'stethoscope'),
     item('settings', 'Configurações', 'settings'),
-    u ? h('div.rail-av', { title: `${u.name} · ${S.tg?.channel?.title || S.tg?.channelTitle || 'sem canal'}`, style: { background: colorFor(u.name) } }, initials(u.name)) : null);
+    u ? h('div.rail-av', { title: `${u.name}${u.premium ? ' (Premium)' : ''} · ${S.tg?.channel?.title || S.tg?.channelTitle || 'sem canal'}`, style: { background: colorFor(u.name) } }, initials(u.name)) : null);
 }
 
 function bannersEl() {
@@ -451,7 +452,11 @@ function settingsTelegram() {
         if (!(await confirmDialog({ title: 'Sair desta conta?', message: 'Para publicar de novo, será preciso entrar outra vez. A fila de envio fica parada até lá.', confirmLabel: 'Sair', danger: true }))) return;
         await api.tg.logout();
       },
-    })));
+    })),
+    h('div.card', setting('Tamanho máximo por arquivo', st.user?.premium
+      ? 'Sua conta é Premium: o Telegram aceita arquivos de até 4 GB.'
+      : 'Conta comum: até 2 GB por arquivo. Se você assinar o Telegram Premium, o limite sobe para 4 GB — o app percebe sozinho.',
+    h(`span.badge.${st.user?.premium ? 'signal' : 'outline'}`, st.user?.premium ? icon('star') : null, st.user?.premium ? '4 GB' : '2 GB'))));
     sec.append(h('h2', 'Canal do acervo'), h('div.card.pad', channelPicker({ selectedId: st.channelId, requireAdmin: true, onSelected: () => {} }).el));
     sec.append(h('h2', 'Configurar o Alexandria (leitor)'), h('div.card.pad.col', { style: { gap: '10px' } },
       h('p.muted', 'Gere um arquivo com as credenciais e o canal para abrir no Alexandria de outro computador (ou de outra pessoa): lá é só escolher "Usar arquivo de configuração". Guarde-o com cuidado — ele dá acesso ao canal para quem entrar com uma conta que participa dele.'),
@@ -622,7 +627,7 @@ async function boot() {
     S.tg = st;
     if (welcomeStep) { if (welcomeStep === 'login' && st.state === 'ready') advanceWelcome(); return; }
     if (needsWelcome()) { render(); return; }
-    if (before?.state !== st.state || before?.channel?.id !== st.channel?.id || before?.channelError !== st.channelError) render();
+    if (before?.state !== st.state || before?.channel?.id !== st.channel?.id || before?.channelError !== st.channelError || !!before?.user?.premium !== !!st.user?.premium) render();
     else refreshRail();
   });
   api.on('catalog', (c) => {
@@ -685,6 +690,8 @@ async function boot() {
 
   if (S.info.dev) window.__admin = { S, go, select, render };
   render();
+  // Confere de vez em quando se a conta virou (ou deixou de ser) Premium: muda o limite por arquivo
+  setInterval(() => { if (S.tg?.state === 'ready') api.limits(); }, 15 * 60 * 1000);
 }
 
 boot();

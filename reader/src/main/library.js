@@ -117,8 +117,8 @@ class ReadingCache extends EventEmitter {
     if (!work?.file) return Promise.reject(Object.assign(new Error('Esta obra ainda não chegou ao canal.'), { friendly: true }));
     const p = this.pathFor(work);
     if (this.isCached(work)) {
-      const now = new Date();
-      fs.utimes(p, now, now, () => {});
+      // Marca como lida agora (a limpeza apaga primeiro as lidas há mais tempo)
+      try { const now = new Date(); fs.utimesSync(p, now, now); } catch { /* só a ordem da limpeza muda */ }
       return Promise.resolve(p);
     }
     const id = Number(work.file.messageId);

@@ -34,8 +34,9 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler o nº X" para seguir de onde parou. "Baixar a série" leva todas de uma vez.
 - **Página da obra** com capa grande, sinopse, autores e editora clicáveis (viram filtro) e o progresso.
 - **Minha estante**: lendo agora, lidas e próximas da série.
-- **Tema** papel (claro), escuro ou automático, em Configurações › Geral.
-- **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`.
+- **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`. A tela **Downloads** mostra o que está baixando (com a capa), o que já foi baixado e as cópias guardadas para leitura, com o espaço usado.
+- **Configurações** numa página só: tema **papel, tinta (escuro) ou automático** escolhido pela amostra, um cartão por tipo de obra (HQs, PDFs e livros) com o jeito de ler, conta e canal, espaço em disco.
+- **Diagnóstico** com o caminho que a obra faz (internet → Telegram → acervo → este computador) e um botão para corrigir cada problema.
 
 | HQs em capas | Página de uma série |
 |---|---|
@@ -44,6 +45,10 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 | Tema escuro | Primeiro acesso |
 |---|---|
 | ![Tema escuro](docs/screenshots/leitor-escuro.png) | ![Boas-vindas](docs/screenshots/leitor-boasvindas.png) |
+
+| Configurações | Downloads |
+|---|---|
+| ![Configurações](docs/screenshots/leitor-configuracoes.png) | ![Downloads](docs/screenshots/leitor-downloads.png) |
 
 **📖 O leitor**
 
@@ -65,6 +70,7 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Google Books e Open Library**: "Buscar dados na internet" mostra os resultados com capa; um clique usa os dados (e a capa, se quiser).
 - **Claude Code** pesquisa várias obras de uma vez (Guia dos Quadrinhos, Comic Vine, editoras, catálogos) e preenche o que falta — sem trocar o que você editou à mão, e só completando o que estiver vazio quando não tem certeza.
 - **Aviso de obra repetida** (mesmo arquivo, ou mesma série e número), **edição em lote** (série, editora, gênero, autores, numeração em sequência) e **capa** a partir do arquivo, de uma imagem do computador ou da busca.
+- **Telegram Premium reconhecido**: o limite por arquivo é de 2 GB, ou **4 GB com Premium**. O Admin lê isso da sua conta (e percebe sozinho se você assinar depois), mostra o limite no rodapé da importação e em Configurações › Telegram, e marca como "grande demais" o que passar dele antes do envio.
 - **Fila de envio** com progresso, velocidade e tempo restante; fechou no meio, retoma depois. No acervo: trocar capa, **trocar o arquivo** por um scan melhor, reenviar, apagar (também do canal) e escrever a descrição das séries.
 
 O Admin é sempre escuro (tinta), para não confundir com o Alexandria, que é de papel. Na primeira vez, um passo a passo de 4 etapas: credenciais, conta, canal e as fontes de metadados (Google Books e Claude), com "Pular por agora". Com o acervo vazio, a tela Importar mostra os **primeiros passos** (inclusive gerar o arquivo para o Alexandria).
@@ -193,7 +199,7 @@ Arquivos: `Alexandria-<versão>-<sistema>-<arquitetura>` e `AlexandriaAdmin-<ver
 | Problema | Solução |
 |---|---|
 | "Esta conta não é administradora do canal" | No Admin, use a conta dona do canal ou peça para ser administrador(a). |
-| Uma obra passa de 2 GB | O Telegram aceita até 2 GB por arquivo (4 GB com Premium). Divida o arquivo; o Admin avisa e deixa essa obra de fora. |
+| Uma obra passa de 2 GB | O Telegram aceita até 2 GB por arquivo, ou 4 GB se a conta que envia for Premium (o Admin reconhece sozinho; confira em Configurações › Telegram). Acima disso, divida o arquivo: o Admin marca a obra como "grande demais" e a deixa de fora do envio. |
 | Obras "sem arquivo" no acervo | Envio que falhou ou foi interrompido: use **Reenviar** na ficha (o arquivo original precisa estar no mesmo lugar) ou **Trocar arquivo**. |
 | "O catálogo foi alterado em outro computador" | Escolha **Usar o do canal** ou **Manter o meu** no aviso do topo do Admin. |
 | A busca online não acha nada | Ajuste o título ou use o ISBN; HQs antigas costumam não estar nessas bases — aí o Claude ajuda mais. |

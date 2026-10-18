@@ -190,7 +190,7 @@ export function installPasswordPrompt() {
  *  - senão (Player): canais (não grupos).
  * Uma caixa "Mostrar todos" libera o resto.
  */
-export function channelPicker({ selectedId, requireAdmin = false, onSelected }) {
+export function channelPicker({ selectedId, requireAdmin = false, onSelected, autofocus = true }) {
   const list = h('div.channel-list', [1, 2, 3].map(() => h('div.skeleton', { style: { height: '62px' } })));
   const status = h('div');
   const search = h('input.input', { type: 'search', placeholder: 'Procurar canal pelo nome…', autocomplete: 'off', 'aria-label': 'Procurar canal' });
@@ -264,7 +264,7 @@ export function channelPicker({ selectedId, requireAdmin = false, onSelected }) 
     // Se nada "relevante" existir, já mostra tudo para não parecer vazio
     if (!channels.some(relevant)) showAll.checked = true;
     render();
-    setTimeout(() => search.focus(), 30);
+    if (autofocus) setTimeout(() => search.focus(), 30);
   }
 
   search.addEventListener('input', render);
@@ -279,6 +279,8 @@ export function accountCard(status, { onLogout }) {
   const u = status.user;
   return h('div.row', { style: { gap: '14px' } },
     h('div.avatar', { style: { width: '44px', height: '44px', borderRadius: '4px', display: 'grid', placeItems: 'center', fontFamily: 'var(--font-mono)', fontWeight: 600, color: '#fff', background: colorFor(u?.name || '?') } }, initials(u?.name)),
-    h('div.grow', h('div', { style: { fontWeight: 650 } }, u?.name || '—'), h('div.small.muted', [u?.phone, u?.username ? `@${u.username}` : ''].filter(Boolean).join(' · ') || 'Conta do Telegram')),
+    h('div.grow',
+      h('div.row', { style: { gap: '8px' } }, h('span', { style: { fontWeight: 650 } }, u?.name || '—'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
+      h('div.small.muted', [u?.phone, u?.username ? `@${u.username}` : ''].filter(Boolean).join(' · ') || 'Conta do Telegram')),
     busyButton('Sair desta conta', { kind: 'ghost danger', iconName: 'log-out', busyLabel: 'Saindo…' }, async () => { await onLogout?.(); }));
 }

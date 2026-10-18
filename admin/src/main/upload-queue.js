@@ -180,7 +180,7 @@ class UploadQueue extends EventEmitter {
       if (signal.aborted) throw abortErr();
       const size = fs.statSync(file).size;
       const limit = uploadLimit(this.isPremium());
-      if (size > limit) throw Object.assign(new Error(`O arquivo tem ${formatBytes(size)}, acima do limite de ${formatBytes(limit)} por arquivo do Telegram${this.isPremium() ? '' : ' (com Telegram Premium o limite é 4 GB)'}.`), { friendly: true });
+      if (size > limit) throw Object.assign(new Error(`O arquivo tem ${formatBytes(size)}, acima do limite de ${this.isPremium() ? '4 GB' : '2 GB'} por arquivo do Telegram${this.isPremium() ? '' : ' (com o Telegram Premium o limite é 4 GB)'}.`), { friendly: true });
       const startedUp = Date.now();
       this._update(job, { stage: 'uploading', percent: 0, overall: base, size, detail: 'Enviando para o canal…', eta: 0, speed: 0, error: null });
       let lastEmit = 0;

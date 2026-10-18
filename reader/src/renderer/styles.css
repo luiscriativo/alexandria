@@ -106,3 +106,67 @@ html.viewer-open #app { visibility: hidden; }
 
 /* Tema do livro (fundo da moldura acompanha) */
 .v-shell[data-book-theme="paper"], .v-shell[data-book-theme="white"], .v-shell[data-book-theme="sepia"] { --chrome: rgba(20, 19, 16, .9); }
+
+/* ── Salas: ficha com números, barra de espaço ── */
+.tally { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-bottom: 6px; border-bottom: 1px dashed var(--border-strong); }
+.tally b { display: block; font-family: var(--font-serif); font-size: 34px; font-weight: 500; line-height: 1; }
+.tally span { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); }
+.meter { display: flex; flex-direction: column; gap: 6px; }
+.meter-bar { height: 6px; background: var(--surface-3); border: 1px solid var(--border); }
+.meter-bar i { display: block; height: 100%; background: var(--rule); }
+.meter-legend { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.reader-id { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.reader-id .code { font-family: var(--font-serif); font-size: 24px; line-height: 1.1; }
+
+/* Downloads */
+.dl-row { padding: 12px 2px; }
+.dl-cover { width: 42px; flex: none; color: var(--text-3); }
+.dl-cover .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.dl-title { font-family: var(--font-serif); font-size: 17px; }
+.dl-row.done .dl-title, .dl-row.canceled .dl-title { color: var(--text-2); }
+
+/* Configurações: menu da página (gruda no topo ao rolar) */
+.room-nav { position: sticky; top: -24px; z-index: 5; display: flex; align-items: center; gap: 4px; margin: -22px -28px -4px; padding: 32px 28px 10px; background: var(--bg); border-bottom: 1px solid var(--border-strong); }
+.room-nav button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 3px; background: none; cursor: pointer; color: var(--text-2); font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+.room-nav button:hover { color: var(--text); background: var(--accent-soft); }
+.room-nav button.active { color: var(--accent-ink); background: var(--accent); }
+.room-nav .icon { width: 14px; height: 14px; }
+.settings-page .sec { scroll-margin-top: 64px; }
+
+/* Aparência: amostras do tema */
+.swatches { display: grid; grid-template-columns: repeat(3, minmax(0, 220px)); gap: 18px; }
+.swatch { display: flex; flex-direction: column; gap: 3px; padding: 10px 10px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); cursor: pointer; text-align: left; color: inherit; }
+.swatch:hover { border-color: var(--border-strong); }
+.swatch.active { border-color: var(--rule); box-shadow: inset 0 0 0 1px var(--rule); }
+.sw-prev { position: relative; height: 92px; margin-bottom: 8px; border: 1px solid var(--border); padding: 14px 14px 0 64px; display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
+.sw-prev b { position: absolute; left: 14px; top: 14px; width: 38px; height: 56px; }
+.sw-prev i { display: block; height: 5px; border-radius: 1px; }
+.sw-prev i:nth-child(1) { width: 70%; height: 8px; }
+.sw-prev i:nth-child(3) { width: 55%; }
+.sw-prev.light { background: #EAE4D6; } .sw-prev.light i { background: #4A463C; } .sw-prev.light b { background: #B0522B; }
+.sw-prev.dark { background: #151512; } .sw-prev.dark i { background: #CFC8B6; } .sw-prev.dark b { background: #D9774B; }
+.sw-prev.system { background: linear-gradient(135deg, #EAE4D6 0 50%, #151512 50% 100%); } .sw-prev.system i { background: #8F8873; } .sw-prev.system b { background: #B0522B; }
+.sw-label { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+
+/* Leitura: um cartão por tipo de obra */
+.read-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.read-card { display: flex; flex-direction: column; gap: 14px; padding: 18px; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--surface); }
+.read-head { display: flex; gap: 12px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px dashed var(--border-strong); }
+.read-head .icon { width: 26px; height: 26px; color: var(--signal); flex: none; }
+.read-title { font-family: var(--font-serif); font-size: 21px; line-height: 1.1; }
+.read-opt { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.read-opt .segmented { flex-wrap: wrap; }
+.keys { display: flex; flex-direction: column; gap: 10px; }
+.keys dl { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 24px; }
+.keys dl > div { display: flex; flex-direction: column; gap: 4px; }
+.keys dt { display: flex; gap: 4px; }
+.keys dd { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 22px; align-items: start; }
+
+/* Sobre: colofão */
+.colophon { display: flex; gap: 28px; align-items: flex-start; padding: 6px 0; }
+.colophon-mark { width: 84px; height: 84px; flex: none; }
+.colophon-name { font-family: var(--font-mono); font-size: 22px; letter-spacing: .22em; text-transform: uppercase; }
+.colophon .prose { max-width: 680px; }
+
+@media (max-width: 1280px) { .read-cards { grid-template-columns: 1fr 1fr; } .keys dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr; } }

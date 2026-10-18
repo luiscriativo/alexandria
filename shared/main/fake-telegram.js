@@ -42,6 +42,8 @@ class FakeTelegramService extends EventEmitter {
     return this.status;
   }
 
+  async refreshUser() { return this.status.user; }
+
   async reset() { this.cancelLogin(); this.channel = null; this._set({ state: 'idle', user: null }); }
   async disconnect() {}
   cancelLogin() { this.loginAbort?.abort(); this.loginAbort = null; }

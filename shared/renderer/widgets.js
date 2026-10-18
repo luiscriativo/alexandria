@@ -112,23 +112,6 @@ export function relativeTime(t) {
   return dateStamp(t);
 }
 
-/** Relógio da barra superior ("18 OUT 2026 • 14:22:05"), atualizado a cada segundo. */
-export function clockEl() {
-  const date = h('b');
-  const time = h('span');
-  const el = h('div.clock', date, h('span', '•'), time);
-  const tick = () => {
-    if (!el.isConnected && el.dataset.started) { clearInterval(timer); return; }
-    el.dataset.started = '1';
-    const d = new Date();
-    date.textContent = dateStamp(d);
-    time.textContent = d.toLocaleTimeString('pt-BR');
-  };
-  const timer = setInterval(tick, 1000);
-  tick();
-  return el;
-}
-
 /** Calendário do mês, com o dia de hoje marcado e os dias com leitura sublinhados. */
 export function monthCalendar(now = new Date(), marked = new Set()) {
   const first = new Date(now.getFullYear(), now.getMonth(), 1);

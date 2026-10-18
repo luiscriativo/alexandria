@@ -2,7 +2,7 @@
 import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, watchTheme, isTyping, lazyFill } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
-import { diagnosticsView } from './shared/diagnostics.js';
+import { diagnosticsLedger } from './shared/diagnostics.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
 import { readerMark } from './shared/logos.js';
@@ -522,19 +522,47 @@ function readingView() {
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
 }
 
+// ── Salas (Downloads, Configurações, Diagnóstico) ────────────────────────
+
+/** Cabeçalho das salas, no mesmo desenho do destaque do Início: título à esquerda, ficha à direita. */
+function roomHead({ eyebrow, title, sub, actions = [], record }) {
+  return h('section.hero.room',
+    h('div.hero-body',
+      h('div.eyebrow', eyebrow),
+      h('h1.hero-title', title),
+      sub ? h('div.hero-sub', sub) : null,
+      actions.length ? h('div.row.wrap', { style: { marginTop: '14px' } }, actions) : null),
+    record ? h('div.record', record) : null);
+}
+
+/** Números grandes da ficha: [[valor, rótulo], …]. */
+function tally(items) {
+  return h('div.tally', items.map(([n, label]) => h('div', h('b', String(n)), h('span', label))));
+}
+
+/** Barra de ocupação (cópias de leitura). */
+function meter(used, limit) {
+  const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  return h('div.meter', h('div.meter-bar', h('i', { style: { width: `${pct}%` } })),
+    h('div.meter-legend', h('span', `${formatBytes(used)} usados`), h('span', `limite ${formatBytes(limit)}`)));
+}
+
 // ── Downloads ────────────────────────────────────────────────────────────
 
 const DL_STAGE = { waiting: 'Na fila', downloading: 'Baixando', copying: 'Copiando do cache', done: 'Concluído', error: 'Falhou', canceled: 'Cancelado' };
+const DL_ACTIVE = ['waiting', 'downloading', 'copying'];
 
 function downloadRow(i) {
   const pct = i.total ? Math.round((i.done / i.total) * 100) : 0;
-  const active = ['waiting', 'downloading', 'copying'].includes(i.stage);
-  return h(`div.dl-row.${i.stage}`, { dataset: { dl: i.id } },
+  const active = DL_ACTIVE.includes(i.stage);
+  const w = i.work || workById(i.workId);
+  return h(`div.dl-row.${i.stage}`, { dataset: { dl: i.id, stage: i.stage } },
+    h('div.dl-cover', w ? coverEl(w, imageUrl(w.cover), { label: false }) : icon('file')),
     h('div.grow.col', { style: { gap: '5px', minWidth: 0 } },
-      h('div.row', h('div.t-title.ellipsis.grow', i.fileName), h(`span.badge.${i.stage === 'done' ? 'ok' : i.stage === 'error' ? 'err' : active ? 'signal' : 'outline'}`, DL_STAGE[i.stage] || i.stage)),
+      h('div.row', h('div.dl-title.ellipsis.grow', i.title || i.fileName), h(`span.badge.${i.stage === 'done' ? 'ok' : i.stage === 'error' ? 'err' : active ? 'signal' : 'outline'}`, DL_STAGE[i.stage] || i.stage)),
       i.stage === 'downloading' || i.stage === 'copying' ? h(`div.progress.signal${i.stage === 'copying' ? '.indeterminate' : ''}`, h('div', { style: { width: `${pct}%` } })) : null,
-      h('div.label', i.stage === 'downloading' ? `${pct}% · ${formatBytes(i.done)} de ${formatBytes(i.total)}${i.speed ? ` · ${formatBytes(i.speed)}/s` : ''}${i.eta ? ` · ${formatEta(i.eta)}` : ''}`
-        : i.stage === 'error' ? i.error : i.stage === 'done' ? `${formatBytes(i.total)} · ${i.already ? 'já estava na pasta' : 'salvo'} · ${i.path || ''}` : `${formatBytes(i.total)} · ${i.dir}`)),
+      h('div.small.faint.ellipsis', { title: i.path || i.fileName }, i.stage === 'downloading' ? `${pct}% · ${formatBytes(i.done)} de ${formatBytes(i.total)}${i.speed ? ` · ${formatBytes(i.speed)}/s` : ''}${i.eta ? ` · faltam ${formatEta(i.eta)}` : ''}`
+        : i.stage === 'error' ? i.error : i.stage === 'done' ? `${formatBytes(i.total)} · ${i.already ? 'já estava na pasta' : 'salvo'} · ${i.fileName}` : `${formatBytes(i.total)} · ${i.fileName}`)),
     h('div.row', { style: { gap: '4px' } },
       i.stage === 'done' ? [button('', { kind: 'ghost', size: 'small', iconName: 'external', title: 'Abrir', onClick: async () => { const r = await api.dl.openItem(i.id); if (r?.error) toast('error', r.error); } }),
         button('', { kind: 'ghost', size: 'small', iconName: 'folder', title: 'Mostrar na pasta', onClick: () => api.dl.reveal(i.id) })] : null,
@@ -544,22 +572,34 @@ function downloadRow(i) {
 
 function downloadsView() {
   const items = [...S.dl.values()].sort((a, b) => a.createdAt - b.createdAt);
-  const list = h('div.dl-list', items.map(downloadRow));
+  const running = items.filter((i) => DL_ACTIVE.includes(i.stage) || ['error', 'canceled'].includes(i.stage));
+  const done = items.filter((i) => i.stage === 'done').reverse();
+  const nActive = items.filter((i) => DL_ACTIVE.includes(i.stage)).length;
   const cachedWorks = works().filter((w) => S.cached.has(w.id));
   const ls = S.libraryStatus;
   return h('div.page',
-    h('div.page-head', h('h1', 'Downloads'), h('span.spacer'),
-      button('Abrir pasta', { iconName: 'folder-open', onClick: () => api.dl.openFolder() }),
-      items.some((i) => ['done', 'canceled'].includes(i.stage)) ? button('Limpar concluídos', { kind: 'ghost', onClick: () => api.dl.clearFinished() }) : null,
-      items.some((i) => ['waiting', 'downloading'].includes(i.stage)) ? button('Cancelar todos', { kind: 'ghost danger', onClick: () => api.dl.cancelAll() }) : null),
-    h('p.muted', 'As obras baixadas vão para ', h('span.mono', ls?.downloadsDir || '…'), ' com nomes legíveis (série, número, título e ano). Troque a pasta em Configurações.'),
-    items.length ? section('Fila', h('div.panel.pad', list)) : h('div.panel.pad', h('div.empty-line', icon('download'), 'Nada baixado nesta sessão. Use "Baixar" numa obra ou "Baixar a série" na página de uma série.')),
-    section(`Guardadas para leitura · ${formatBytes(ls?.cacheBytes || 0)} de ${formatBytes(ls?.limitBytes || 0)}`,
-      cachedWorks.length ? h('div.col', { style: { gap: '8px' } },
-        h('p.small.muted', 'Cópias usadas para abrir rápido (HQs e e-books precisam do arquivo inteiro). Ficam numa pasta do app e as lidas há mais tempo saem sozinhas quando passa do limite.'),
+    roomHead({
+      eyebrow: 'Downloads',
+      title: nActive ? `Baixando ${plural(nActive, 'obra', 'obras')}` : 'Suas cópias',
+      sub: h('span', 'As obras baixadas vão para ', h('span.mono.small', ls?.downloadsDir || '…'), ', com nomes legíveis (série, número, título e ano).'),
+      actions: [
+        button('Abrir a pasta', { iconName: 'folder-open', onClick: () => api.dl.openFolder() }),
+        button('Trocar a pasta', { kind: 'ghost', iconName: 'folder', onClick: () => go('settings', { section: 'storage' }) }),
+        done.length || items.some((i) => i.stage === 'canceled') ? button('Limpar concluídos', { kind: 'ghost', iconName: 'check', onClick: () => api.dl.clearFinished() }) : null,
+        nActive ? button('Cancelar todos', { kind: 'ghost danger', iconName: 'x', onClick: () => api.dl.cancelAll() }) : null,
+      ].filter(Boolean),
+      record: [h('div.label', 'Nesta sessão'), tally([[nActive, 'baixando'], [done.length, 'baixadas'], [cachedWorks.length, 'guardadas']]),
+        h('div.label', 'Cópias de leitura'), meter(ls?.cacheBytes || 0, ls?.limitBytes || 0)],
+    }),
+    running.length ? section('Em andamento', h('div.dl-list', running.map(downloadRow))) : null,
+    section(done.length ? 'Baixadas nesta sessão' : 'Baixadas', done.length ? h('div.dl-list', done.map(downloadRow))
+      : h('div.empty-line', icon('download'), running.length ? 'As obras aparecem aqui assim que terminam de baixar.' : 'Nada baixado ainda. Use "Baixar" numa obra ou "Baixar a série" na página de uma série.')),
+    section(`Guardadas para leitura · ${formatBytes(ls?.cacheBytes || 0)}`,
+      cachedWorks.length ? h('div.col', { style: { gap: '12px' } },
+        h('p.small.muted', 'Cópias que o app guarda para abrir rápido: HQs e e-books precisam do arquivo inteiro. Ficam numa pasta do próprio app e as lidas há mais tempo saem sozinhas quando passa do limite.'),
         h('div.shelf.small', cachedWorks.map((w) => bookCard(w))))
-        : h('div.empty-line', icon('hard-drive'), 'Nenhuma obra guardada ainda.'),
-      cachedWorks.length ? busyButton('Limpar', { size: 'small', kind: 'ghost', iconName: 'trash' }, async () => {
+        : h('div.empty-line', icon('hard-drive'), 'Nenhuma obra guardada ainda. Ao abrir uma HQ ou um e-book, a cópia fica aqui.'),
+      cachedWorks.length ? busyButton('Apagar cópias', { size: 'small', kind: 'ghost', iconName: 'trash' }, async () => {
         if (!(await confirmDialog({ title: 'Apagar as cópias de leitura?', message: 'As obras continuam no canal e são baixadas de novo quando você abrir. O progresso de leitura não é apagado.', confirmLabel: 'Apagar', danger: true }))) return;
         await api.library.clear(); await refreshCached(); renderContent(); toast('success', 'Cópias de leitura apagadas.');
       }) : null));
@@ -567,7 +607,8 @@ function downloadsView() {
 
 function paintDownload(item) {
   const row = root.querySelector(`[data-dl="${item.id}"]`);
-  if (row) row.replaceWith(downloadRow(item));
+  // Mesma etapa: só a linha muda; mudou de etapa (ex.: terminou), a obra troca de seção
+  if (row && row.dataset.stage === item.stage) row.replaceWith(downloadRow(item));
   else if (S.view.name === 'downloads') renderContent({ keepTop: true });
 }
 
@@ -591,97 +632,169 @@ function segmentedSetting(key, options) {
   }, ic ? icon(ic) : null, label)));
 }
 
+const SETTINGS_SECTIONS = [['general', 'Aparência'], ['reading', 'Leitura'], ['telegram', 'Conta e canal'], ['storage', 'Armazenamento'], ['about', 'Sobre']];
+
 function settingsView() {
-  const section = S.view.params?.section || 'general';
-  const nav = h('nav', [['general', 'Geral', 'settings'], ['reading', 'Leitura', 'book-open'], ['telegram', 'Telegram', 'link'], ['storage', 'Armazenamento', 'hard-drive'], ['about', 'Sobre', 'info']].map(([k, label, ic]) =>
-    h(`button${section === k ? '.active' : ''}`, { onclick: () => { S.view = { name: 'settings', params: { section: k } }; renderContent(); } }, icon(ic), label)),
-  h('div', { style: { height: '12px' } }),
-  h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
-  const body = { general: settingsGeneral, reading: settingsReading, telegram: settingsTelegram, storage: settingsStorage, about: settingsAbout }[section]();
-  return h('div.page', h('div.page-head', button('', { kind: 'ghost', size: 'small', iconName: 'arrow-left', title: 'Voltar', onClick: back }), h('h1', 'Configurações')), h('div.settings', nav, body));
+  const st = S.tg || {};
+  const u = st.user;
+  const all = works();
+  const read = all.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
+  const want = S.view.params?.section;
+  const sections = { general: settingsGeneral, reading: settingsReading, telegram: settingsTelegram, storage: settingsStorage, about: settingsAbout };
+  const nav = h('nav.room-nav', SETTINGS_SECTIONS.map(([k, label]) => h(`button${k === (want || 'general') ? '.active' : ''}`, { dataset: { sec: k }, onclick: () => root.querySelector(`#set-${k}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)),
+    h('span.spacer'), h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
+  const page = h('div.page.settings-page',
+    roomHead({
+      eyebrow: 'Configurações',
+      title: 'Do seu jeito',
+      sub: 'Aparência, leitura, a conta do Telegram e o espaço que o Alexandria usa neste computador.',
+      record: [
+        h('div.label', 'Ficha do leitor'),
+        h('div.reader-id', h('span.code', u?.name || 'Sem conta'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
+        barcode(u?.id || 'alexandria', { width: 200 }),
+        kvTable([
+          ['Canal', st.channelTitle || st.channel?.title || '—'],
+          ['Acervo', plural(all.length, 'obra', 'obras')],
+          ['Lidas', String(read)],
+          ['Versão', S.info.version],
+        ]),
+      ],
+    }),
+    nav,
+    SETTINGS_SECTIONS.map(([k, label]) => { const s = section(label, sections[k]()); s.id = `set-${k}`; return s; }));
+  // Marca no menu a seção que está na tela
+  requestAnimationFrame(() => {
+    const scroller = root.querySelector('.content');
+    if (want) root.querySelector(`#set-${want}`)?.scrollIntoView({ block: 'start' });
+    const mark = () => {
+      if (!page.isConnected) { scroller.removeEventListener('scroll', mark); return; }
+      const top = scroller.getBoundingClientRect().top + 90;
+      let cur = SETTINGS_SECTIONS[0][0];
+      for (const [k] of SETTINGS_SECTIONS) if ((page.querySelector(`#set-${k}`)?.getBoundingClientRect().top ?? 1e9) <= top) cur = k;
+      nav.querySelectorAll('button[data-sec]').forEach((b) => b.classList.toggle('active', b.dataset.sec === cur));
+    };
+    scroller.addEventListener('scroll', mark, { passive: true });
+  });
+  return page;
+}
+
+/** Amostra do tema: uma página em miniatura com as cores dele. */
+function themeSwatch(value, label, desc) {
+  const on = S.settings.theme === value;
+  return h(`button.swatch${on ? '.active' : ''}`, {
+    onclick: async (e) => {
+      e.currentTarget.parentNode.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', b === e.currentTarget));
+      await saveSetting({ theme: value }, null);
+    },
+  },
+  h(`div.sw-prev.${value}`, h('i'), h('i'), h('i'), h('b')),
+  h('div.sw-label', label), h('div.small.faint', desc));
 }
 
 function settingsGeneral() {
-  return h('section',
-    h('h2', 'Atualizações'), h('div.card', updateSettingsRow('Alexandria')),
-    h('h2', 'Aparência'),
-    h('div.card',
-      setting('Tema', 'Papel (claro) combina com o arquivo; o escuro é bom para ler à noite.', segmentedSetting('theme', [['light', 'Papel', 'sun'], ['dark', 'Escuro', 'moon'], ['system', 'Automático', 'monitor']])),
-      setting('Tamanho das letras da interface', null, segmentedSetting('textSize', [['normal', 'Normal'], ['large', 'Grande'], ['xlarge', 'Muito grande']]))));
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.swatches',
+      themeSwatch('light', 'Papel', 'Claro, combina com o arquivo'),
+      themeSwatch('dark', 'Tinta', 'Escuro, bom para ler à noite'),
+      themeSwatch('system', 'Automático', 'Segue o sistema')),
+    h('div.ledger',
+      setting('Tamanho das letras da interface', 'Não muda o texto dentro dos livros (esse fica no leitor, com A− e A+).', segmentedSetting('textSize', [['normal', 'Normal'], ['large', 'Grande'], ['xlarge', 'Muito grande']])),
+      updateSettingsRow('Alexandria')));
+}
+
+function readCard(ic, title, desc, opts) {
+  return h('div.read-card',
+    h('div.read-head', icon(ic), h('div', h('div.read-title', title), h('div.small.faint', desc))),
+    opts.map(([label, control, hint]) => h('div.read-opt', h('div.label', label), control, hint ? h('div.small.faint', hint) : null)));
 }
 
 function settingsReading() {
-  return h('section',
-    h('h2', 'HQs e mangás'),
-    h('div.card',
-      setting('Modo de leitura', 'Uma página, página dupla (como a revista aberta) ou rolagem contínua (ótimo para tiras e webtoons). Dá para trocar dentro do leitor com 1, 2 e 3.', segmentedSetting('comicMode', [['single', 'Uma', 'page-single'], ['double', 'Dupla', 'page-double'], ['scroll', 'Rolagem', 'page-scroll']])),
-      setting('Ajuste da página', null, segmentedSetting('comicFit', [['height', 'Altura', 'fit-height'], ['width', 'Largura', 'fit-width'], ['page', 'Inteira', 'fit-page']])),
-      setting('Sentido', 'Automático: mangás da direita para a esquerda, o resto da esquerda para a direita.', segmentedSetting('comicDirection', [['auto', 'Automático'], ['ltr', 'Ocidental →'], ['rtl', '← Mangá']]))),
-    h('h2', 'PDFs'),
-    h('div.card',
-      setting('Modo de leitura', 'Livros em PDF ficam melhores em rolagem; HQs em PDF, página a página.', segmentedSetting('pdfMode', [['scroll', 'Rolagem', 'page-scroll'], ['single', 'Uma', 'page-single'], ['double', 'Dupla', 'page-double']])),
-      setting('Ajuste da página', null, segmentedSetting('pdfFit', [['width', 'Largura', 'fit-width'], ['height', 'Altura', 'fit-height'], ['page', 'Inteira', 'fit-page']]))),
-    h('h2', 'Livros (EPUB, MOBI, AZW3, FB2)'),
-    h('div.card',
-      setting('Fonte', null, segmentedSetting('bookFont', [['serif', 'Serifada'], ['sans', 'Sem serifa'], ['publisher', 'Do livro']])),
-      setting('Fundo', null, segmentedSetting('bookTheme', [['paper', 'Papel'], ['white', 'Branco'], ['sepia', 'Sépia'], ['night', 'Noite']])),
-      setting('Páginas ou rolagem', null, segmentedSetting('bookLayout', [['paginated', 'Páginas'], ['scrolled', 'Rolagem']])),
-      setting('Tamanho do texto', 'Também muda dentro do leitor com A− e A+.', segmentedSetting('bookSize', [[16, 'P'], [19, 'M'], [22, 'G'], [26, 'GG']]))),
-    h('div.card.pad', h('div.label', { style: { marginBottom: '10px' } }, 'Atalhos no leitor'),
-      h('div.col.muted', { style: { gap: '6px' } },
-        h('div', h('kbd', '←'), ' ', h('kbd', '→'), ' ou ', h('kbd', 'Espaço'), ' virar a página · ', h('kbd', 'Home'), ' ', h('kbd', 'End'), ' início e fim'),
-        h('div', h('kbd', '1'), ' ', h('kbd', '2'), ' ', h('kbd', '3'), ' uma página, dupla, rolagem · ', h('kbd', 'W'), ' ', h('kbd', 'H'), ' ', h('kbd', 'P'), ' ajuste'),
-        h('div', h('kbd', '+'), ' ', h('kbd', '−'), ' zoom · ', h('kbd', 'T'), ' miniaturas · ', h('kbd', 'F'), ' tela cheia · ', h('kbd', 'Esc'), ' fechar'))));
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.read-cards',
+      readCard('comic', 'HQs e mangás', 'CBZ, CBR, CB7 e CBT', [
+        ['Modo', segmentedSetting('comicMode', [['single', 'Uma', 'page-single'], ['double', 'Dupla', 'page-double'], ['scroll', 'Rolagem', 'page-scroll']]), 'Dupla é a revista aberta; rolagem, para tiras e webtoons.'],
+        ['Ajuste', segmentedSetting('comicFit', [['height', 'Altura', 'fit-height'], ['width', 'Largura', 'fit-width'], ['page', 'Inteira', 'fit-page']])],
+        ['Sentido', segmentedSetting('comicDirection', [['auto', 'Auto'], ['ltr', 'Ocidental →'], ['rtl', '← Mangá']]), 'Automático: mangá da direita para a esquerda.'],
+      ]),
+      readCard('file-text', 'PDFs', 'Livros e HQs escaneados', [
+        ['Modo', segmentedSetting('pdfMode', [['scroll', 'Rolagem', 'page-scroll'], ['single', 'Uma', 'page-single'], ['double', 'Dupla', 'page-double']]), 'Livros ficam melhores em rolagem; HQs, página a página.'],
+        ['Ajuste', segmentedSetting('pdfFit', [['width', 'Largura', 'fit-width'], ['height', 'Altura', 'fit-height'], ['page', 'Inteira', 'fit-page']])],
+      ]),
+      readCard('book', 'Livros', 'EPUB, MOBI, AZW3 e FB2', [
+        ['Fonte', segmentedSetting('bookFont', [['serif', 'Serifada'], ['sans', 'Sem serifa'], ['publisher', 'Do livro']])],
+        ['Fundo', segmentedSetting('bookTheme', [['paper', 'Papel'], ['white', 'Branco'], ['sepia', 'Sépia'], ['night', 'Noite']])],
+        ['Páginas', segmentedSetting('bookLayout', [['paginated', 'Páginas'], ['scrolled', 'Rolagem']])],
+        ['Texto', segmentedSetting('bookSize', [[16, 'P'], [19, 'M'], [22, 'G'], [26, 'GG']])],
+      ])),
+    h('div.keys',
+      h('div.label', 'Atalhos no leitor'),
+      h('dl', [
+        [[h('kbd', '←'), h('kbd', '→'), h('kbd', 'Espaço')], 'virar a página'],
+        [[h('kbd', 'Home'), h('kbd', 'End')], 'início e fim'],
+        [[h('kbd', '1'), h('kbd', '2'), h('kbd', '3')], 'uma página, dupla, rolagem'],
+        [[h('kbd', 'W'), h('kbd', 'H'), h('kbd', 'P')], 'ajuste da página'],
+        [[h('kbd', '+'), h('kbd', '−')], 'zoom'],
+        [[h('kbd', 'T')], 'miniaturas'],
+        [[h('kbd', 'F')], 'tela cheia'],
+        [[h('kbd', 'Esc')], 'fechar o leitor'],
+      ].map(([keys, what]) => h('div', h('dt', keys), h('dd', what))))));
 }
 
 function settingsTelegram() {
   const st = S.tg || {};
-  const sec = h('section', h('h2', 'Conta'));
+  const wrap = h('div.col', { style: { gap: '18px' } });
   if (st.state === 'ready') {
-    sec.append(h('div.card.pad', accountCard(st, {
-      onLogout: async () => {
-        if (!(await confirmDialog({ title: 'Sair desta conta?', message: 'Para ler de novo, será preciso entrar outra vez.', confirmLabel: 'Sair', danger: true }))) return;
-        await api.tg.logout();
-      },
-    })));
-    sec.append(h('h2', 'Canal do acervo'), h('div.card.pad', channelPicker({ selectedId: st.channelId, onSelected: () => api.catalog.refresh() }).el));
+    wrap.append(
+      h('div.split',
+        h('div.col', { style: { gap: '8px' } }, h('div.label', 'Conta'), h('div.ledger.pad', accountCard(st, {
+          onLogout: async () => {
+            if (!(await confirmDialog({ title: 'Sair desta conta?', message: 'Para ler de novo, será preciso entrar outra vez.', confirmLabel: 'Sair', danger: true }))) return;
+            await api.tg.logout();
+          },
+        }))),
+        h('div.col', { style: { gap: '8px' } }, h('div.label', 'Canal do acervo'), h('div.ledger.pad', channelPicker({ selectedId: st.channelId, autofocus: false, onSelected: () => api.catalog.refresh() }).el))));
   } else if (st.state === 'logged-out') {
-    sec.append(h('div.card.pad', loginPanel({ onLoggedIn: (u) => toast('success', `Conectado como ${u?.name || 'você'}.`) }).el));
+    wrap.append(h('div.ledger.pad', loginPanel({ onLoggedIn: (u) => toast('success', `Conectado como ${u?.name || 'você'}.`) }).el));
   } else {
-    sec.append(h('div.card.pad', h('p.muted', st.error || 'Configure as credenciais abaixo para conectar.')));
+    wrap.append(h('div.empty-line', icon('wifi-off'), st.error || 'Configure as credenciais abaixo para conectar.'));
   }
-  sec.append(h('h2', 'Credenciais do aplicativo'), h('div.card.pad', credentialsForm({ settings: S.settings, compact: true, showImport: true, onSaved: () => {} })));
-  return sec;
+  wrap.append(h('details.ledger.pad', { open: st.state !== 'ready' },
+    h('summary.label', { style: { cursor: 'pointer' } }, 'Credenciais do aplicativo'),
+    h('div', { style: { marginTop: '12px' } }, credentialsForm({ settings: S.settings, compact: true, showImport: true, onSaved: () => {} }))));
+  return wrap;
 }
 
 function settingsStorage() {
   const ls = S.libraryStatus;
-  const dir = h('span.mono.small', ls?.downloadsDir || '…');
-  return h('section', h('h2', 'Armazenamento'),
-    h('div.card',
+  const dir = h('span.mono.small.ellipsis', { style: { maxWidth: '360px' } }, ls?.downloadsDir || '…');
+  return h('div.col', { style: { gap: '14px' } },
+    meter(ls?.cacheBytes || 0, ls?.limitBytes || 0),
+    h('div.ledger',
       setting('Pasta dos downloads', 'Para onde vão as obras que você baixa.', h('div.row', dir,
         busyButton('Trocar', { size: 'small', iconName: 'folder' }, async () => { const r = await api.dl.pickDir(); if (r?.ok) { dir.textContent = r.dir; toast('success', 'Pasta trocada.'); refreshCached(); } }),
         button('', { size: 'small', kind: 'ghost', iconName: 'folder-open', title: 'Abrir', onClick: () => api.dl.openFolder() }))),
-      setting('Limite das cópias de leitura', `HQs e e-books abertos ficam guardados para abrir rápido. Agora: ${formatBytes(ls?.cacheBytes || 0)}. PDFs abrem por trechos, sem cópia.`, segmentedSetting('cacheLimitGb', [[2, '2 GB'], [4, '4 GB'], [8, '8 GB'], [16, '16 GB'], [32, '32 GB']])),
-      setting('Apagar cópias de leitura', 'Libera espaço. As obras continuam no canal.', busyButton('Limpar', { iconName: 'trash', size: 'small' }, async () => { await api.library.clear(); await refreshCached(); toast('success', 'Cópias apagadas.'); })),
+      setting('Limite das cópias de leitura', 'HQs e e-books abertos ficam guardados para abrir rápido. PDFs abrem por trechos, sem cópia.', segmentedSetting('cacheLimitGb', [[2, '2 GB'], [4, '4 GB'], [8, '8 GB'], [16, '16 GB'], [32, '32 GB']])),
+      setting('Apagar cópias de leitura', 'Libera espaço. As obras continuam no canal.', busyButton('Limpar', { iconName: 'trash', size: 'small' }, async () => { await api.library.clear(); await refreshCached(); renderContent({ keepTop: true }); toast('success', 'Cópias apagadas.'); })),
       setting('Capas', 'Guardadas para o acervo abrir rápido (até 300 MB, limpo sozinho).', busyButton('Limpar capas', { iconName: 'trash', size: 'small' }, async () => { await api.cache.clear(); toast('success', 'Capas apagadas.'); })),
-      setting('Progresso de leitura', 'Onde você parou e o que já leu ficam só neste computador.', h('span.faint.mono', `${Object.keys(S.progress).length} obra(s)`))));
+      setting('Progresso de leitura', 'Onde você parou e o que já leu ficam só neste computador.', h('span.faint.mono', plural(Object.keys(S.progress).length, 'obra', 'obras')))));
 }
 
 function settingsAbout() {
-  return h('section', h('h2', 'Sobre o Alexandria'),
-    h('div.card.pad.col',
-      h('p', 'O Alexandria mostra a sua biblioteca pessoal de HQs e livros guardada num canal privado do Telegram. Lê CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2 aqui dentro, lembra onde você parou e baixa as obras para o computador quando você quiser.'),
-      h('p.muted', `Versão ${S.info.version} · ${S.info.platform === 'win32' ? 'Windows' : S.info.platform === 'darwin' ? 'macOS' : 'Linux'}`),
+  return h('div.colophon',
+    readerMark('colophon-mark'),
+    h('div.col', { style: { gap: '8px' } },
+      h('div.colophon-name', 'Alexandria'),
+      h('div.label', `Versão ${S.info.version} · ${S.info.platform === 'win32' ? 'Windows' : S.info.platform === 'darwin' ? 'macOS' : 'Linux'}`),
+      h('p.prose', 'A sua biblioteca pessoal de HQs e livros, guardada num canal privado do Telegram. Lê CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2 aqui dentro, lembra onde você parou e baixa as obras para o computador quando você quiser.'),
       h('p.small.faint', 'Leitura de e-books com foliate-js (MIT) e de PDFs com PDF.js (Apache 2.0). Fontes Geist, Geist Mono e Newsreader (OFL).'),
       h('div.row', button('Página do projeto', { iconName: 'external', onClick: () => api.openExternal('https://github.com/luiscriativo/alexandria') }))));
 }
 
+// ── Diagnóstico ──────────────────────────────────────────────────────────
+
 function diagView() {
   return h('div.page',
-    h('div.page-head', button('', { kind: 'ghost', size: 'small', iconName: 'arrow-left', title: 'Voltar', onClick: back }), h('h1', 'Diagnóstico')),
-    diagnosticsView({
-      showHeader: false,
+    diagnosticsLedger({
       onFix: async (id) => {
         if (id === 'reload-catalog') { const r = await api.catalog.refresh(); if (r?.error) toast('error', r.error); return; }
         if (id === 'clear-library') { await api.library.clear(); await refreshCached(); toast('success', 'Cópias de leitura apagadas.'); return; }
@@ -689,6 +802,12 @@ function diagView() {
         if (id === 'pick-downloads') { await api.dl.pickDir(); return; }
         if (id.startsWith('settings:') || id === 'login') go('settings', { section: 'telegram' });
       },
+      flow: [
+        ['Conexão', 'Internet', 'wifi', ['Conexão']],
+        ['Telegram', S.tg?.channelTitle || 'Conta e canal', 'link', ['Telegram']],
+        ['Acervo', 'Catálogo de obras', 'archive', ['Acervo']],
+        ['Este computador', 'Cópias e downloads', 'hard-drive', ['Este computador', 'Outros']],
+      ],
       howItWorks: 'As obras ficam num <b>canal privado do Telegram</b>. O Alexandria entra com uma conta que participa do canal e lê o catálogo publicado pelo Alexandria Admin. Ao abrir um <b>PDF</b>, busca no Telegram só os trechos das páginas que aparecem; <b>HQs</b> (CBZ/CBR) e <b>e-books</b> (EPUB/MOBI) são baixados inteiros para uma pasta do app e reaproveitados nas próximas vezes. "Baixar" salva uma cópia na pasta que você escolher. O progresso de leitura fica só neste computador.',
     }));
 }

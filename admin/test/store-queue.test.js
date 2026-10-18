@@ -242,3 +242,18 @@ test('fila: arquivo acima do limite do Telegram → erro explicado', async () =>
   assert.match(job.error, /acima do limite/);
   assert.match(job.error, /Premium/);
 });
+
+test('fila: conta Premium aceita até 4 GB e o erro passa a falar desse limite', async () => {
+  const { q, comic, file } = await setup();
+  let premium = false;
+  q.isPremium = () => premium;
+  const big = file.replace('tex', 'enorme');
+  fs.writeFileSync(big, '');
+  fs.truncateSync(big, uploadLimit(true) + 1);
+  premium = true; // assinou o Premium depois de abrir o app: a fila lê o status na hora do envio
+  q.setPaused(false);
+  const [job] = q.add([{ file: big, name: 'e.cbz', workId: comic.id, label: 'E' }]);
+  await until(() => job.stage === 'error');
+  assert.match(job.error, /limite de 4 GB/);
+  assert.doesNotMatch(job.error, /com o Telegram Premium/);
+});

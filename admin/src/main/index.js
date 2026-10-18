@@ -54,6 +54,15 @@ const core = new AppCore({
 });
 
 const isPremium = () => !!core.telegram.status?.user?.premium;
+let premiumCheckedAt = 0;
+/** Relê a conta de tempos em tempos: quem assina o Premium passa a enviar até 4 GB sem reconectar. */
+async function checkPremium({ maxAge = 5 * 60 * 1000 } = {}) {
+  if (Date.now() - premiumCheckedAt > maxAge) {
+    premiumCheckedAt = Date.now();
+    await core.telegram.refreshUser?.();
+  }
+  return isPremium();
+}
 const claudeExe = () => claude.findClaude(core.settings.get('claudePath'));
 let store;
 let queue;
@@ -86,6 +95,7 @@ function captionFor(job) {
 async function adminChecks() {
   const checks = [];
   const add = (group, id, label, state, detail, fix) => checks.push({ group, id, label, state, detail, fix });
+  if (core.telegram.status?.state === 'ready') await checkPremium({ maxAge: 0 });
   const exe = claudeExe();
   if (!core.settings.get('claudeOn')) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Desligadas em Configurações › Metadados.', { id: 'settings:metadata', label: 'Configurar' });
   else if (!exe) add('Ferramentas', 'claude', 'Sugestões com o Claude', 'warn', 'Não encontrei o Claude Code (claude). Sem ele dá para cadastrar tudo, só que sem a pesquisa automática dos dados.', { id: 'settings:metadata', label: 'Configurar' });
@@ -96,6 +106,9 @@ async function adminChecks() {
   add('Ferramentas', 'lookup', 'Busca em Google Books e Open Library', core.settings.get('onlineLookup') ? 'ok' : 'warn', core.settings.get('onlineLookup') ? 'Ligada (sem conta, só o título/ISBN da obra é enviado).' : 'Desligada em Configurações › Metadados.', null);
   const ch = core.telegram.channelInfo;
   if (ch && core.telegram.channel) {
+    add('Telegram', 'premium', 'Tamanho máximo por arquivo', 'ok', isPremium()
+      ? 'Conta Premium: arquivos de até 4 GB.'
+      : 'Conta comum: arquivos de até 2 GB. Com o Telegram Premium o limite sobe para 4 GB (o app percebe sozinho).', null);
     add('Telegram', 'admin', 'Permissão para publicar', ch.canPost ? 'ok' : 'error', ch.canPost ? 'Esta conta pode postar no canal.' : 'Esta conta não é administradora do canal: não consegue publicar.', ch.canPost ? null : { id: 'settings:telegram', label: 'Escolher outro canal' });
   }
   if (store) {
@@ -433,10 +446,10 @@ async function commitImport(ids) {
   // Antes de mandar as capas: sem o catálogo carregado as obras não seriam salvas (e as capas ficariam soltas no canal)
   if (!store.catalog) throw userError('O catálogo do canal ainda não foi carregado. Confira a conexão e tente de novo.', 'NO_CATALOG');
   if (store.publicStatus().conflict) throw userError('Resolva primeiro o conflito do catálogo (aviso no topo).', 'CONFLICT');
-  const limit = uploadLimit(isPremium());
+  const limit = uploadLimit(await checkPremium({ maxAge: 60 * 1000 }));
   const tooBig = ready.filter((d) => !d.pack && d.size > limit);
   const go = ready.filter((d) => !tooBig.includes(d));
-  if (!go.length) throw userError(`Todas passam do limite de ${formatBytes(limit)} por arquivo do Telegram.`, 'TOO_BIG');
+  if (!go.length) throw userError(`Todas passam do limite de ${isPremium() ? '4 GB (Premium)' : '2 GB'} por arquivo do Telegram.${isPremium() ? '' : ' Com o Telegram Premium o limite é de 4 GB.'}`, 'TOO_BIG');
   s.claudeAc?.abort();
   try {
     const items = [];
@@ -670,7 +683,7 @@ function registerIpc() {
     core.settings.set({ claudePath: r.filePaths[0] });
     return { ok: true, path: r.filePaths[0], version: claude.claudeVersion(r.filePaths[0]) };
   });
-  handle('limits', () => ({ ok: true, premium: isPremium(), limitBytes: uploadLimit(isPremium()), kinds: KIND_LABEL, formats: FORMAT_LABEL }));
+  handle('limits', async () => ({ ok: true, premium: await checkPremium(), limitBytes: uploadLimit(isPremium()), kinds: KIND_LABEL, formats: FORMAT_LABEL }));
 
   handle('queue:list', () => queue.list());
   handle('queue:cancel', (id) => { queue.cancel(id); return { ok: true }; });

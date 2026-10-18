@@ -35,6 +35,17 @@ function fileNameOf(doc) {
   return a ? a.fileName : '';
 }
 
+/** Dados da conta para a interface. Premium envia arquivos de até 4 GB (conta comum: 2 GB). */
+function userFrom(me) {
+  return {
+    id: String(me.id),
+    name: [me.firstName, me.lastName].filter(Boolean).join(' ') || me.username || 'Conta do Telegram',
+    username: me.username || '',
+    phone: me.phone ? `+${me.phone}` : '',
+    premium: !!me.premium,
+  };
+}
+
 class TelegramService extends EventEmitter {
   /**
    * @param {object} o
@@ -118,17 +129,21 @@ class TelegramService extends EventEmitter {
   async _afterLogin() {
     const me = await this.client.getMe();
     this.saveSession(this.client.session.save());
-    this._set({
-      state: 'ready',
-      error: null,
-      user: {
-        id: String(me.id),
-        name: [me.firstName, me.lastName].filter(Boolean).join(' ') || me.username || 'Conta do Telegram',
-        username: me.username || '',
-        phone: me.phone ? `+${me.phone}` : '',
-        premium: !!me.premium, // Premium envia arquivos de até 4 GB (comum: 2 GB)
-      },
-    });
+    this._set({ state: 'ready', error: null, user: userFrom(me) });
+  }
+
+  /**
+   * Relê a conta (getMe). Serve para notar quem assinou ou cancelou o Premium sem precisar
+   * reconectar: o limite por arquivo muda de 2 GB para 4 GB. Falhas mantêm o que já se sabia.
+   */
+  async refreshUser() {
+    if (this.status.state !== 'ready' || !this.client) return this.status.user;
+    try {
+      const user = userFrom(await this.client.getMe());
+      const cur = this.status.user || {};
+      if (user.premium !== cur.premium || user.name !== cur.name || user.username !== cur.username) this._set({ user });
+    } catch { /* sem rede: fica com o status anterior */ }
+    return this.status.user;
   }
 
   async _dropClient() {

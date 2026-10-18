@@ -4,7 +4,7 @@ import { h, clear, icon, button, busyButton, toast, modal, confirmDialog } from 
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
-import { S, api, go, fileUrl, filesFromDrop, LANGS, FORMAT_NAME } from './state.js';
+import { S, api, go, fileUrl, filesFromDrop, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 let repaint = () => {};
@@ -14,7 +14,8 @@ const drafts = () => S.imp?.drafts || [];
 const draftById = (id) => drafts().find((d) => d.id === id) || null;
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
 const checkedIds = () => drafts().filter((d) => S.impChecked.has(d.id)).map((d) => d.id);
-const readyOf = (list) => list.filter((d) => !d.error);
+const tooBig = (d) => !d.pack && d.size > fileLimit();
+const readyOf = (list) => list.filter((d) => !d.error && !tooBig(d));
 
 function setState(st) {
   if (st === undefined) return;
@@ -50,6 +51,7 @@ async function apply(promise, { paint = true } = {}) {
 
 function statusOf(d) {
   if (d.error) return h('span.badge.err', { title: d.error }, icon('alert'), 'erro');
+  if (tooBig(d)) return h('span.badge.err', { title: `O Telegram aceita ${limitLabel()}.${isPremium() ? '' : ' Com o Telegram Premium o limite sobe para 4 GB.'}` }, icon('alert'), 'grande demais');
   if (d.duplicateOf) return h('span.badge.warn', { title: `Parece com "${d.duplicateOf.title}", que já está no acervo${d.duplicateOf.exact ? ' (o mesmo arquivo)' : ''}.` }, d.duplicateOf.exact ? 'já enviada' : 'repetida?');
   if (d.claude) return h(`span.badge.${d.claude.confidence === 'alta' ? 'ok' : d.claude.confidence === 'media' ? 'info' : 'outline'}`, { title: d.claude.note || 'Dados pesquisados pelo Claude' }, icon('sparkles'), d.claude.confidence);
   if (!d.cover) return h('span.badge.outline', 'sem capa');
@@ -222,6 +224,7 @@ export function importView() {
     body,
     foot: h('div.a-foot',
       h('span.small.faint', `Nada é alterado nos arquivos originais · ${plural(list.length, 'obra', 'obras')} · ${formatBytes(totalSize)}`),
+      h(`span.badge.${isPremium() ? 'signal' : 'outline'}`, { title: isPremium() ? 'Conta do Telegram Premium' : 'Com o Telegram Premium o limite sobe para 4 GB — o app percebe sozinho.' }, isPremium() ? icon('star') : null, `Até ${limitLabel()}`),
       h('span.spacer'),
       button('Descartar', { kind: 'ghost', onClick: async () => {
         if (!(await confirmDialog({ title: 'Descartar a importação?', message: 'A lista e o que você editou aqui são descartados. Os arquivos originais não são tocados.', confirmLabel: 'Descartar', danger: true }))) return;
