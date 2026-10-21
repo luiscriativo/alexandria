@@ -18,7 +18,8 @@ export function coverEl(work, src, { cls = '', lazy = true, label = true } = {})
   const el = h(`div.cover${cls ? `.${cls}` : ''}`, ph);
   if (src) {
     const img = h('img', { src, alt: label ? displayTitle(work) : '', loading: lazy ? 'lazy' : 'eager', decoding: 'async', draggable: false });
-    img.addEventListener('load', () => ph.remove());
+    // Aparece suavemente: as capas chegam fora de ordem e assim não "pipocam" na grade
+    img.addEventListener('load', () => { img.classList.add('ready'); setTimeout(() => ph.remove(), 250); });
     img.addEventListener('error', () => img.remove());
     el.append(img);
   }

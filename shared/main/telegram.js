@@ -14,6 +14,7 @@ const { userError, floodWaitSeconds, rawMessage } = require('./errors');
 
 const CATALOG_FILENAME = 'alexandria-catalogo.json.gz';
 const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30 min
+const COVER_SIZE = 'x'; // tamanho de foto do Telegram com até 800 px no lado maior
 
 let tg; // carregado sob demanda (a biblioteca é pesada)
 function lib() {
@@ -65,6 +66,7 @@ class TelegramService extends EventEmitter {
     this.channel = null;      // entidade Api.Channel
     this.channelInfo = null;  // { id, title, isAdmin, isBroadcast }
     this.messageCache = new Map(); // id → { msg, at }
+    this.pendingGets = null;       // pedidos de mensagem juntados numa só chamada (getMessage)
     this.connecting = null;
     this.loginAbort = null;
     this.phoneLogin = null;
@@ -341,16 +343,47 @@ class TelegramService extends EventEmitter {
   }
 
   async getMessage(id, { fresh = false } = {}) {
+    id = Number(id);
     const cached = this.messageCache.get(id);
     if (!fresh && cached && Date.now() - cached.at < MESSAGE_TTL_MS) return cached.msg;
-    const client = this._requireClient();
-    const [msg] = await client.getMessages(this._requireChannel(), { ids: [Number(id)] });
+    const msg = await this._getMessageBatched(id);
     if (!msg || msg.className === 'MessageEmpty') {
       this.messageCache.delete(id);
       throw userError('A mensagem não existe mais no canal (pode ter sido apagada).', 'MESSAGE_NOT_FOUND');
     }
     this.messageCache.set(id, { msg, at: Date.now() });
     return msg;
+  }
+
+  /**
+   * Junta os pedidos que chegam quase juntos (ex.: as capas de uma tela inteira) numa só
+   * chamada ao Telegram, de até 100 mensagens, em vez de uma ida e volta por capa.
+   */
+  _getMessageBatched(id) {
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    if (!this.pendingGets) {
+      const batch = { waiters: new Map() };
+      this.pendingGets = batch;
+      setTimeout(async () => {
+        if (this.pendingGets === batch) this.pendingGets = null;
+        const ids = [...batch.waiters.keys()];
+        for (let i = 0; i < ids.length; i += 100) {
+          const part = ids.slice(i, i + 100);
+          try {
+            const msgs = await client.getMessages(channel, { ids: part });
+            part.forEach((x, k) => batch.waiters.get(x).forEach(({ resolve }) => resolve(msgs[k] || null)));
+          } catch (err) {
+            part.forEach((x) => batch.waiters.get(x).forEach(({ reject }) => reject(err)));
+          }
+        }
+      }, 15);
+    }
+    const batch = this.pendingGets;
+    return new Promise((resolve, reject) => {
+      if (!batch.waiters.has(id)) batch.waiters.set(id, []);
+      batch.waiters.get(id).push({ resolve, reject });
+    });
   }
 
   // ── Download (streaming) ─────────────────────────────────────────────────
@@ -402,18 +435,26 @@ class TelegramService extends EventEmitter {
   }
 
   /** Baixa o arquivo inteiro de uma mensagem (arquivos pequenos). */
-  async downloadFile(messageId) { return this.downloadImage(messageId); }
+  async downloadFile(messageId) { return this._download(messageId, false); }
 
-  /** Baixa uma imagem (capa) inteira. */
-  async downloadImage(messageId) {
+  /**
+   * Baixa uma imagem (capa). De uma foto vem a versão de 800 px que o Telegram já guarda
+   * (bem menor que a original e de sobra para as capas na tela); de um documento, ele inteiro.
+   */
+  async downloadImage(messageId) { return this._download(messageId, true); }
+
+  async _download(messageId, coverSize) {
     const client = this._requireClient();
-    let msg = await this.getMessage(Number(messageId));
+    const get = async (fresh) => {
+      const msg = await this.getMessage(Number(messageId), { fresh });
+      const small = coverSize && (msg.media?.photo?.sizes || []).some((s) => s.type === COVER_SIZE);
+      return client.downloadMedia(msg, small ? { thumb: COVER_SIZE } : {});
+    };
     try {
-      return await client.downloadMedia(msg, {});
+      return await get(false);
     } catch (err) {
       if (!/FILE_REFERENCE/.test(rawMessage(err))) throw err;
-      msg = await this.getMessage(Number(messageId), { fresh: true });
-      return client.downloadMedia(msg, {});
+      return get(true);
     }
   }
 

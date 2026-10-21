@@ -60,6 +60,7 @@ class AppCore extends EventEmitter {
     this.notifications = new Set();
     this.passwordWaiter = null;
     this.reconnectTimer = null;
+    this.imageLoads = new Map(); // id da capa → download em andamento
     this.demoDir = devArg('demo') ? path.resolve(devArg('demo')) : null;
   }
 
@@ -186,17 +187,27 @@ class AppCore extends EventEmitter {
     return path.join(this.cacheDir, 'images', `${this.settings.get('channelId') || 'x'}-${Number(id)}.jpg`);
   }
 
-  async resolveImage(id) {
+  /** A mesma capa pedida duas vezes ao mesmo tempo (grade + destaque) é baixada uma vez só. */
+  resolveImage(id) {
+    const key = Number(id);
+    if (!this.imageLoads.has(key)) {
+      this.imageLoads.set(key, this._loadImage(key).finally(() => this.imageLoads.delete(key)));
+    }
+    return this.imageLoads.get(key);
+  }
+
+  async _loadImage(id) {
     const file = this.imageCachePath(id);
     try {
-      const buffer = fs.readFileSync(file);
+      // Leitura assíncrona: com muitas capas no cache, a síncrona segurava o processo principal
+      const buffer = await fs.promises.readFile(file);
       const now = new Date();
       fs.utimes(file, now, now, () => {});
       return { buffer, mimeType: 'image/jpeg' };
     } catch { /* não está no cache */ }
     await this.waitForChannel();
-    const buffer = await this.telegram.downloadImage(Number(id));
-    if (!buffer) return null;
+    const buffer = await this.telegram.downloadImage(id);
+    if (!buffer?.length) return null;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFile(file, buffer, () => {});
     return { buffer, mimeType: 'image/jpeg' };

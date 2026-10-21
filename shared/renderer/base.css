@@ -347,7 +347,8 @@ table.data tr.selected td { background: var(--accent-soft); }
 
 /* ── Capas ──────────────────────────────────────────────────────────────── */
 .cover { position: relative; aspect-ratio: 2 / 3; background: var(--surface-3); border-radius: 2px; overflow: hidden; display: block; }
-.cover img { width: 100%; height: 100%; object-fit: cover; display: block; filter: saturate(.92) contrast(1.02); }
+.cover img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; display: block; filter: saturate(.92) contrast(1.02); opacity: 0; transition: opacity .25s ease; }
+.cover img.ready { opacity: 1; }
 .cover .ph { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 10px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); background: repeating-linear-gradient(135deg, var(--surface-2) 0 6px, var(--surface-3) 6px 7px); }
 .cover .ph .t { font-family: var(--font-serif); text-transform: none; letter-spacing: 0; font-size: 15px; line-height: 1.15; color: var(--text); }
 
