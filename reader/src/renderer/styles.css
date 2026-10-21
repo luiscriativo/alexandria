@@ -176,3 +176,17 @@ html.viewer-open #app { visibility: hidden; }
 .dl-group .btn + .btn { margin-left: -1px; }
 .dl-group .btn:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .dl-group .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+
+/* Configurações › Kindle */
+.kindle-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.kstep { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); }
+.kstep b { display: block; margin-bottom: 4px; }
+.kstep a { display: inline-block; margin-top: 6px; cursor: pointer; }
+.knum { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--rule); font-family: var(--font-mono); font-size: 12px; }
+.kindle-other[hidden] { display: none; }
+.kindle-other { display: flex; flex-direction: column; gap: 14px; }
+.field a { cursor: pointer; }
+.ok-text { color: var(--ok); display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 1100px) { .kindle-steps { grid-template-columns: 1fr; } }
+.kindle-form .field { max-width: 560px; }
+.kindle-form .segmented { align-self: flex-start; }

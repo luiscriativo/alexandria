@@ -9,6 +9,8 @@ const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
+const kindle = require('./kindle');
+const nodemailer = require('nodemailer');
 const { plural, formatBytes } = require('./shared/format');
 const { catalogStats, findSeries } = require('./shared/catalog-view');
 const { friendlyError } = require('./shared/errors');
@@ -32,7 +34,9 @@ const core = new AppCore({
     bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
     libraryView: 'grid', librarySort: 'recent',
     downloadsDir: '', cacheLimitGb: 4,
+    kindleEmail: '', fromEmail: '', smtpProvider: 'gmail', smtpHost: kindle.PROVIDERS.gmail.host, smtpPort: kindle.PROVIDERS.gmail.port, smtpSecure: true,
   },
+  secretKeys: ['smtpPassword'],
   settingsRules: {
     textSize: (v) => { if (!ZOOM[v]) throw new Error('Tamanho inválido'); core.win?.webContents.setZoomFactor(ZOOM[v]); return v; },
     comicMode: oneOf(['single', 'double', 'scroll'], 'Modo'),
@@ -51,13 +55,21 @@ const core = new AppCore({
     librarySort: oneOf(['recent', 'title', 'year', 'series'], 'Ordem'),
     downloadsDir: (v) => String(v || ''),
     cacheLimitGb: (v) => { const n = Number(v); if (![1, 2, 4, 8, 16, 32].includes(n)) throw new Error('Limite inválido'); setImmediate(() => cache?.trim()); return n; },
+    kindleEmail: (v) => String(v || '').trim().slice(0, 200),
+    fromEmail: (v) => String(v || '').trim().slice(0, 200),
+    smtpProvider: oneOf([...Object.keys(kindle.PROVIDERS), 'other'], 'Conta de email'),
+    smtpHost: (v) => String(v || '').trim().slice(0, 200),
+    smtpPort: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error('Porta inválida'); return n; },
+    smtpSecure: (v) => !!v,
+    // Senha de app (o Google mostra em grupos de 4 letras: os espaços não fazem parte)
+    smtpPassword: (v) => String(v || '').replace(/\s+/g, '').slice(0, 200),
   },
   rendererDir: path.join(__dirname, '..', 'renderer'),
   preload: path.join(__dirname, 'preload.js'),
   icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
   window: { width: 1440, height: 900, minWidth: 1060, minHeight: 660 },
   extraChecks: async () => readerChecks(),
-  isBusy: () => (downloads?.isBusy() ? 'Há obras sendo baixadas.' : null),
+  isBusy: () => (downloads?.isBusy() ? 'Há obras sendo baixadas.' : sender?.isBusy() ? 'Há obras sendo enviadas ao Kindle.' : null),
 });
 
 let catalog;
@@ -65,6 +77,7 @@ let progress;
 let cache;
 let downloads;
 let opener;
+let sender;
 
 const downloadsDir = () => core.settings.get('downloadsDir') || path.join(app.getPath('downloads'), 'Alexandria');
 const works = () => catalog?.state.catalog?.works || [];
@@ -99,6 +112,32 @@ function readerChecks() {
   return checks;
 }
 
+// ── Kindle ───────────────────────────────────────────────────────────────
+
+const kindleConfig = () => ({
+  kindleEmail: core.settings.get('kindleEmail'), fromEmail: core.settings.get('fromEmail'),
+  smtpHost: core.settings.get('smtpHost'), smtpPort: core.settings.get('smtpPort'), smtpSecure: core.settings.get('smtpSecure'),
+  password: core.settings.get('smtpPassword'),
+});
+
+/** Servidor de email da pessoa. Na demonstração, os emails viram arquivos .eml em demo-data/kindle-enviados. */
+function kindleTransport(cfg) {
+  if (core.demoDir) {
+    const out = path.join(core.demoDir, 'kindle-enviados');
+    const t = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    return {
+      verify: async () => true,
+      sendMail: async (msg) => {
+        const info = await t.sendMail(msg);
+        fs.mkdirSync(out, { recursive: true });
+        fs.writeFileSync(path.join(out, `${Date.now()}.eml`), info.message);
+        return info;
+      },
+    };
+  }
+  return nodemailer.createTransport({ host: cfg.smtpHost, port: Number(cfg.smtpPort), secure: !!cfg.smtpSecure, auth: { user: cfg.fromEmail.trim(), pass: cfg.password }, connectionTimeout: 20000 });
+}
+
 const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
   try { return await fn(...a); } catch (err) { return { ok: false, error: friendlyError(err) }; }
 });
@@ -111,6 +150,9 @@ app.whenReady().then(async () => {
   cache = new ReadingCache({ dir: path.join(ud, 'obras'), telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), getLimitBytes: () => core.settings.get('cacheLimitGb') * GB });
   downloads = new DownloadQueue({ telegram: core.telegram, cache, getDir: downloadsDir });
   opener = new BookOpener({ cache, stream: core.stream, pagesDir: path.join(ud, 'paginas') });
+  sender = new kindle.KindleSender({ dir: ud, cache, getConfig: kindleConfig, makeTransport: kindleTransport });
+  sender.on('item', (i) => core.send('kindle:item', i));
+  sender.on('failed', (i) => core.notify('Não foi para o Kindle', `${i.title}: ${i.error}`));
 
   catalog.on('state', (st) => core.send('catalog:state', st));
   catalog.on('updated', (c) => core.send('catalog:updated', { works: c.works.length }));
@@ -173,6 +215,16 @@ app.whenReady().then(async () => {
     if (!s) return { ok: false, error: 'Série não encontrada.' };
     const n = downloads.add(s.works);
     return { ok: true, queued: n, skipped: s.works.length - n, dir: downloadsDir() };
+  });
+  handle('kindle:status', () => ({ ok: true, history: sender.history(), items: sender.list(), providers: kindle.PROVIDERS, configError: kindle.configError(kindleConfig()) }));
+  handle('kindle:verify', async () => { await sender.verify(); return { ok: true }; });
+  handle('kindle:send', (workIds) => ({ ok: true, ...sender.add((workIds || []).map(workById)) }));
+  handle('kindle:series', (name) => {
+    const s = findSeries(works(), name);
+    if (!s) return { ok: false, error: 'Série não encontrada.' };
+    // As que ainda não foram, e só as que o Kindle recebe
+    const list = s.works.filter((w) => !sender.history()[w.id] && !kindle.kindleFile(w).error);
+    return { ok: true, ...sender.add(list), already: s.works.filter((w) => sender.history()[w.id]).length };
   });
   handle('dl:list', () => downloads.list().map(publicItem));
   handle('dl:cancel', (id) => { downloads.cancel(id); return { ok: true }; });

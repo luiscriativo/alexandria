@@ -32,6 +32,7 @@
     "big-integer": "^1.6.52",
     "electron-updater": "^6.8.9",
     "node-unrar-js": "^2.0.2",
+    "nodemailer": "^10.1.7",
     "pdfjs-dist": "^6.4.299",
     "qrcode": "^1.5.4",
     "telegram": "^2.26.22",

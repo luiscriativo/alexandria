@@ -35,6 +35,7 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Página da obra** com capa grande, sinopse, autores e editora clicáveis (viram filtro) e o progresso.
 - **Minha estante**: lendo agora, lidas e próximas da série.
 - **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`. A tela **Downloads** mostra o que está baixando (com a capa), o que já foi baixado e as cópias guardadas para leitura, com o espaço usado.
+- **Enviar ao Kindle**: EPUBs e livros em PDF vão por email para o seu endereço `@kindle.com`, uma obra ou a série inteira (as que ainda não foram), e a obra fica marcada com a data do envio. Configure uma vez em **Configurações › Kindle** (no Gmail, com uma senha de app; o email precisa estar aprovado na Amazon).
 - **Configurações** numa página só: tema **papel, tinta (escuro) ou automático** escolhido pela amostra, um cartão por tipo de obra (HQs, PDFs e livros) com o jeito de ler, conta e canal, espaço em disco.
 - **Diagnóstico** com o caminho que a obra faz (internet → Telegram → acervo → este computador) e um botão para corrigir cada problema.
 

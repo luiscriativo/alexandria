@@ -27,6 +27,7 @@ const S = {
   dl: new Map(),        // id → item da fila de downloads
   dlSummary: { active: 0, errors: 0, overall: null },
   fetches: new Map(),   // workId → progresso do download para ler
+  kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
   welcomeStep: null,
 };
 
@@ -438,6 +439,7 @@ function seriesDetailView() {
             const r = await api.dl.series(s.name);
             if (r?.error) toast('error', r.error); else toast('success', `${plural(r.queued, 'obra entrou', 'obras entraram')} na fila de downloads.`, { action: { label: 'Ver', run: () => go('downloads') } });
           }),
+          s.works.some((w) => w.file && kindleFormat(w)) ? busyButton('Enviar a série ao Kindle', { iconName: 'send', title: 'Manda por email as que ainda não foram' }, () => sendToKindle([], { series: s.name })) : null,
           h('div.hero-progress', { style: { margin: '0 0 0 12px' } }, h('div.progress.signal', { style: { width: '180px' } }, h('div', { style: { width: `${s.count ? (done / s.count) * 100 : 0}%` } })), h('span.label', `${done} de ${s.count} lidas`))))),
     section('Edições', h('div.book-grid', s.works.map((w) => bookCard(w)))));
 }
@@ -457,6 +459,7 @@ function metaRows(w) {
     ['Idioma', langName(w.language)],
     ['Formato', `${FORMAT_NAME[w.format] || w.format}${w.pages ? ` · ${w.pages} pág.` : ''}${w.file ? ` · ${formatBytes(w.file.size)}` : ''}`],
     ['Também em', (w.alternates || []).map((a) => `${FORMAT_NAME[a.format] || a.format} · ${formatBytes(a.size)}`).join(' / ')],
+    ['Kindle', kindleSentLabel(w)],
     ['ISBN', w.isbn],
     ['Título orig.', w.originalTitle],
     ['Registro', codes.get(w.id) || ''],
@@ -473,6 +476,48 @@ function downloadButtons(w) {
     button(`Baixar ${short(w.format)}`, { size: 'large', iconName: 'download', title: `${formatBytes(w.file.size)}`, onClick: () => download([w]) }),
     alts.map((a) => button(short(a.format), { size: 'large', title: `Baixar em ${short(a.format)} (${formatBytes(a.size)})`, onClick: () => download([w], a.format) })))];
 }
+
+// ── Kindle ───────────────────────────────────────────────────────────────
+
+async function refreshKindle() {
+  const r = await api.kindle.status();
+  if (!r?.ok) return;
+  S.kindle = { ...S.kindle, history: r.history, configError: r.configError, providers: r.providers, items: new Map(r.items.map((i) => [i.id, i])) };
+}
+
+/** O formato que vai para o Kindle (o mesmo critério do processo principal): EPUB; PDF só de livro. */
+function kindleFormat(w) {
+  const formats = [w.file ? w.format : null, ...(w.alternates || []).map((a) => a.format)].filter(Boolean);
+  if (formats.includes('epub')) return 'epub';
+  return w.kind === 'book' && formats.includes('pdf') ? 'pdf' : null;
+}
+
+const kindleBusy = (workId) => [...S.kindle.items.values()].find((i) => i.workId === workId && ['waiting', 'preparing', 'sending'].includes(i.stage));
+
+async function sendToKindle(list, { series } = {}) {
+  if (S.kindle.configError) {
+    toast('info', `Configure o envio para o Kindle primeiro: ${S.kindle.configError}`, { action: { label: 'Configurar', run: () => go('settings', { section: 'kindle' }) } });
+    return;
+  }
+  const r = series ? await api.kindle.series(series) : await api.kindle.send(list.map((w) => w.id));
+  if (r?.error) { toast('error', r.error); return; }
+  // Uma obra só: o próprio botão mostra o andamento
+  if (r.queued && series) toast('info', `${plural(r.queued, 'obra indo', 'obras indo')} para o Kindle${r.already ? ` (${plural(r.already, 'já tinha ido', 'já tinham ido')})` : ''}…`);
+  else if (series && !r.queued) toast('info', r.already ? 'Todas as obras desta série já foram para o Kindle.' : 'Nenhuma obra desta série pode ir para o Kindle (só EPUB e livros em PDF).');
+  for (const s of r.skipped || []) toast('warn', `${s.title}: ${s.reason}`);
+}
+
+/** Botão da página da obra (só aparece para o que o Kindle recebe). */
+function kindleButton(w) {
+  const fmt = kindleFormat(w);
+  if (!fmt || !w.file) return null;
+  const busy = kindleBusy(w.id);
+  if (busy) return button(busy.stage === 'preparing' ? 'Preparando para o Kindle…' : 'Enviando ao Kindle…', { size: 'large', iconName: 'loader', disabled: true });
+  const sent = S.kindle.history[w.id];
+  return button(sent ? 'Enviar de novo ao Kindle' : 'Enviar ao Kindle', { size: 'large', iconName: 'send', title: `Manda o ${FORMAT_NAME[fmt]} por email para o seu Kindle`, onClick: () => sendToKindle([w]) });
+}
+
+const kindleSentLabel = (w) => { const s = S.kindle.history[w.id]; return s ? `Enviada em ${new Date(s.at).toLocaleDateString('pt-BR')} (${FORMAT_NAME[s.format] || s.format})` : ''; };
 
 function linkList(names, key) {
   return names.flatMap((n, i) => [i ? ', ' : null, h('a', { onclick: () => filterBy(key, n) }, n)]);
@@ -508,6 +553,7 @@ function workView() {
         h('div.row.wrap', { style: { gap: '10px' } },
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
           ...downloadButtons(w),
+          kindleButton(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),
         st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
         h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),
@@ -645,7 +691,7 @@ function segmentedSetting(key, options) {
   }, ic ? icon(ic) : null, label)));
 }
 
-const SETTINGS_SECTIONS = [['general', 'Aparência'], ['reading', 'Leitura'], ['telegram', 'Conta e canal'], ['storage', 'Armazenamento'], ['about', 'Sobre']];
+const SETTINGS_SECTIONS = [['general', 'Aparência'], ['reading', 'Leitura'], ['kindle', 'Kindle'], ['telegram', 'Conta e canal'], ['storage', 'Armazenamento'], ['about', 'Sobre']];
 
 function settingsView() {
   const st = S.tg || {};
@@ -653,7 +699,7 @@ function settingsView() {
   const all = works();
   const read = all.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
   const want = S.view.params?.section;
-  const sections = { general: settingsGeneral, reading: settingsReading, telegram: settingsTelegram, storage: settingsStorage, about: settingsAbout };
+  const sections = { general: settingsGeneral, reading: settingsReading, kindle: settingsKindle, telegram: settingsTelegram, storage: settingsStorage, about: settingsAbout };
   const nav = h('nav.room-nav', SETTINGS_SECTIONS.map(([k, label]) => h(`button${k === (want || 'general') ? '.active' : ''}`, { dataset: { sec: k }, onclick: () => root.querySelector(`#set-${k}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)),
     h('span.spacer'), h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
   const page = h('div.page.settings-page',
@@ -752,6 +798,71 @@ function settingsReading() {
         [[h('kbd', 'F')], 'tela cheia'],
         [[h('kbd', 'Esc')], 'fechar o leitor'],
       ].map(([keys, what]) => h('div', h('dt', keys), h('dd', what))))));
+}
+
+/** Enviar para o Kindle: o endereço @kindle.com e a conta de email que manda. */
+function settingsKindle() {
+  const st = S.settings;
+  const providers = S.kindle.providers || {};
+  let provider = st.smtpProvider || 'gmail';
+  const input = (value, attrs = {}) => h('input.input', { type: 'text', value: value ?? '', spellcheck: false, autocomplete: 'off', ...attrs });
+  const kindleEmail = input(st.kindleEmail, { placeholder: 'seu-nome_abc123@kindle.com' });
+  const fromEmail = input(st.fromEmail, { type: 'email', placeholder: 'voce@gmail.com' });
+  const password = input('', { type: 'password', placeholder: st.has_smtpPassword ? '•••• guardada (digite para trocar)' : 'senha de app' });
+  const host = input(st.smtpHost, { placeholder: 'smtp.seuprovedor.com' });
+  const port = input(st.smtpPort, { type: 'number', min: 1, max: 65535, style: { width: '100px' } });
+  const secure = h('input', { type: 'checkbox', checked: !!st.smtpSecure });
+  const field = (label, el, hint) => h('div.field', h('label', label), el, hint ? h('div.small.faint', hint) : null);
+  const other = h('div.kindle-other', { hidden: provider !== 'other' },
+    field('Servidor de envio (SMTP)', host), h('div.row', { style: { gap: '14px', alignItems: 'flex-end' } }, field('Porta', port), h('label.row.small', { style: { gap: '6px', paddingBottom: '9px' } }, secure, 'Conexão segura (SSL, porta 465)')));
+  const helpLink = h('a.small', { onclick: () => providers[provider]?.help && api.openExternal(providers[provider].help) }, 'Criar uma senha de app');
+  const syncHelp = () => { helpLink.hidden = !providers[provider]?.help; };
+  syncHelp();
+  const seg = h('div.segmented', [...Object.entries(providers).map(([k, p]) => [k, p.label]), ['other', 'Outro']].map(([k, label]) => h(`button${k === provider ? '.active' : ''}`, {
+    onclick: (e) => {
+      provider = k;
+      [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget));
+      other.hidden = k !== 'other';
+      syncHelp();
+    },
+  }, label)));
+  const status = h('div.small', S.kindle.configError ? h('span.faint', S.kindle.configError) : h('span.ok-text', icon('check-circle'), ' Pronto para enviar.'));
+  const save = async (quiet) => {
+    const p = providers[provider];
+    const patch = {
+      kindleEmail: kindleEmail.value, fromEmail: fromEmail.value, smtpProvider: provider,
+      smtpHost: p ? p.host : host.value, smtpPort: p ? p.port : Number(port.value || 587), smtpSecure: p ? p.secure : secure.checked,
+    };
+    if (password.value) patch.smtpPassword = password.value;
+    await saveSetting(patch, quiet ? null : 'Configuração do Kindle salva.');
+    password.value = '';
+    if (S.settings.has_smtpPassword) password.placeholder = '•••• guardada (digite para trocar)';
+    await refreshKindle();
+    status.replaceChildren(S.kindle.configError ? h('span.faint', S.kindle.configError) : h('span.ok-text', icon('check-circle'), ' Pronto para enviar.'));
+  };
+  const sentCount = Object.keys(S.kindle.history || {}).length;
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.kindle-steps',
+      h('div.kstep', h('span.knum', '1'), h('div', h('b', 'Seu endereço do Kindle'), h('div.small.faint', 'Em amazon.com.br › Conteúdo e dispositivos › Preferências › Configurações de documentos pessoais.'))),
+      h('div.kstep', h('span.knum', '2'), h('div', h('b', 'O email que envia'), h('div.small.faint', 'No Gmail, iCloud e Yahoo, use uma senha de app (a senha normal da conta não funciona).'))),
+      h('div.kstep', h('span.knum', '3'), h('div', h('b', 'Aprove esse email na Amazon'), h('div.small.faint', 'Na mesma página do passo 1, em "Lista de e-mails aprovados para documentos pessoais".'),
+        h('a.small', { onclick: () => api.openExternal('https://www.amazon.com.br/myk') }, 'Abrir Conteúdo e dispositivos')))),
+    h('div.ledger.pad.col.kindle-form', { style: { gap: '14px' } },
+      field('Endereço do Kindle', kindleEmail),
+      field('Conta de email', seg),
+      field('Email que envia', fromEmail),
+      field('Senha de app', password, helpLink),
+      other,
+      h('div.row.wrap', { style: { gap: '8px', alignItems: 'center' } },
+        busyButton('Salvar', { kind: 'primary', iconName: 'check' }, () => save(false)),
+        busyButton('Testar a conexão', { iconName: 'mail' }, async () => {
+          await save(true);
+          if (S.kindle.configError) { toast('warn', S.kindle.configError); return; }
+          const r = await api.kindle.verify();
+          if (r?.error) toast('error', r.error); else toast('success', 'O servidor de email aceitou o login. Tudo certo para enviar.');
+        }),
+        h('span.spacer'), status)),
+    h('div.small.faint', `EPUB e livros em PDF, até 50 MB. ${sentCount ? `${plural(sentCount, 'obra já foi', 'obras já foram')} para o Kindle por aqui.` : 'Na página de cada obra aparece "Enviar ao Kindle".'}`));
 }
 
 function settingsTelegram() {
@@ -914,6 +1025,7 @@ async function boot() {
   let dlList;
   [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
+  await refreshKindle();
   installPasswordPrompt();
   await initUpdates();
   refreshCached();
@@ -944,6 +1056,14 @@ async function boot() {
     const changed = (s.active > 0) !== (S.dlSummary.active > 0) || s.active !== S.dlSummary.active;
     S.dlSummary = s;
     if (!isViewerOpen() && changed) refreshTop();
+  });
+  api.on('kindle:item', (i) => {
+    S.kindle.items.set(i.id, i);
+    if (i.stage === 'done') {
+      S.kindle.history[i.workId] = { at: new Date().toISOString(), format: i.format };
+      toast('success', `"${i.title}" foi para o Kindle. Aparece lá em alguns minutos.`);
+    } else if (i.stage === 'error') toast('error', `"${i.title}" não foi para o Kindle: ${i.error}`);
+    if (!isViewerOpen() && ['work', 'seriesDetail'].includes(S.view.name)) renderContent({ keepTop: true });
   });
   api.on('toast', ({ kind, message }) => toast(kind, message));
 

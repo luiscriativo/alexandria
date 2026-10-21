@@ -7,7 +7,7 @@ const invoke = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',
-  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary',
+  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -54,6 +54,12 @@ contextBridge.exposeInMainWorld('api', {
     status: () => invoke('library:status'),
     clear: () => invoke('library:clear'),
     remove: (workId) => invoke('library:remove', workId),
+  },
+  kindle: {
+    status: () => invoke('kindle:status'),
+    verify: () => invoke('kindle:verify'),
+    send: (workIds) => invoke('kindle:send', workIds),
+    series: (name) => invoke('kindle:series', name),
   },
   dl: {
     add: (workIds) => invoke('dl:add', workIds),
