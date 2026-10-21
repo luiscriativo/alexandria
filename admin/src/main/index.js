@@ -19,6 +19,7 @@ const { Imaging } = require('./imaging');
 const importer = require('./importer');
 const md = require('./metadata');
 const claude = require('./claude');
+const review = require('./review');
 const covers = require('./covers');
 const cleanup = require('./channel-cleanup');
 const duplicates = require('./duplicates');
@@ -664,6 +665,80 @@ async function suggestForWork(id) {
 }
 let workClaudeAc = null;
 
+// ── Revisão do acervo em lotes ───────────────────────────────────────────
+//
+// Cada clique manda as próximas obras não revisadas ao Claude. O resultado fica guardado
+// (review.json, sobrevive a fechar o app) até você aplicar ou descartar; ao aplicar, as obras
+// ganham a marca claudeReview no catálogo e não entram de novo nos próximos lotes.
+
+const REVIEW_BATCH = 10;
+const reviewFile = () => userDir('review.json');
+let pendingReview = null; // { at, summary, items: [{ id, confidence, note, rows }] }
+
+function reviewState() {
+  const all = works();
+  const reviewed = all.filter((w) => w.claudeReview).length;
+  return { total: all.length, reviewed, batch: REVIEW_BATCH, pending: pendingReview };
+}
+
+async function runReview() {
+  if (pendingReview) throw userError('Confira o lote anterior antes de pedir outro.', 'PENDING');
+  if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
+  const all = works();
+  const targets = review.pickForReview(all, REVIEW_BATCH);
+  if (!targets.length) return { ok: true, ...reviewState(), empty: true };
+  const drafts = targets.map((w) => ({ name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w }));
+  const ids = new Set(targets.map((w) => w.id));
+  const others = all.filter((x) => !ids.has(x.id));
+  const prompt = claude.buildPrompt(drafts, {
+    categories: categories(others).map((c) => c.name), tags: tagsOf(others).map((t) => t.name), publishers: publishers(others).map((p) => p.name),
+    series: seriesList(others).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
+  });
+  const head = `Revisando ${plural(targets.length, 'obra', 'obras')} com o Claude`;
+  core.send('busy', { message: `${head}…`, cancel: 'claude' });
+  const ac = new AbortController();
+  workClaudeAc = ac;
+  try {
+    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, onProgress: (text) => core.send('busy', { message: `${head} · ${text}`, cancel: 'claude' }) });
+    const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
+    const items = targets.map((w, i) => {
+      const data = sug.works.get(`W${i + 1}`);
+      const confidence = data?.confidence || 'baixa';
+      return { id: w.id, confidence, note: data ? data.note : 'O Claude não devolveu esta obra.', rows: data ? review.reviewRows(w, canonicalMeta({ ...data }), confidence) : [] };
+    });
+    pendingReview = { at: new Date().toISOString(), summary: sug.summary, items };
+    writeJsonAtomic(reviewFile(), pendingReview);
+    return { ok: true, ...reviewState() };
+  } finally {
+    workClaudeAc = null;
+    core.send('busy', null);
+  }
+}
+
+/** choices: { [workId]: [campos marcados] }. Grava o que foi marcado e põe a marca de revisada em todas do lote. */
+function applyReview(choices = {}) {
+  if (!pendingReview) return { ok: true, ...reviewState(), applied: 0 };
+  let applied = 0;
+  for (const item of pendingReview.items) {
+    if (!store.getWork(item.id)) continue; // apagada enquanto isso
+    const picked = new Set(Array.isArray(choices[item.id]) ? choices[item.id] : []);
+    const patch = {};
+    for (const r of item.rows) if (picked.has(r.field)) patch[r.field] = r.next;
+    const clean = cleanMeta(patch);
+    if (Object.keys(clean).length) applied++;
+    store.updateWork(item.id, { ...clean, claudeReview: { at: pendingReview.at, confidence: item.confidence } }, { source: 'claude' });
+  }
+  discardReview();
+  return { ok: true, ...reviewState(), applied };
+}
+
+/** Joga fora o resultado do lote sem marcar as obras (elas voltam a entrar nos próximos lotes). */
+function discardReview() {
+  pendingReview = null;
+  try { fs.rmSync(reviewFile(), { force: true }); } catch { /* já não existe */ }
+  return { ok: true, ...reviewState() };
+}
+
 async function exportSetup() {
   const apiId = Number(core.settings.get('apiId'));
   const apiHash = core.settings.get('apiHash');
@@ -727,8 +802,10 @@ function registerIpc() {
 
   handle('meta:lookup', (query) => lookup(query));
 
-  handle('work:update', (id, patch) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch)) }));
-  handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean); return { ok: true }; });
+  // Origem dos dados: o que você muda é "editado por você" (a revisão em lotes não troca depois)
+  const sourceOf = (opts) => (['claude'].includes(opts?.source) ? opts.source : 'manual');
+  handle('work:update', (id, patch, opts) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch), { source: sourceOf(opts) }) }));
+  handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean, { source: 'manual' }); return { ok: true }; });
   handle('work:setCover', (id, source) => setWorkCover(id, source));
   handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
   handle('work:retry', (ids) => retryPending(ids));
@@ -741,6 +818,10 @@ function registerIpc() {
   });
   handle('work:suggest', (id) => suggestForWork(id));
   handle('work:stopSuggest', () => { workClaudeAc?.abort(); return { ok: true }; });
+  handle('review:state', () => ({ ok: true, ...reviewState() }));
+  handle('review:run', () => runReview());
+  handle('review:apply', (choices) => applyReview(choices));
+  handle('review:discard', () => discardReview());
   handle('work:source', (id) => ({ ok: true, path: sources[id]?.path || null, exists: !!(sources[id] && fs.existsSync(sources[id].path)) }));
   handle('work:revealSource', (id) => { if (sources[id] && fs.existsSync(sources[id].path)) shell.showItemInFolder(sources[id].path); return { ok: true }; });
   handle('series:setInfo', (name, info) => { store.setSeriesInfo(name, info); return { ok: true }; });
@@ -772,6 +853,8 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = 'dark';
   const ud = app.getPath('userData');
   sources = readJson(path.join(ud, 'sources.json'), {});
+  pendingReview = readJson(path.join(ud, 'review.json'), null);
+  if (!Array.isArray(pendingReview?.items)) pendingReview = null;
   store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId') });
   queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, isPremium, captionFor });
 

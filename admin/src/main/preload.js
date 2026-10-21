@@ -65,7 +65,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   meta: { lookup: (query) => invoke('meta:lookup', query) },
   work: {
-    update: (id, patch) => invoke('work:update', id, patch),
+    update: (id, patch, opts) => invoke('work:update', id, patch, opts),
     bulk: (ids, patch) => invoke('work:bulk', ids, patch),
     setCover: (id, source) => invoke('work:setCover', id, source),
     remove: (ids, opts) => invoke('work:delete', ids, opts),
@@ -79,6 +79,12 @@ contextBridge.exposeInMainWorld('api', {
     revealSource: (id) => invoke('work:revealSource', id),
   },
   series: { setInfo: (name, info) => invoke('series:setInfo', name, info) },
+  review: {
+    state: () => invoke('review:state'),
+    run: () => invoke('review:run'),
+    apply: (choices) => invoke('review:apply', choices),
+    discard: () => invoke('review:discard'),
+  },
   claude: { find: () => invoke('claude:find'), pick: () => invoke('claude:pick') },
   limits: () => invoke('limits'),
   queue: {

@@ -81,6 +81,8 @@ const Work = z.object({
   alternates: z.array(AltFile).max(8).default([]),
   // Links de referência (página da obra em um banco de dados, editora…)
   links: z.array(z.string().url().max(500)).max(8).default([]),
+  // Quando o Claude revisou a obra pelo Acervo (o Admin não pede de novo; o leitor ignora)
+  claudeReview: z.object({ at: isoDate, confidence: z.enum(['alta', 'media', 'baixa']) }).nullable().default(null),
   // Origem de cada campo (só informativo)
   sources: z.record(z.string(), z.enum(META_SOURCES)).default({}),
   // Nome do arquivo original e impressão digital (o Admin usa para não enviar duas vezes)

@@ -15,6 +15,7 @@ const { friendlyError, userError } = require('./shared/errors');
 const { plural } = require('./shared/format');
 
 const PUBLISH_DELAY_MS = 2500;
+const NOT_META = new Set(['cover', 'claudeReview', 'pages']); // campos que não são "dados da obra"
 
 /** Troca o arquivo principal da obra pelo do outro formato `format` (o principal vira outro formato). */
 function swapPrimary(w, format) {
@@ -170,13 +171,17 @@ class CatalogStore extends EventEmitter {
     return this.mutate((cat) => { cat.works.push(...valid); return valid; });
   }
 
-  /** Muda campos de uma obra (metadados, capa) sem mexer no arquivo. */
-  updateWork(id, patch) {
+  /**
+   * Muda campos de uma obra (metadados, capa) sem mexer no arquivo. source: de onde vieram os
+   * dados ('manual', 'claude'…), anotado em `sources` para cada campo de metadado mudado.
+   */
+  updateWork(id, patch, { source } = {}) {
     const w = this.getWork(id);
     if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
     const clean = { ...patch };
-    for (const k of ['id', 'file', 'alternates', 'addedAt', 'fingerprint', 'sourceName']) delete clean[k];
-    return this.saveWork({ ...w, ...clean });
+    for (const k of ['id', 'file', 'alternates', 'addedAt', 'fingerprint', 'sourceName', 'sources']) delete clean[k];
+    const marks = source ? Object.keys(clean).filter((k) => !NOT_META.has(k)).map((k) => [k, source]) : [];
+    return this.saveWork({ ...w, ...clean, ...(marks.length ? { sources: { ...w.sources, ...Object.fromEntries(marks) } } : {}) });
   }
 
   removeWork(id) {

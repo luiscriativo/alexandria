@@ -231,6 +231,7 @@ function libraryView() {
     h('div.row.wrap', { style: { gap: '6px' } },
       chip('', `Todas · ${all.length}`), chip('pending', `Sem arquivo · ${counts.pending}`), chip('sending', `Enviando · ${counts.sending}`), chip('problem', 'Com problema'), chip('nocover', `Sem capa · ${counts.nocover}`),
       h('span.spacer'), h('span.small.faint', `${label}${st.revision ? ` · revisão ${st.revision}` : ''}${st.state === 'synced' && st.publishedAt ? ` · ${relativeTime(st.publishedAt)}` : ''}`), h(`span.led.${led}`), sort, viewToggle),
+    reviewStrip(all),
     checked.length ? h('div.toolbar-row.selection',
       h('b', `${checked.length} marcada(s)`),
       button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkWorks(checked) }),
@@ -242,6 +243,90 @@ function libraryView() {
   body.addEventListener('dragover', (e) => e.preventDefault());
   body.addEventListener('drop', (e) => { e.preventDefault(); addPaths(filesFromDrop(e)); });
   return { chips: [h('span.chip', `${plural(list.length, 'obra', 'obras')}${list.length !== all.length ? ` de ${all.length}` : ''}`)], actions, body };
+}
+
+// ── Revisão do acervo com o Claude (em lotes) ────────────────────────────
+
+const CONF_BADGE = { alta: 'ok', media: 'info', baixa: 'outline' };
+
+function reviewStrip(all) {
+  if (!S.settings?.claudeOn) return null;
+  if (S.review === undefined) {
+    S.review = null;
+    api.review.state().then((r) => { if (r?.ok) { S.review = r; if (S.view.name === 'library') renderContent({ keepTop: true }); } });
+  }
+  const done = all.filter((w) => w.claudeReview).length;
+  const left = all.length - done;
+  const pending = S.review?.pending;
+  const batch = S.review?.batch || 10;
+  const pct = (done / Math.max(1, all.length)) * 100;
+  return h('div.toolbar-row.review-strip',
+    icon('sparkles'),
+    h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
+    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
+    h('span.spacer'),
+    pending
+      ? button(`Ver lote revisado (${plural(pending.items.length, 'obra', 'obras')})`, { kind: 'primary', size: 'small', iconName: 'sparkles', onClick: openReview })
+      : left
+        ? busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados. Nada muda sem você conferir.' }, runReviewBatch)
+        : h('span.small.faint', 'Todo o acervo já foi revisado'));
+}
+
+async function runReviewBatch() {
+  const r = await api.review.run();
+  if (r?.canceled) return;
+  if (r?.error) { toast('error', r.error); return; }
+  S.review = r;
+  renderContent({ keepTop: true });
+  if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
+  openReview();
+}
+
+async function openReview() {
+  const p = S.review?.pending;
+  if (!p) return;
+  const boxes = new Map(); // id da obra → { campo: caixa de marcar }
+  const items = p.items.map((it) => ({ ...it, w: workById(it.id) })).filter((it) => it.w);
+  const withRows = items.filter((it) => it.rows.length);
+  const without = items.filter((it) => !it.rows.length);
+  const section = (it) => {
+    const b = {};
+    boxes.set(it.id, b);
+    return h('div.review-item',
+      h('div.review-head', h('div.review-cover', coverEl(it.w, imageUrl(it.w.cover), { label: false })),
+        h('div.grow', h('b', displayTitle(it.w)), it.note ? h('div.small.muted', it.note) : null),
+        h(`span.badge.${CONF_BADGE[it.confidence] || 'outline'}`, { title: 'Confiança do Claude' }, it.confidence)),
+      h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))),
+        h('tbody', it.rows.map((r) => h('tr', h('td', (b[r.field] = h('input.check', { type: 'checkbox', checked: r.checked }))),
+          h('td.label', FIELD_LABEL[r.field] || r.field), h('td.small.faint', show(r.now) || '—'), h('td.small', show(r.next)))))));
+  };
+  const markFills = () => { for (const it of withRows) for (const r of it.rows) if (r.fill) boxes.get(it.id)[r.field].checked = true; };
+  const v = await modal({
+    title: `Lote revisado pelo Claude · ${plural(items.length, 'obra', 'obras')}`, iconName: 'sparkles', wide: true,
+    body: h('div.col.review-body', { style: { gap: '14px' } },
+      h('p.small.muted', [p.summary, 'Já vem marcado só o que preenche um campo vazio com confiança alta. Trocar um dado que já existe fica desmarcado; o que você editou à mão não aparece aqui.'].filter(Boolean).join(' ')),
+      withRows.length ? h('div.row', button('Marcar todos os campos vazios', { size: 'small', kind: 'ghost', iconName: 'check', onClick: markFills })) : null,
+      ...withRows.map(section),
+      without.length ? h('p.small.faint', `Sem nada para mudar: ${without.map((it) => displayTitle(it.w)).join(' · ')}.`) : null),
+    actions: [{ label: 'Descartar lote', kind: 'ghost danger', value: 'discard' }, { label: 'Depois', value: null }, { label: 'Aplicar marcados', kind: 'primary', value: 'apply' }],
+    dismissValue: null,
+  });
+  if (v === 'discard') {
+    const ok = await confirmDialog({ title: 'Descartar este lote?', message: 'As sugestões somem e estas obras não ganham a marca de revisadas: entram de novo nos próximos lotes.', confirmLabel: 'Descartar', danger: true });
+    if (!ok) return;
+    const r = await api.review.discard();
+    if (r?.ok) S.review = r;
+    renderContent({ keepTop: true });
+    return;
+  }
+  if (v !== 'apply') return;
+  const choices = {};
+  for (const [id, b] of boxes) choices[id] = Object.entries(b).filter(([, el]) => el.checked).map(([k]) => k);
+  const r = await api.review.apply(choices);
+  if (r?.error) { toast('error', r.error); return; }
+  S.review = r;
+  toast('success', `${plural(r.applied, 'obra atualizada', 'obras atualizadas')} · ${plural(items.length, 'marcada', 'marcadas')} como revisada${items.length === 1 ? '' : 's'}.`);
+  renderContent({ keepTop: true });
 }
 
 async function retry(ids) {
@@ -321,7 +406,7 @@ async function suggestWork(w) {
   const patch = {};
   for (const k of rows) if (boxes[k].checked) patch[k] = sug[k];
   if (!Object.keys(patch).length) return;
-  const res = await api.work.update(w.id, patch);
+  const res = await api.work.update(w.id, patch, { source: 'claude' });
   if (res?.error) toast('error', res.error); else toast('success', 'Dados atualizados.');
 }
 

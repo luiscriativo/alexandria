@@ -152,3 +152,16 @@
 .dup-vs { align-self: center; font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); }
 .alt-files .row { gap: 8px; align-items: flex-start; }
 .alt-files .grow .btn { margin: 4px 0 0 -8px; }
+
+/* Revisão do acervo com o Claude */
+.review-strip { padding: 7px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.review-strip > .icon { width: 15px; height: 15px; color: var(--signal); }
+.review-meter { width: 140px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.review-meter > div { height: 100%; background: var(--signal); }
+.review-item { border: 1px solid var(--border); border-radius: 3px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.review-head { display: flex; align-items: center; gap: 10px; }
+.review-cover { width: 34px; flex: none; }
+.review-item .suggest-table { table-layout: fixed; }
+.review-item .suggest-table th:nth-child(1) { width: 34px; }
+.review-item .suggest-table th:nth-child(2) { width: 110px; }
+.review-item .suggest-table th:nth-child(3) { width: 36%; }
