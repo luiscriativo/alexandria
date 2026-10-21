@@ -2,7 +2,7 @@
   "name": "alexandria",
   "productName": "Alexandria",
   "description": "Sua biblioteca de HQs antigas e livros — PDF, EPUB, CBZ, CBR e mais — guardada num canal privado do Telegram.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "main": "src/main/index.js",
   "author": {
     "name": "Luis Criativo",
