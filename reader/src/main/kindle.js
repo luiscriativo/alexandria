@@ -22,7 +22,6 @@ const MAX_BYTES = 50 * 1024 * 1024;
 const PROVIDERS = {
   gmail: { label: 'Gmail', host: 'smtp.gmail.com', port: 465, secure: true, help: 'https://myaccount.google.com/apppasswords' },
   icloud: { label: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false, help: 'https://account.apple.com' },
-  yahoo: { label: 'Yahoo', host: 'smtp.mail.yahoo.com', port: 465, secure: true, help: 'https://login.yahoo.com/account/security' },
 };
 
 const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || '').trim());

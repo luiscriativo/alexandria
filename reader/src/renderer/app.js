@@ -844,7 +844,7 @@ function settingsKindle() {
   return h('div.col', { style: { gap: '18px' } },
     h('div.kindle-steps',
       h('div.kstep', h('span.knum', '1'), h('div', h('b', 'Seu endereço do Kindle'), h('div.small.faint', 'Em amazon.com.br › Conteúdo e dispositivos › Preferências › Configurações de documentos pessoais.'))),
-      h('div.kstep', h('span.knum', '2'), h('div', h('b', 'O email que envia'), h('div.small.faint', 'No Gmail, iCloud e Yahoo, use uma senha de app (a senha normal da conta não funciona).'))),
+      h('div.kstep', h('span.knum', '2'), h('div', h('b', 'O email que envia'), h('div.small.faint', 'No Gmail e no iCloud, use uma senha de app (a senha normal da conta não funciona).'))),
       h('div.kstep', h('span.knum', '3'), h('div', h('b', 'Aprove esse email na Amazon'), h('div.small.faint', 'Na mesma página do passo 1, em "Lista de e-mails aprovados para documentos pessoais".'),
         h('a.small', { onclick: () => api.openExternal('https://www.amazon.com.br/myk') }, 'Abrir Conteúdo e dispositivos')))),
     h('div.ledger.pad.col.kindle-form', { style: { gap: '14px' } },
