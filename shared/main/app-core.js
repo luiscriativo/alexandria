@@ -206,7 +206,8 @@ class AppCore extends EventEmitter {
       return { buffer, mimeType: 'image/jpeg' };
     } catch { /* não está no cache */ }
     await this.waitForChannel();
-    const buffer = await this.telegram.downloadImage(id);
+    // Durante uma pausa pedida pelo Telegram a capa fica na ficha, sem aviso de erro a cada uma
+    const buffer = await this.telegram.downloadImage(id).catch((err) => { if (err.code === 'FLOOD_PAUSE') return null; throw err; });
     if (!buffer?.length) return null;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFile(file, buffer, () => {});

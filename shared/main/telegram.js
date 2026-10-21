@@ -15,6 +15,7 @@ const { userError, floodWaitSeconds, rawMessage } = require('./errors');
 const CATALOG_FILENAME = 'alexandria-catalogo.json.gz';
 const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30 min
 const COVER_SIZE = 'x'; // tamanho de foto do Telegram com até 800 px no lado maior
+const IMAGE_DOWNLOADS = 4; // capas baixando ao mesmo tempo, no máximo
 
 let tg; // carregado sob demanda (a biblioteca é pesada)
 function lib() {
@@ -67,6 +68,8 @@ class TelegramService extends EventEmitter {
     this.channelInfo = null;  // { id, title, isAdmin, isBroadcast }
     this.messageCache = new Map(); // id → { msg, at }
     this.pendingGets = null;       // pedidos de mensagem juntados numa só chamada (getMessage)
+    this.floodUntil = 0;           // até quando o Telegram pediu pausa (pausas longas, acima de 30 s)
+    this.imageSlots = { free: IMAGE_DOWNLOADS, waiting: [] };
     this.connecting = null;
     this.loginAbort = null;
     this.phoneLogin = null;
@@ -374,6 +377,7 @@ class TelegramService extends EventEmitter {
             const msgs = await client.getMessages(channel, { ids: part });
             part.forEach((x, k) => batch.waiters.get(x).forEach(({ resolve }) => resolve(msgs[k] || null)));
           } catch (err) {
+            this._noteFlood(err);
             part.forEach((x) => batch.waiters.get(x).forEach(({ reject }) => reject(err)));
           }
         }
@@ -441,7 +445,45 @@ class TelegramService extends EventEmitter {
    * Baixa uma imagem (capa). De uma foto vem a versão de 800 px que o Telegram já guarda
    * (bem menor que a original e de sobra para as capas na tela); de um documento, ele inteiro.
    */
-  async downloadImage(messageId) { return this._download(messageId, true); }
+  async downloadImage(messageId) {
+    if (this._floodPaused()) throw this._pauseError();
+    await this._imageSlot();
+    try {
+      // A pausa pode ter começado enquanto esta capa esperava a vez
+      if (this._floodPaused()) throw this._pauseError();
+      return await this._download(messageId, true);
+    } catch (err) {
+      throw this._noteFlood(err) ? this._pauseError() : err;
+    } finally {
+      this._releaseImageSlot();
+    }
+  }
+
+  /**
+   * Pausas de até 30 s a biblioteca já espera sozinha (floodSleepThreshold). Uma mais longa chega
+   * como erro: guarda até quando ela vale, para as capas não insistirem enquanto isso (insistir
+   * durante a pausa pode fazer o Telegram aumentá-la).
+   */
+  _noteFlood(err) {
+    const wait = floodWaitSeconds(err);
+    if (!wait) return false;
+    this.floodUntil = Math.max(this.floodUntil, Date.now() + wait * 1000);
+    return true;
+  }
+
+  _floodPaused() { return Date.now() < this.floodUntil; }
+
+  _pauseError() { return userError('O Telegram pediu uma pausa; as capas voltam a carregar depois dela.', 'FLOOD_PAUSE'); }
+
+  _imageSlot() {
+    if (this.imageSlots.free > 0) { this.imageSlots.free--; return Promise.resolve(); }
+    return new Promise((resolve) => this.imageSlots.waiting.push(resolve));
+  }
+
+  _releaseImageSlot() {
+    const next = this.imageSlots.waiting.shift();
+    if (next) next(); else this.imageSlots.free++;
+  }
 
   async _download(messageId, coverSize) {
     const client = this._requireClient();
