@@ -16,6 +16,19 @@ const { plural } = require('./shared/format');
 
 const PUBLISH_DELAY_MS = 2500;
 
+/** Troca o arquivo principal da obra pelo do outro formato `format` (o principal vira outro formato). */
+function swapPrimary(w, format) {
+  const alt = (w.alternates || []).find((a) => a.format === format);
+  if (!alt || !w.file) return;
+  const old = { ...w.file, format: w.format, pages: w.pages || 0, sourceName: w.sourceName || '', fingerprint: w.fingerprint || '' };
+  w.file = { messageId: alt.messageId, size: alt.size, mimeType: alt.mimeType, name: alt.name };
+  w.format = alt.format;
+  if (alt.pages) w.pages = alt.pages;
+  w.sourceName = alt.sourceName || w.sourceName;
+  w.fingerprint = alt.fingerprint || '';
+  w.alternates = [...w.alternates.filter((a) => a !== alt), old];
+}
+
 class CatalogStore extends EventEmitter {
   constructor({ dir, telegram, getChannelId, publishDelayMs = PUBLISH_DELAY_MS }) {
     super();
@@ -162,7 +175,7 @@ class CatalogStore extends EventEmitter {
     const w = this.getWork(id);
     if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
     const clean = { ...patch };
-    for (const k of ['id', 'file', 'addedAt', 'fingerprint', 'sourceName']) delete clean[k];
+    for (const k of ['id', 'file', 'alternates', 'addedAt', 'fingerprint', 'sourceName']) delete clean[k];
     return this.saveWork({ ...w, ...clean });
   }
 
@@ -184,18 +197,65 @@ class CatalogStore extends EventEmitter {
   }
 
   /**
-   * Liga o arquivo (já enviado ao canal) à obra. extra: { pages }. Devolve false se a obra
-   * saiu do catálogo nesse meio-tempo.
+   * Liga o arquivo (já enviado ao canal) à obra. extra: { pages, fingerprint, sourceName } e,
+   * para outro formato da mesma obra, { slot: <formato> } (vira uma opção de download; um que
+   * já existia com esse formato é trocado). Devolve false se a obra saiu do catálogo nesse
+   * meio-tempo.
    */
   attachFile(workId, file, extra = {}) {
     if (!this.getWork(workId)) return false;
     this.mutate((cat) => {
       const w = cat.works.find((x) => x.id === workId);
-      w.file = file;
-      if (extra.pages) w.pages = Math.round(extra.pages);
+      if (extra.slot && extra.slot !== 'main') {
+        const alt = { ...file, format: extra.slot, pages: Math.round(extra.pages || 0), sourceName: extra.sourceName || '', fingerprint: extra.fingerprint || '' };
+        w.alternates = [...(w.alternates || []).filter((a) => a.format !== extra.slot), alt].slice(-8);
+        // Escolhido na importação para ser o principal: troca de lugar com o que estava
+        if (extra.promote && w.file) swapPrimary(w, extra.slot);
+      } else {
+        w.file = file;
+        if (extra.pages) w.pages = Math.round(extra.pages);
+        if (extra.fingerprint) w.fingerprint = extra.fingerprint;
+        if (extra.sourceName) w.sourceName = extra.sourceName;
+      }
       w.updatedAt = nowIso();
     });
     return true;
+  }
+
+  /**
+   * Um dos outros formatos passa a ser o principal (o que o Alexandria abre para ler) e o
+   * principal vira opção de download. Nada é enviado: os dois arquivos já estão no canal.
+   */
+  makePrimary(workId, format) {
+    const w = this.getWork(workId);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    if (!w.file) throw userError('Espere o arquivo principal chegar ao canal antes de trocar.', 'PENDING');
+    if (!(w.alternates || []).some((a) => a.format === format)) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+    this.mutate((cat) => {
+      const x = cat.works.find((y) => y.id === workId);
+      swapPrimary(x, format);
+      x.updatedAt = nowIso();
+    });
+    return this.getWork(workId);
+  }
+
+  /** Mensagem do arquivo de uma obra: o principal ('main') ou o de outro formato. */
+  fileMessageId(workId, slot = 'main') {
+    const w = this.getWork(workId);
+    if (!w) return null;
+    return slot === 'main' ? w.file?.messageId || null : (w.alternates || []).find((a) => a.format === slot)?.messageId || null;
+  }
+
+  /** Tira um dos outros formatos da obra. Devolve a mensagem dele (para apagar do canal). */
+  removeAlternate(workId, format) {
+    const old = this.fileMessageId(workId, format);
+    if (!old) return null;
+    this.mutate((cat) => {
+      const w = cat.works.find((x) => x.id === workId);
+      w.alternates = (w.alternates || []).filter((a) => a.format !== format);
+      w.updatedAt = nowIso();
+    });
+    return old;
   }
 
   // ── Publicação ─────────────────────────────────────────────────────────

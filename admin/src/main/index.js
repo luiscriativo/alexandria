@@ -9,7 +9,7 @@ const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
-const { catalogStats, categories, tagsOf, publishers, seriesList, normalize, sortKey, displayTitle, numberLabel, KIND_LABEL } = require('./shared/catalog-view');
+const { catalogStats, categories, tagsOf, publishers, seriesList, normalize, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
 const { KINDS } = require('./shared/schema');
 const { MIME, FORMAT_LABEL } = require('./shared/formats');
 const { readJson, writeJsonAtomic } = require('./shared/store');
@@ -21,6 +21,7 @@ const md = require('./metadata');
 const claude = require('./claude');
 const covers = require('./covers');
 const cleanup = require('./channel-cleanup');
+const duplicates = require('./duplicates');
 
 applyDevProfile();
 // Identidade no Windows (barra de tarefas e notificações). A versão de desenvolvimento
@@ -230,22 +231,44 @@ function newSession() {
   return session;
 }
 
-function duplicateOf(d) {
-  const same = (a, b) => !!a && !!b && normalize(a) === normalize(b);
-  const w = works().find((x) => (d.fingerprint && x.fingerprint === d.fingerprint) || same(x.sourceName, d.name)
-    || (d.meta.series && d.meta.number && same(x.series, d.meta.series) && same(x.number, d.meta.number) && (x.volume ?? null) === (d.meta.volume ?? null)));
-  return w ? { id: w.id, title: displayTitle(w), exact: !!d.fingerprint && w.fingerprint === d.fingerprint } : null;
-}
-
 function publicState() {
   if (!session) return null;
+  const dups = duplicates.findDuplicates(session.drafts, works());
   return {
     id: session.id,
     scan: session.scan,
     skipped: session.skipped.slice(0, 200),
     claude: session.claude,
-    drafts: session.drafts.map((d) => ({ ...d, duplicateOf: duplicateOf(d), edited: [...(session.edited.get(d.id) || [])] })),
+    drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
   };
+}
+
+/**
+ * O que fazer com uma obra repetida: same → 'skip' | 'new'; version → 'keep' (fica o que já
+ * estava; esta sai da lista) | 'replace' (fica esta) | 'new' (as duas, como obras separadas);
+ * format → 'alternate' | 'new'.
+ */
+function resolveDuplicate(id, resolution) {
+  const s = requireSession();
+  const d = draftById(id);
+  const m = duplicates.findDuplicates(s.drafts, works()).get(id);
+  if (!m) return publicState();
+  if (!duplicates.RESOLUTIONS[m.type].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
+  const drop = (draftId) => { s.drafts = s.drafts.filter((x) => x.id !== draftId); s.edited.delete(draftId); };
+  if (m.type === 'version' && resolution === 'keep') drop(d.id);
+  else if (m.type === 'version' && resolution === 'replace' && m.draftId) { drop(m.draftId); delete d.resolution; }
+  else if (resolution === 'primary' && m.draftId) {
+    // Dois formatos novos da mesma obra: este passa a ser o principal e o outro vai como formato extra
+    const all = duplicates.findDuplicates(s.drafts, works());
+    for (const x of s.drafts) if (x.id === m.draftId || [m.draftId, d.id].includes(all.get(x.id)?.draftId)) delete x.primary;
+    d.primary = true;
+    delete d.resolution;
+    const other = s.drafts.find((x) => x.id === m.draftId);
+    if (other?.resolution === 'new') delete other.resolution;
+  } else d.resolution = resolution;
+  if (!s.drafts.length && !s.scan) session = null;
+  cleanCovers();
+  return publicState();
 }
 
 const sendState = () => core.send('import:state', publicState());
@@ -448,8 +471,28 @@ async function commitImport(ids) {
   if (store.publicStatus().conflict) throw userError('Resolva primeiro o conflito do catálogo (aviso no topo).', 'CONFLICT');
   const limit = uploadLimit(await checkPremium({ maxAge: 60 * 1000 }));
   const tooBig = ready.filter((d) => !d.pack && d.size > limit);
-  const go = ready.filter((d) => !tooBig.includes(d));
-  if (!go.length) throw userError(`Todas passam do limite de ${isPremium() ? '4 GB (Premium)' : '2 GB'} por arquivo do Telegram.${isPremium() ? '' : ' Com o Telegram Premium o limite é de 4 GB.'}`, 'TOO_BIG');
+  const dups = duplicates.findDuplicates(s.drafts, works());
+  const actionOf = (d) => dups.get(d.id)?.action || 'new';
+  const ask = ready.filter((d) => actionOf(d) === 'ask');
+  if (ask.length) throw userError(`Escolha qual arquivo deixar ${ask.length === 1 ? `em "${displayTitle({ ...ask[0].meta, format: ask[0].format })}"` : `nas ${ask.length} obras repetidas`} antes de enviar.`, 'ASK');
+  // O mesmo arquivo que já está no acervo: fica de fora (e sai da lista)
+  const same = ready.filter((d) => actionOf(d) === 'skip');
+  const go = ready.filter((d) => !tooBig.includes(d) && actionOf(d) === 'new');
+  const goIds = new Set(go.map((d) => d.id));
+  // Outro formato ou arquivo trocado; o de outro formato de uma obra nova da lista só vai junto com ela
+  const extra = ready.filter((d) => !tooBig.includes(d) && ['alternate', 'replace'].includes(actionOf(d)));
+  const waiting = extra.filter((d) => dups.get(d.id).draftId && !goIds.has(dups.get(d.id).draftId));
+  const extras = extra.filter((d) => !waiting.includes(d));
+  if (!go.length && !extras.length) {
+    if (same.length && !tooBig.length) {
+      s.drafts = s.drafts.filter((d) => !same.includes(d));
+      if (!s.drafts.length) session = null;
+      sendState();
+      return { ok: true, works: 0, extras: 0, replaced: 0, same: same.length, skipped: [], waiting: [] };
+    }
+    if (waiting.length) throw userError('Envie junto a obra principal: este arquivo vai como outro formato dela.', 'WAITING');
+    throw userError(`Todas passam do limite de ${isPremium() ? '4 GB (Premium)' : '2 GB'} por arquivo do Telegram.${isPremium() ? '' : ' Com o Telegram Premium o limite é de 4 GB.'}`, 'TOO_BIG');
+  }
   s.claudeAc?.abort();
   try {
     const items = [];
@@ -463,7 +506,7 @@ async function commitImport(ids) {
       items.push({ d, w });
     }
     core.send('busy', { message: 'Salvando no catálogo…' });
-    const saved = store.saveWorks(items.map((x) => x.w));
+    const saved = items.length ? store.saveWorks(items.map((x) => x.w)) : [];
     // Descrições das séries novas que o Claude trouxe
     for (const n of s.seriesNotes || []) {
       if (saved.some((w) => normalize(w.series) === normalize(n.name)) && !(store.catalog.series || []).some((x) => normalize(x.name) === normalize(n.name))) store.setSeriesInfo(n.name, n);
@@ -473,13 +516,32 @@ async function commitImport(ids) {
       sources[w.id] = { path: d.path, pack: !!d.pack };
       return { file: d.path, pack: d.pack, name: importer.uploadName(w), mimeType: MIME[w.format], size: d.pack ? d.size : undefined, workId: w.id, label: displayTitle(w) };
     });
+    // Arquivos de obras que já existem (no acervo ou que acabaram de entrar)
+    const newWorkOf = new Map(items.map((x, i) => [x.d.id, saved[i].id]));
+    for (const d of extras) {
+      const m = dups.get(d.id);
+      const workId = m.workId || newWorkOf.get(m.draftId);
+      const w = store.getWork(workId);
+      if (!w) continue;
+      const replace = m.action === 'replace';
+      const slot = replace ? m.slot : d.format;
+      if (replace && slot === 'main') sources[workId] = { path: d.path, pack: !!d.pack };
+      jobs.push({
+        file: d.path, pack: d.pack, name: importer.uploadName({ ...w, format: d.format }), mimeType: MIME[d.format], size: d.pack ? d.size : undefined,
+        workId, label: `${displayTitle(w)} · ${FORMAT_LABEL[d.format] || d.format}`, slot, replace, promote: !!m.promote, pages: d.pages, fingerprint: d.fingerprint, sourceName: d.name,
+      });
+    }
     writeJsonAtomic(userDir('sources.json'), sources);
     queue.add(jobs);
-    const sent = new Set(go.map((d) => d.id));
+    const sent = new Set([...go, ...extras, ...same].map((d) => d.id));
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
     if (!s.drafts.length) { session = null; cleanCovers(); } else cleanCovers();
     sendState();
-    return { ok: true, works: saved.length, skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`) };
+    return {
+      ok: true, works: saved.length, same: same.length,
+      extras: extras.filter((d) => dups.get(d.id).action === 'alternate').length, replaced: extras.filter((d) => dups.get(d.id).action === 'replace').length,
+      skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`), waiting: waiting.map((d) => d.name),
+    };
   } finally {
     core.send('busy', null);
   }
@@ -659,6 +721,7 @@ function registerIpc() {
   });
   handle('import:suggest', async (ids) => ({ ok: true, state: await suggest(ids) }));
   handle('import:stopSuggest', () => { session?.claudeAc?.abort(); return { ok: true }; });
+  handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
   handle('import:commit', (ids) => commitImport(ids));
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 
@@ -670,6 +733,12 @@ function registerIpc() {
   handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
   handle('work:retry', (ids) => retryPending(ids));
   handle('work:replaceFile', (id) => replaceFile(id));
+  handle('work:makePrimary', (id, format) => ({ ok: true, work: store.makePrimary(id, format) }));
+  handle('work:removeAlternate', (id, format) => {
+    const old = store.removeAlternate(id, format);
+    if (old && !referencedMessageIds(store.catalog).has(old)) core.telegram.deleteMessages([old]).catch(() => {});
+    return { ok: true, work: store.getWork(id) };
+  });
   handle('work:suggest', (id) => suggestForWork(id));
   handle('work:stopSuggest', () => { workClaudeAc?.abort(); return { ok: true }; });
   handle('work:source', (id) => ({ ok: true, path: sources[id]?.path || null, exists: !!(sources[id] && fs.existsSync(sources[id].path)) }));

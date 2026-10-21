@@ -75,8 +75,9 @@ async function read(work) {
   });
 }
 
-async function download(list) {
-  const r = await api.dl.add(list.map((w) => w.id));
+/** Baixa as obras; format escolhe outro formato da obra (quando ela tem mais de um). */
+async function download(list, format) {
+  const r = await api.dl.add(list.map((w) => (format && format !== w.format ? { id: w.id, format } : w.id)));
   if (r?.error) { toast('error', r.error); return; }
   if (r.queued) toast('success', `${plural(r.queued, 'obra entrou', 'obras entraram')} na fila de downloads.`, { action: { label: 'Ver downloads', run: () => go('downloads') } });
   else toast('info', 'Já está na fila de downloads.');
@@ -455,10 +456,22 @@ function metaRows(w) {
     ['Gênero', w.category ? h('a', { onclick: () => filterBy('category', w.category) }, w.category) : ''],
     ['Idioma', langName(w.language)],
     ['Formato', `${FORMAT_NAME[w.format] || w.format}${w.pages ? ` · ${w.pages} pág.` : ''}${w.file ? ` · ${formatBytes(w.file.size)}` : ''}`],
+    ['Também em', (w.alternates || []).map((a) => `${FORMAT_NAME[a.format] || a.format} · ${formatBytes(a.size)}`).join(' / ')],
     ['ISBN', w.isbn],
     ['Título orig.', w.originalTitle],
     ['Registro', codes.get(w.id) || ''],
   ];
+}
+
+/** "Baixar" — e, se a obra tem outros formatos, um botão para cada (ex.: "Baixar CBR" e "PDF"). */
+function downloadButtons(w) {
+  if (!w.file) return [];
+  const alts = w.alternates || [];
+  if (!alts.length) return [button('Baixar', { size: 'large', iconName: 'download', onClick: () => download([w]) })];
+  const short = (f) => (FORMAT_NAME[f] || f).split(' ')[0];
+  return [h('div.dl-group',
+    button(`Baixar ${short(w.format)}`, { size: 'large', iconName: 'download', title: `${formatBytes(w.file.size)}`, onClick: () => download([w]) }),
+    alts.map((a) => button(short(a.format), { size: 'large', title: `Baixar em ${short(a.format)} (${formatBytes(a.size)})`, onClick: () => download([w], a.format) })))];
 }
 
 function linkList(names, key) {
@@ -494,7 +507,7 @@ function workView() {
         w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
         h('div.row.wrap', { style: { gap: '10px' } },
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
-          w.file ? button('Baixar', { size: 'large', iconName: 'download', onClick: () => download([w]) }) : null,
+          ...downloadButtons(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),
         st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
         h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),

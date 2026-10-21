@@ -32,6 +32,13 @@ function downloadName(work) {
   return `${safeName(base)}.${work.format}`;
 }
 
+/** A obra como se o arquivo fosse o de outro formato dela (para baixar). null se ela não tem esse formato. */
+function asFormat(work, format) {
+  if (!work || !format || format === work.format) return work;
+  const a = (work.alternates || []).find((x) => x.format === format);
+  return a ? { ...work, format: a.format, pages: a.pages || work.pages, file: { messageId: a.messageId, size: a.size, mimeType: a.mimeType, name: a.name } } : null;
+}
+
 /** Caminho livre na pasta (acrescenta " (2)" se já existir um arquivo diferente com o nome). */
 function freePath(dir, name, size) {
   const ext = path.extname(name);
@@ -215,7 +222,7 @@ class DownloadQueue extends EventEmitter {
     let n = 0;
     for (const w of works) {
       if (!w?.file) continue;
-      if (this.items.some((i) => i.workId === w.id && !FINAL.has(i.stage))) continue;
+      if (this.items.some((i) => i.workId === w.id && i.work.file.messageId === w.file.messageId && !FINAL.has(i.stage))) continue;
       const item = { id: crypto.randomUUID(), workId: w.id, title: displayTitle(w), work: w, dir, fileName: downloadName(w), total: w.file.size, done: 0, speed: 0, eta: 0, stage: 'waiting', error: null, path: null, createdAt: Date.now() };
       this.items.push(item);
       this.emit('item', item);
@@ -290,4 +297,4 @@ class DownloadQueue extends EventEmitter {
 /** Itens da fila sem o objeto da obra (para mandar à interface). */
 const publicItem = (i) => { const { work, ...rest } = i; return rest; };
 
-module.exports = { ReadingCache, DownloadQueue, fetchToFile, downloadName, freePath, safeName, publicItem };
+module.exports = { ReadingCache, DownloadQueue, fetchToFile, downloadName, freePath, safeName, publicItem, asFormat };

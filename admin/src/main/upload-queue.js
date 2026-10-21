@@ -12,6 +12,7 @@ const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, isCancel, floodWaitSeconds } = require('./shared/errors');
 const { formatBytes } = require('./shared/format');
 const { MIME } = require('./shared/formats');
+const { referencedMessageIds } = require('./shared/catalog-view');
 const { zipFolder } = require('./zip');
 const { imagesIn } = require('./importer');
 
@@ -82,12 +83,15 @@ class UploadQueue extends EventEmitter {
 
   /**
    * Adiciona obras. items: [{ file (arquivo ou pasta), pack (pasta de imagens → CBZ), name
-   * (nome no canal), mimeType, size, workId, label }]
+   * (nome no canal), mimeType, size, workId, label }]. Para um arquivo de obra que já existe:
+   * slot (o formato, quando vai como outro formato da obra), replace (troca o arquivo que
+   * está nesse lugar; o antigo sai do canal) e pages, fingerprint, sourceName do arquivo novo.
    */
   add(items) {
-    const created = items.map(({ file, pack, name, mimeType, size, workId, label }) => ({
+    const created = items.map(({ file, pack, name, mimeType, size, workId, label, slot, replace, promote, pages, fingerprint, sourceName }) => ({
       id: crypto.randomUUID(), kind: pack ? 'pack' : 'file', file, name: name || path.basename(file), mimeType: mimeType || 'application/octet-stream',
-      size: size ?? (pack ? 0 : fs.statSync(file).size), target: { workId }, label: label || path.basename(file),
+      size: size ?? (pack ? 0 : fs.statSync(file).size), label: label || path.basename(file),
+      target: slot || replace ? { workId, slot: slot || 'main', replace: !!replace, promote: !!promote, pages: pages || 0, fingerprint: fingerprint || '', sourceName: sourceName || '' } : { workId },
       stage: 'waiting', percent: 0, overall: 0, detail: 'Na fila', speed: 0, eta: 0, error: null, createdAt: Date.now(), updatedAt: Date.now(),
     }));
     this.jobs.push(...created);
@@ -197,8 +201,12 @@ class UploadQueue extends EventEmitter {
         },
       }, job);
       const fileRef = { messageId: sent.messageId, size: sent.size || size, mimeType: job.mimeType, name: job.name };
-      const attached = this.store.attachFile(job.target.workId, fileRef);
+      const t = job.target;
+      const old = t.slot ? this.store.fileMessageId(t.workId, t.slot) : null;
+      const attached = this.store.attachFile(t.workId, fileRef, t);
       if (!attached) this.telegram.deleteMessages([sent.messageId]).catch(() => {}); // obra apagada no meio: não deixa arquivo solto
+      // Arquivo trocado: o antigo sai do canal (se nenhuma outra obra usa a mesma mensagem)
+      else if (old && old !== sent.messageId && !referencedMessageIds(this.store.catalog).has(old)) this.telegram.deleteMessages([old]).catch(() => {});
       this._update(job, {
         stage: 'done', percent: 100, overall: 1, messageId: sent.messageId, eta: 0, finalSize: size,
         detail: attached ? `Enviado e publicado no catálogo (${formatBytes(size)})` : 'Enviado, mas a obra foi apagada do catálogo nesse meio-tempo',

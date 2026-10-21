@@ -40,6 +40,14 @@ const ImageRef = z.object({
   height: z.number().int().nonnegative().default(0),
 });
 
+// A mesma obra em outro formato (a HQ em CBR e também em PDF): o leitor oferece para baixar
+const AltFile = FileRef.extend({
+  format: z.enum(FORMATS),
+  pages: z.number().int().nonnegative().default(0),
+  sourceName: text(500).default(''),
+  fingerprint: text(80).default(''),
+});
+
 const names = z.array(text(160)).max(40).default([]);
 
 const Work = z.object({
@@ -69,6 +77,8 @@ const Work = z.object({
   cover: ImageRef.nullable().default(null),
   // null enquanto o arquivo ainda não chegou ao canal
   file: FileRef.nullable().default(null),
+  // Outros formatos da mesma obra (só para baixar; a leitura usa `file`)
+  alternates: z.array(AltFile).max(8).default([]),
   // Links de referência (página da obra em um banco de dados, editora…)
   links: z.array(z.string().url().max(500)).max(8).default([]),
   // Origem de cada campo (só informativo)
@@ -106,4 +116,4 @@ const SetupFile = z.object({
   channelTitle: z.string().default(''),
 });
 
-module.exports = { SCHEMA_VERSION, KINDS, KIND_LABEL, META_SOURCES, FileRef, ImageRef, Work, SeriesInfo, Catalog, SetupFile };
+module.exports = { SCHEMA_VERSION, KINDS, KIND_LABEL, META_SOURCES, FileRef, ImageRef, AltFile, Work, SeriesInfo, Catalog, SetupFile };

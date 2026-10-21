@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const { CatalogManager } = require('../src/main/catalog-manager');
 const { ProgressStore } = require('../src/main/progress-store');
-const { ReadingCache, DownloadQueue, downloadName, safeName, publicItem } = require('../src/main/library');
+const { ReadingCache, DownloadQueue, downloadName, safeName, publicItem, asFormat } = require('../src/main/library');
 const { serializeCatalog } = require('../src/main/shared/catalog');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-reader-'));
@@ -153,6 +153,24 @@ test('fila de downloads: copia do cache, pula repetidas e o que já existe na pa
   assert.equal((await again).already, true);
   q.clearFinished();
   assert.equal(q.list().length, 0);
+});
+
+test('fila de downloads: outro formato da mesma obra baixa à parte, com a extensão dele', async () => {
+  const dir = tmp();
+  const out = path.join(dir, 'Downloads');
+  const content = Buffer.alloc(64 * 1024, 5);
+  const tg = fakeSource(content);
+  const cache = new ReadingCache({ dir: path.join(dir, 'cache'), telegram: tg, getChannelId: () => '1' });
+  const q = new DownloadQueue({ telegram: tg, cache, getDir: () => out });
+  const w = work('w1', { file: { messageId: 1, size: content.length }, alternates: [{ messageId: 2, size: content.length, mimeType: 'application/pdf', name: 'Tex.pdf', format: 'pdf', pages: 40 }] });
+  const pdf = asFormat(w, 'pdf');
+  assert.deepEqual([pdf.format, pdf.file.messageId, pdf.pages, pdf.id], ['pdf', 2, 40, 'w1']);
+  assert.equal(asFormat(w, 'cbz'), w);
+  assert.equal(asFormat(w, 'epub'), null, 'formato que a obra não tem');
+  const idle = new Promise((r) => q.on('idle', r));
+  assert.equal(q.add([w, pdf, pdf]), 2, 'os dois formatos entram; o repetido não');
+  await idle;
+  assert.deepEqual(fs.readdirSync(out).sort(), ['Tex nº 012 - O Vale da Morte (1975).cbz', 'Tex nº 012 - O Vale da Morte (1975).pdf']);
 });
 
 test('fila de downloads: cancelar no meio não deixa arquivo pela metade', async () => {

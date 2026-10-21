@@ -7,7 +7,7 @@ const path = require('path');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
-const { ReadingCache, DownloadQueue, publicItem } = require('./library');
+const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
 const { plural, formatBytes } = require('./shared/format');
 const { catalogStats, findSeries } = require('./shared/catalog-view');
@@ -162,8 +162,9 @@ app.whenReady().then(async () => {
   handle('library:clear', () => { opener.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
   handle('library:remove', (workId) => { const w = workById(workId); if (w) cache.remove(w); return { ok: true }; });
 
-  handle('dl:add', (workIds) => {
-    const list = (workIds || []).map(workById).filter(Boolean);
+  // Itens: o id da obra, ou { id, format } para baixar outro formato dela
+  handle('dl:add', (items) => {
+    const list = (items || []).map((x) => (typeof x === 'string' ? workById(x) : asFormat(workById(x?.id), x?.format))).filter(Boolean);
     const n = downloads.add(list);
     return { ok: true, queued: n, skipped: list.length - n, dir: downloadsDir() };
   });

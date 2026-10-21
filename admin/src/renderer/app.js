@@ -361,7 +361,8 @@ function workInspector() {
         h('div.small.faint', subtitleOf(w)),
         h('div.row', { style: { gap: '8px' } }, h('span.mono.small', code), barcode(code, { width: 90 })),
         busyButton('Trocar capa', { size: 'small', iconName: 'image' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); }))),
-    h('div.row.wrap', { style: { gap: '6px' } }, workStatus(w), h('span.badge.outline', KIND_LABEL[w.kind]), h('span.badge.outline', FORMAT_NAME[w.format] || w.format)),
+    h('div.row.wrap', { style: { gap: '6px' } }, workStatus(w), h('span.badge.outline', KIND_LABEL[w.kind]), h('span.badge.outline', FORMAT_NAME[w.format] || w.format),
+      (w.alternates || []).map((a) => h('span.badge.info', { title: 'Outro formato: o Alexandria oferece para baixar' }, `+ ${FORMAT_NAME[a.format] || a.format}`))),
     job?.error ? h('div.banner.error', icon('alert'), h('div.text', job.error)) : null,
     h('div.row.wrap', { style: { gap: '6px' } },
       !w.file && !(job && isActiveJob(job)) ? busyButton('Reenviar', { size: 'small', iconName: 'refresh' }, () => retry([w.id])) : null,
@@ -375,6 +376,20 @@ function workInspector() {
         h('div.row', icon('info'), [FORMAT_NAME[w.format], w.pages ? `${w.pages} páginas` : '', w.file ? formatBytes(w.file.size) : ''].filter(Boolean).join(' · ')),
         w.sourceName ? h('div.row', icon('folder'), h('span.ellipsis.grow', { title: w.sourceName }, `Original: ${w.sourceName}`), button('', { kind: 'ghost', size: 'small', iconName: 'folder-open', title: 'Mostrar o original na pasta (se estiver neste computador)', onClick: () => api.work.revealSource(w.id) })) : null,
         h('div.row', icon('clock'), `Cadastrada ${relativeTime(Date.parse(w.addedAt))}`))),
+    (w.alternates || []).length ? h('div.insp-section', h('div.label', 'Outros formatos (para baixar)'),
+      h('div.kv-lines.alt-files', w.alternates.map((a) => h('div.row', icon('download'),
+        h('div.grow', { style: { minWidth: 0 } },
+          h('div.ellipsis', { title: a.name }, `${FORMAT_NAME[a.format] || a.format} · ${a.pages ? `${a.pages} páginas · ` : ''}${formatBytes(a.size)}`),
+          w.file ? busyButton('Tornar principal', { size: 'small', kind: 'ghost', title: `O Alexandria passa a abrir o ${FORMAT_NAME[a.format] || a.format} para ler; o ${FORMAT_NAME[w.format] || w.format} vira opção de download` }, async () => {
+          const r = await api.work.makePrimary(w.id, a.format);
+          if (r?.error) toast('error', r.error); else toast('success', `${FORMAT_NAME[a.format] || a.format} agora é o arquivo principal.`);
+        }) : null),
+        S.tg?.channelId ? button('', { kind: 'ghost', size: 'small', iconName: 'external', title: 'Abrir a mensagem no Telegram', onClick: () => api.openExternal(telegramMessageUrl(S.tg.channelId, a.messageId)) }) : null,
+        button('', { kind: 'ghost', size: 'small', iconName: 'trash', title: `Tirar o ${FORMAT_NAME[a.format] || a.format} desta obra (sai do canal)`, onClick: async () => {
+          if (!(await confirmDialog({ title: `Tirar o ${FORMAT_NAME[a.format] || a.format}?`, message: `O arquivo ${a.name} sai do canal e deixa de aparecer como opção de download em "${displayTitle(w)}".`, confirmLabel: 'Tirar', danger: true }))) return;
+          const r = await api.work.removeAlternate(w.id, a.format);
+          if (r?.error) toast('error', r.error); else toast('success', 'Formato retirado.');
+        } }))))) : null,
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup));
 }

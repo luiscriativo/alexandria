@@ -1,0 +1,191 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { findDuplicates, sameWork } = require('../src/main/duplicates');
+const { CatalogStore } = require('../src/main/catalog-store');
+const { UploadQueue } = require('../src/main/upload-queue');
+const { parseCatalog } = require('../src/main/shared/catalog');
+const { referencedMessageIds } = require('../src/main/shared/catalog-view');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-dup-'));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 4000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('tempo esgotado'); await wait(10); } };
+
+const work = (extra = {}) => ({
+  id: 'w1', kind: 'comic', format: 'cbr', title: 'Tex', series: 'Tex', number: '12', volume: null, isbn: '', authors: [],
+  sourceName: 'Tex 012.cbr', fingerprint: 'aaa', pages: 100, cover: { messageId: 9 }, addedAt: '2026-01-01T00:00:00Z',
+  file: { messageId: 10, size: 30_000_000, mimeType: 'application/vnd.comicbook-rar', name: 'Tex nº 012.cbr' }, alternates: [], ...extra,
+});
+const draft = (extra = {}, meta = {}) => ({
+  id: extra.id || 'd1', name: 'Tex 012.cbr', path: 'C:/x/Tex 012.cbr', format: 'cbr', size: 50_000_000, fingerprint: 'bbb', pages: 100, error: null,
+  meta: { kind: 'comic', title: 'Tex', series: 'Tex', number: '12', volume: null, authors: [], ...meta }, ...extra,
+});
+
+test('repetidas: o mesmo arquivo fica de fora (por impressão digital, mesmo com outro nome)', () => {
+  const m = findDuplicates([draft({ fingerprint: 'aaa', name: 'outro nome.cbr' }, { series: '', number: '' })], [work()]).get('d1');
+  assert.equal(m.type, 'same');
+  assert.equal(m.action, 'skip');
+  assert.equal(m.workId, 'w1');
+});
+
+test('repetidas: mesmo formato com outro tamanho pergunta qual deixar', () => {
+  const m = findDuplicates([draft()], [work()]).get('d1');
+  assert.equal(m.type, 'version');
+  assert.equal(m.action, 'ask');
+  assert.equal(m.slot, 'main');
+  assert.equal(m.existing.size, 30_000_000);
+  // Depois de escolher
+  assert.equal(findDuplicates([draft({ resolution: 'replace' })], [work()]).get('d1').action, 'replace');
+  assert.equal(findDuplicates([draft({ resolution: 'new' })], [work()]).get('d1').action, 'new');
+});
+
+test('repetidas: outro formato vira opção de download da obra que já existe', () => {
+  const m = findDuplicates([draft({ name: 'Tex 012.pdf', format: 'pdf' })], [work()]).get('d1');
+  assert.equal(m.type, 'format');
+  assert.equal(m.action, 'alternate');
+  assert.equal(m.existing.format, 'cbr');
+  // Formato que a obra já tem como alternativo: compara com ele
+  const w = work({ alternates: [{ messageId: 11, format: 'pdf', size: 1, fingerprint: 'ppp', name: 'Tex.pdf' }] });
+  const v = findDuplicates([draft({ name: 'Tex 012.pdf', format: 'pdf' })], [w]).get('d1');
+  assert.equal(v.type, 'version');
+  assert.equal(v.slot, 'pdf');
+  assert.equal(findDuplicates([draft({ name: 'Tex 012.pdf', format: 'pdf', fingerprint: 'ppp' })], [w]).get('d1').type, 'same');
+});
+
+test('repetidas: o nome do arquivo casa sem ligar para pontos, traços e acentos', () => {
+  const m = findDuplicates([draft({ name: 'O.Cavaleiro_de-Prata 02.pdf', format: 'pdf' }, { series: '', number: '' })], [work({ sourceName: 'o-cavaleiro-de-prata 02.cbz', series: '', number: '' })]).get('d1');
+  assert.equal(m?.type, 'format');
+  assert.equal(findDuplicates([draft({ name: 'Memórias Póstumas.pdf', format: 'pdf' }, { series: '', number: '' })], [work({ sourceName: 'memorias-postumas.epub', series: '', number: '' })]).get('d1')?.type, 'format');
+});
+
+test('repetidas: obras diferentes não se confundem', () => {
+  assert.equal(findDuplicates([draft({}, { number: '13' })].map((d) => ({ ...d, name: 'Tex 013.cbr' })), [work()]).size, 0);
+  assert.equal(sameWork(draft({ name: 'Dom Casmurro.epub' }, { kind: 'book', series: '', number: '', title: 'Dom Casmurro', authors: ['Machado de Assis'] }),
+    { kind: 'book', series: '', title: 'Dom Casmurro', authors: ['Machado de Assis'], sourceName: 'x.pdf' }), true);
+  assert.equal(sameWork(draft({ name: 'Dom Casmurro.epub' }, { kind: 'book', series: '', number: '', title: 'Dom Casmurro', authors: ['Outro'] }),
+    { kind: 'book', series: '', title: 'Dom Casmurro', authors: ['Machado de Assis'], sourceName: 'x.pdf' }), false);
+});
+
+test('repetidas: dentro da mesma importação (CBR + PDF da mesma HQ; dois CBR diferentes)', () => {
+  const a = draft({ id: 'a', fingerprint: '1' });
+  const b = draft({ id: 'b', name: 'Tex 012.pdf', format: 'pdf', fingerprint: '2' });
+  const c = draft({ id: 'c', name: 'Tex 012 (outro scan).cbr', fingerprint: '3' });
+  const r = findDuplicates([a, b, c], []);
+  assert.equal(r.has('a'), false, 'a primeira é obra nova');
+  assert.deepEqual([r.get('b').type, r.get('b').action, r.get('b').draftId], ['format', 'alternate', 'a']);
+  assert.deepEqual([r.get('c').type, r.get('c').action, r.get('c').draftId], ['version', 'ask', 'a']);
+  // A mesma cópia do arquivo em duas pastas
+  assert.equal(findDuplicates([a, { ...a, id: 'a2', path: 'D:/a.cbr' }], []).get('a2').type, 'same');
+  // ...também quando a primeira vai como outro formato de uma obra do acervo
+  const pdf1 = draft({ id: 'p1', name: 'Tex 012.pdf', format: 'pdf', fingerprint: 'p' });
+  const r2 = findDuplicates([pdf1, { ...pdf1, id: 'p2' }], [work()]);
+  assert.equal(r2.get('p1').action, 'alternate');
+  assert.deepEqual([r2.get('p2').type, r2.get('p2').draftId], ['same', 'p1']);
+  // Dois PDFs diferentes para o mesmo lugar: pergunta qual deixar
+  const r3 = findDuplicates([pdf1, draft({ id: 'p3', name: 'Tex 012 hq.pdf', format: 'pdf', fingerprint: 'q' })], [work()]);
+  assert.deepEqual([r3.get('p3').type, r3.get('p3').action, r3.get('p3').draftId], ['version', 'ask', 'p1']);
+});
+
+test('principal: o melhor formato para ler vem antes da ordem da lista; a escolha manual vem antes dos dois', () => {
+  const pdf = draft({ id: 'pdf', name: 'Tex 012.pdf', format: 'pdf', fingerprint: '1' });
+  const cbz = draft({ id: 'cbz', name: 'Tex.012.cbr', format: 'cbz', fingerprint: '2' });
+  // HQ: o CBZ é o principal mesmo vindo depois na lista
+  let r = findDuplicates([pdf, cbz], []);
+  assert.equal(r.has('cbz'), false);
+  assert.deepEqual([r.get('pdf').action, r.get('pdf').draftId], ['alternate', 'cbz']);
+  // Livro: EPUB antes de PDF
+  const bookMeta = { kind: 'book', series: '', number: '', title: 'Iracema', authors: ['José de Alencar'] };
+  const bpdf = draft({ id: 'bpdf', name: 'iracema.pdf', format: 'pdf', fingerprint: '3' }, bookMeta);
+  const bepub = draft({ id: 'bepub', name: 'Iracema.epub', format: 'epub', fingerprint: '4' }, bookMeta);
+  assert.equal(findDuplicates([bpdf, bepub], []).get('bpdf').draftId, 'bepub');
+  // Marcado à mão: o PDF vira o principal
+  r = findDuplicates([{ ...pdf, primary: true }, cbz], []);
+  assert.equal(r.has('pdf'), false);
+  assert.deepEqual([r.get('cbz').action, r.get('cbz').draftId], ['alternate', 'pdf']);
+  // Obra do acervo: "usar este como principal" vai como formato extra que sobe de posto no envio
+  const m = findDuplicates([draft({ name: 'Tex 012.pdf', format: 'pdf', resolution: 'primary' })], [work()]).get('d1');
+  assert.deepEqual([m.action, m.promote], ['alternate', true]);
+});
+
+test('principal: trocar no acervo e na chegada do arquivo (promote)', async () => {
+  const dir = tmp();
+  const ch = fakeChannel();
+  const store = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
+  await store.load();
+  const [w] = store.saveWorks([{ kind: 'comic', format: 'cbr', title: 'Tex', series: 'Tex', number: '12', pages: 100, sourceName: 'Tex.cbr', fingerprint: 'fp-cbr' }]);
+  store.attachFile(w.id, { messageId: 50, size: 10, mimeType: 'application/vnd.comicbook-rar', name: 'Tex.cbr' });
+  // Chega um PDF marcado para ser o principal
+  store.attachFile(w.id, { messageId: 60, size: 20, mimeType: 'application/pdf', name: 'Tex.pdf' }, { slot: 'pdf', promote: true, pages: 98, sourceName: 'Tex.pdf', fingerprint: 'fp-pdf' });
+  let x = store.getWork(w.id);
+  assert.deepEqual([x.format, x.file.messageId, x.pages, x.fingerprint, x.sourceName], ['pdf', 60, 98, 'fp-pdf', 'Tex.pdf']);
+  assert.deepEqual(x.alternates.map((a) => [a.format, a.messageId, a.pages, a.fingerprint, a.sourceName]), [['cbr', 50, 100, 'fp-cbr', 'Tex.cbr']]);
+  // No acervo, volta o CBR
+  x = store.makePrimary(w.id, 'cbr');
+  assert.deepEqual([x.format, x.file.messageId, x.file.mimeType, x.pages], ['cbr', 50, 'application/vnd.comicbook-rar', 100]);
+  assert.deepEqual(x.alternates.map((a) => [a.format, a.messageId]), [['pdf', 60]]);
+  assert.equal(require('../src/main/shared/catalog').validateWork(x).ok, true);
+  assert.throws(() => store.makePrimary(w.id, 'epub'), /não tem esse formato/);
+});
+
+/** Canal falso em memória (o mínimo para a fila). */
+function fakeChannel() {
+  return {
+    catalog: null, nextId: 100, deleted: [],
+    async readCatalog() { return this.catalog ? { ...this.catalog, editDate: 1 } : null; },
+    async writeCatalog(data, caption, prev) { const id = prev || ++this.nextId; this.catalog = { data, messageId: id }; return id; },
+    async sendFile(file, { mimeType, fileName }) { const id = ++this.nextId; return { messageId: id, size: fs.statSync(file).size, mimeType, name: fileName }; },
+    async deleteMessages(ids) { this.deleted.push(...ids); },
+  };
+}
+
+test('fila: outro formato entra como opção de download; arquivo trocado apaga o antigo do canal', async () => {
+  const dir = tmp();
+  const ch = fakeChannel();
+  const store = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 10 });
+  await store.load();
+  const [w] = store.saveWorks([{ kind: 'comic', format: 'cbr', title: 'Tex', series: 'Tex', number: '12' }]);
+  store.attachFile(w.id, { messageId: 50, size: 10, mimeType: 'application/vnd.comicbook-rar', name: 'Tex.cbr' });
+  const pdf = path.join(dir, 'Tex.pdf');
+  const cbr = path.join(dir, 'Tex novo.cbr');
+  fs.writeFileSync(pdf, Buffer.alloc(40, 1));
+  fs.writeFileSync(cbr, Buffer.alloc(80, 2));
+  const queue = new UploadQueue({ dir, telegram: ch, store });
+  queue.setPaused(false);
+  queue.add([{ file: pdf, name: 'Tex nº 012.pdf', mimeType: 'application/pdf', workId: w.id, slot: 'pdf', pages: 30, fingerprint: 'fp-pdf', sourceName: 'Tex.pdf' }]);
+  await until(() => queue.list().every((j) => j.stage === 'done'));
+  let saved = store.getWork(w.id);
+  assert.equal(saved.file.messageId, 50, 'o arquivo principal não muda');
+  assert.equal(saved.alternates.length, 1);
+  assert.deepEqual([saved.alternates[0].format, saved.alternates[0].size, saved.alternates[0].pages, saved.alternates[0].fingerprint], ['pdf', 40, 30, 'fp-pdf']);
+  assert.ok(referencedMessageIds(store.catalog).has(saved.alternates[0].messageId));
+
+  queue.add([{ file: cbr, name: 'Tex nº 012.cbr', mimeType: 'application/vnd.comicbook-rar', workId: w.id, slot: 'main', replace: true, fingerprint: 'fp-novo', sourceName: 'Tex novo.cbr' }]);
+  await until(() => queue.list().every((j) => j.stage === 'done'));
+  saved = store.getWork(w.id);
+  assert.equal(saved.file.size, 80);
+  assert.equal(saved.fingerprint, 'fp-novo');
+  assert.equal(saved.sourceName, 'Tex novo.cbr');
+  assert.deepEqual(ch.deleted, [50], 'o arquivo antigo sai do canal');
+  assert.equal(saved.alternates.length, 1, 'o PDF continua');
+
+  // Tirar o formato e publicar: o catálogo do canal fica sem ele e continua válido
+  const pdfMsg = saved.alternates[0].messageId;
+  assert.equal(store.removeAlternate(w.id, 'pdf'), pdfMsg);
+  await store.publish();
+  const remote = parseCatalog(ch.catalog.data);
+  assert.equal(remote.warnings.length, 0);
+  assert.deepEqual(remote.catalog.works[0].alternates, []);
+  queue.flush();
+});
+
+test('catálogo: obra com outros formatos passa na validação; sem o campo continua valendo', () => {
+  const { validateWork } = require('../src/main/shared/catalog');
+  const base = { id: 'x', kind: 'comic', format: 'cbr', title: 'Tex', addedAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+  assert.deepEqual(validateWork(base).work.alternates, []);
+  const v = validateWork({ ...base, alternates: [{ messageId: 3, size: 9, mimeType: 'application/pdf', name: 'Tex.pdf', format: 'pdf' }] });
+  assert.equal(v.ok, true);
+  assert.equal(v.work.alternates[0].format, 'pdf');
+  assert.equal(validateWork({ ...base, alternates: [{ messageId: 3, format: 'docx' }] }).ok, false);
+});

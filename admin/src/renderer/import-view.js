@@ -4,7 +4,7 @@ import { h, clear, icon, button, busyButton, toast, modal, confirmDialog } from 
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
-import { S, api, go, fileUrl, filesFromDrop, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
+import { S, api, go, fileUrl, imageUrl, filesFromDrop, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 let repaint = () => {};
@@ -52,10 +52,113 @@ async function apply(promise, { paint = true } = {}) {
 function statusOf(d) {
   if (d.error) return h('span.badge.err', { title: d.error }, icon('alert'), 'erro');
   if (tooBig(d)) return h('span.badge.err', { title: `O Telegram aceita ${limitLabel()}.${isPremium() ? '' : ' Com o Telegram Premium o limite sobe para 4 GB.'}` }, icon('alert'), 'grande demais');
-  if (d.duplicateOf) return h('span.badge.warn', { title: `Parece com "${d.duplicateOf.title}", que já está no acervo${d.duplicateOf.exact ? ' (o mesmo arquivo)' : ''}.` }, d.duplicateOf.exact ? 'já enviada' : 'repetida?');
+  if (d.duplicateOf) return dupBadge(d);
+  if (extrasOf(d).length) return h('span.badge.ok', { title: `Arquivo principal; vai junto: ${extrasOf(d).map((x) => fmtName(x.format)).join(', ')}` }, icon('check'), 'principal');
   if (d.claude) return h(`span.badge.${d.claude.confidence === 'alta' ? 'ok' : d.claude.confidence === 'media' ? 'info' : 'outline'}`, { title: d.claude.note || 'Dados pesquisados pelo Claude' }, icon('sparkles'), d.claude.confidence);
   if (!d.cover) return h('span.badge.outline', 'sem capa');
   return h('span.badge.outline', 'pronta');
+}
+
+// ── Obras repetidas ──────────────────────────────────────────────────────
+
+const fmtName = (f) => FORMAT_NAME[f] || String(f || '?').toUpperCase();
+const where = (m) => (m.workId ? 'no acervo' : 'na lista');
+
+/** Selo da lista: o que vai acontecer com a obra repetida. */
+function dupBadge(d) {
+  const m = d.duplicateOf;
+  const tip = `Parece com "${m.title}", que já está ${where(m)}.`;
+  if (m.action === 'ask') return h('span.badge.warn', { title: `${tip} Mesmo formato, outro arquivo: escolha qual deixar.` }, icon('alert'), 'escolher versão');
+  if (m.action === 'skip') return h('span.badge.outline', { title: `${tip} É o mesmo arquivo: fica de fora do envio.` }, m.workId ? 'já no acervo' : 'já na lista');
+  if (m.promote) return h('span.badge.ok', { title: `${tip} Vira o arquivo principal; o que está lá vira opção de download.` }, icon('check'), 'novo principal');
+  if (m.action === 'alternate') return h('span.badge.info', { title: `${tip} Vai como mais uma opção de download (${fmtName(d.format)}).` }, icon('plus'), `formato ${fmtName(d.format)}`);
+  if (m.action === 'replace') return h('span.badge.info', { title: `${tip} Este arquivo substitui o que está lá.` }, icon('refresh'), 'troca o arquivo');
+  return h('span.badge.outline', { title: `${tip} Vai como obra separada.` }, 'obra separada');
+}
+
+const resolve = (id, resolution) => apply(api.importer.resolve(id, resolution));
+
+/** Aviso na ficha, com as opções. */
+function dupPanel(d) {
+  const m = d.duplicateOf;
+  const t = `"${m.title}"`;
+  const ex = m.existing || {};
+  const panel = (kind, title, text, ...actions) => h(`div.banner.${kind}.dup-banner`, icon(kind === 'warn' ? 'alert' : 'copy'),
+    h('div.grow', h('div.title', title), h('div.text', text), actions.length ? h('div.row.wrap', { style: { gap: '6px', marginTop: '8px' } }, actions) : null));
+  const small = (label, onClick, kind = '') => button(label, { size: 'small', kind, onClick });
+  if (m.type === 'same') {
+    return m.action === 'skip'
+      ? panel('info', `O mesmo arquivo já está ${where(m)}`, `É idêntico ao de ${t}. Fica de fora do envio.`, small('Enviar mesmo assim', () => resolve(d.id, 'new'), 'ghost'))
+      : panel('info', 'Vai de novo, como obra separada', `O arquivo é idêntico ao de ${t}.`, small('Deixar de fora', () => resolve(d.id, 'skip')));
+  }
+  if (m.type === 'version') {
+    const sizes = `${fmtName(d.format)} de ${formatBytes(ex.size)} ${where(m)} × ${formatBytes(d.size)} aqui`;
+    if (m.action === 'ask') return panel('warn', 'Obra repetida: qual arquivo deixar?', `${t} já está ${where(m)} no mesmo formato, com outro arquivo (${sizes}).`, button('Comparar e escolher', { size: 'small', kind: 'primary', iconName: 'layers', onClick: () => chooseVersion(d) }));
+    const what = m.action === 'replace' ? `Este arquivo substitui o de ${t}; o antigo sai do canal quando o novo chegar.` : `Vai como obra separada, além de ${t}.`;
+    return panel('info', m.action === 'replace' ? 'Fica este arquivo' : 'As duas versões ficam', `${what} (${sizes})`, small('Mudar a escolha', () => chooseVersion(d), 'ghost'));
+  }
+  // Outro formato
+  const separate = small('Cadastrar como obra separada', () => resolve(d.id, 'new'), 'ghost');
+  if (m.promote) {
+    return panel('info', `Vai ser o arquivo principal de ${t}`, `O Alexandria passa a abrir este ${fmtName(d.format)} para ler; o ${fmtName(ex.format)} que está no acervo continua como opção de download.`,
+      small('Deixar como formato extra', () => resolve(d.id, 'alternate')), separate);
+  }
+  return m.action === 'alternate'
+    ? panel('info', `Outro formato de ${t}`, `A obra ${m.workId ? 'já está no acervo' : 'vai'} em ${fmtName(ex.format)}, que é o arquivo principal (o que o Alexandria abre para ler). Este ${fmtName(d.format)} não cria outra obra: entra nela como mais uma opção de download.`,
+      small('Usar este como principal', () => resolve(d.id, 'primary')), separate)
+    : panel('info', 'Vai como obra separada', `${t} já está ${where(m)} em ${fmtName(ex.format)}.`, small(`Juntar como formato ${fmtName(d.format)}`, () => resolve(d.id, 'alternate')));
+}
+
+/** Os outros formatos da lista que vão junto com esta obra (ela é a principal). */
+const extrasOf = (d) => drafts().filter((x) => x.duplicateOf?.draftId === d.id && x.duplicateOf.type === 'format' && x.duplicateOf.action === 'alternate');
+
+function mainPanel(d, extras) {
+  return h('div.banner.ok.dup-banner', icon('check-circle'),
+    h('div.grow', h('div.title', 'Arquivo principal'),
+      h('div.text', `É o ${fmtName(d.format)} que o Alexandria abre para ler. ${extras.map((x) => fmtName(x.format)).join(' e ')} da lista ${extras.length === 1 ? 'vai' : 'vão'} junto como opção de download.`),
+      h('div.row.wrap', { style: { gap: '6px', marginTop: '8px' } }, extras.map((x) => button(`Usar o ${fmtName(x.format)} como principal`, { size: 'small', onClick: () => resolve(x.id, 'primary') })))));
+}
+
+/** Um lado da comparação. */
+function versionCard({ label, w, coverUrl, format, size, pages, name, other, note }) {
+  const diff = other != null && size && other && size !== other ? (size > other ? `${formatBytes(size - other)} maior` : `${formatBytes(other - size)} menor`) : size === other ? 'mesmo tamanho' : '';
+  return h('div.dup-card',
+    h('div.label', label),
+    h('div.dup-cover', coverEl(w, coverUrl, { lazy: false, label: false })),
+    h('div.dup-size', formatBytes(size), diff ? h(`span.badge.${size > other ? 'ok' : 'outline'}`, diff) : null),
+    h('div.kv-lines',
+      h('div.row', icon('info'), [fmtName(format), pages ? `${pages} páginas` : ''].filter(Boolean).join(' · ')),
+      h('div.row', icon('file'), h('span.ellipsis.grow', { title: name }, name || '—')),
+      note ? h('div.row.faint', icon('clock'), note) : null));
+}
+
+/** Mesmo formato, outro arquivo: mostra os dois lado a lado e pergunta qual deixar. Devolve false se cancelar. */
+async function chooseVersion(d) {
+  const m = d.duplicateOf;
+  const ex = m.existing || {};
+  const w = asWork(d);
+  const inCatalog = !!m.workId;
+  const oldWork = inCatalog ? (S.catalog?.works || []).find((x) => x.id === m.workId) : null;
+  // Em destaque, o maior (costuma ser o scan melhor)
+  const keepOld = (ex.size || 0) > (d.size || 0);
+  const v = await modal({
+    title: 'Obra repetida: qual arquivo deixar?', iconName: 'copy', wide: true,
+    body: h('div.col', { style: { gap: '14px' } },
+      h('p.muted', `"${m.title}" já está ${where(m)} em ${fmtName(ex.format)}, mas os arquivos são diferentes. Escolha qual fica — o maior costuma ser o scan de melhor qualidade.`),
+      h('div.dup-compare',
+        versionCard({ label: inCatalog ? 'No acervo' : 'Na lista', w: oldWork || w, coverUrl: inCatalog ? imageUrl(m.coverRef) : fileUrl(m.coverFile), format: ex.format, size: ex.size, pages: ex.pages, name: ex.name, other: d.size, note: oldWork?.addedAt ? `Cadastrada em ${new Date(oldWork.addedAt).toLocaleDateString('pt-BR')}` : null }),
+        h('div.dup-vs', 'ou'),
+        versionCard({ label: 'Novo arquivo', w, coverUrl: fileUrl(d.cover?.file), format: d.format, size: d.size, pages: d.pages, name: d.name, other: ex.size, note: null }))),
+    actions: [
+      { label: 'Manter as duas', value: 'new', kind: 'ghost' },
+      { label: inCatalog ? 'Deixar o do acervo' : 'Deixar o primeiro', value: 'keep', kind: keepOld ? 'primary' : '', autofocus: keepOld },
+      { label: 'Deixar o novo', value: 'replace', kind: keepOld ? '' : 'primary', autofocus: !keepOld },
+    ],
+  });
+  if (!v) return false;
+  await resolve(d.id, v);
+  if (v === 'keep') toast('info', `"${d.name}" saiu da lista: fica o arquivo que já estava ${where(m)}.`);
+  return true;
 }
 
 function row(d) {
@@ -69,7 +172,7 @@ function row(d) {
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
     h('span.fmt', FORMAT_NAME[d.format] || '?'),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '120px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
+    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
 }
 
 function scanStrip() {
@@ -157,16 +260,29 @@ function bulkDialog(ids) {
 
 async function commit(ids) {
   const list = ids.length ? drafts().filter((d) => ids.includes(d.id)) : drafts();
-  const ready = readyOf(list);
+  let ready = readyOf(list);
   if (!ready.length) { toast('warn', 'Nenhuma obra pronta (as com erro ficam de fora).'); return; }
-  const dups = ready.filter((d) => d.duplicateOf?.exact);
-  const noCover = ready.filter((d) => !d.cover);
-  const warn = [dups.length ? `${plural(dups.length, 'obra parece já estar', 'obras parecem já estar')} no acervo (o mesmo arquivo).` : '', noCover.length ? `${plural(noCover.length, 'obra vai', 'obras vão')} sem capa.` : ''].filter(Boolean).join(' ');
-  if (warn && !(await confirmDialog({ title: `Enviar ${plural(ready.length, 'obra', 'obras')}?`, message: `${warn} Enviar mesmo assim?`, confirmLabel: 'Enviar' }))) return;
+  // Repetidas no mesmo formato: pergunta uma a uma qual arquivo deixar
+  for (const d of ready.filter((x) => x.duplicateOf?.action === 'ask')) {
+    S.impSelected = d.id;
+    repaint();
+    if (!(await chooseVersion(draftById(d.id) || d))) return;
+  }
+  ready = readyOf(drafts().filter((d) => ready.some((x) => x.id === d.id)));
+  if (!ready.length) return;
+  const noCover = ready.filter((d) => !d.cover && (!d.duplicateOf || d.duplicateOf.action === 'new'));
+  if (noCover.length && !(await confirmDialog({ title: `Enviar ${plural(ready.length, 'obra', 'obras')}?`, message: `${plural(noCover.length, 'obra vai', 'obras vão')} sem capa. Enviar mesmo assim?`, confirmLabel: 'Enviar' }))) return;
   const r = await api.importer.commit(ready.map((d) => d.id));
   if (r?.error) { toast('error', r.error); return; }
   S.impChecked.clear();
-  toast('success', `${plural(r.works, 'obra cadastrada', 'obras cadastradas')}. Os arquivos estão sendo enviados.`, { action: { label: 'Ver fila', run: () => go('queue') } });
+  const parts = [
+    r.works ? plural(r.works, 'obra cadastrada', 'obras cadastradas') : '',
+    r.extras ? plural(r.extras, 'formato novo para obra que já existe', 'formatos novos para obras que já existem') : '',
+    r.replaced ? plural(r.replaced, 'arquivo trocado', 'arquivos trocados') : '',
+  ].filter(Boolean);
+  if (parts.length) toast('success', `${parts.join(', ')}. Os arquivos estão sendo enviados.`, { action: { label: 'Ver fila', run: () => go('queue') } });
+  if (r.same) toast('info', `${plural(r.same, 'obra já estava', 'obras já estavam')} no acervo (o mesmo arquivo) e ${r.same === 1 ? 'ficou' : 'ficaram'} de fora.`);
+  if (r.waiting?.length) toast('warn', `Ficaram na lista esperando a obra principal: ${r.waiting.join(', ')}`);
   if (r.skipped?.length) toast('warn', `Ficaram de fora por passar do limite do Telegram: ${r.skipped.join(', ')}`);
   const st = await api.importer.state();
   setState(st);
@@ -230,8 +346,15 @@ export function importView() {
         if (!(await confirmDialog({ title: 'Descartar a importação?', message: 'A lista e o que você editou aqui são descartados. Os arquivos originais não são tocados.', confirmLabel: 'Descartar', danger: true }))) return;
         await api.importer.clear(); S.imp = null; S.impChecked.clear(); S.impSelected = null; repaint();
       } }),
-      busyButton(`Enviar ${plural(ready.length, 'obra', 'obras')} para o canal`, { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || !!S.imp?.scan }, () => commit(checked))),
+      busyButton(sendLabel(ready), { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || !!S.imp?.scan }, () => commit(checked))),
   };
+}
+
+/** "Enviar 3 obras" — com repetidas, conta o que vai de fato (as idênticas ao acervo ficam de fora). */
+function sendLabel(ready) {
+  if (!ready.some((d) => d.duplicateOf)) return `Enviar ${plural(ready.length, 'obra', 'obras')} para o canal`;
+  const n = ready.filter((d) => d.duplicateOf?.action !== 'skip').length;
+  return n ? `Enviar ${plural(n, 'arquivo', 'arquivos')} para o canal` : 'Tirar as repetidas da lista';
 }
 
 function skippedPanel() {
@@ -269,7 +392,7 @@ export function draftInspector() {
           button('Trocar capa', { size: 'small', iconName: 'image', onClick: () => setCover({ kind: 'file' }) }),
           d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
-    d.duplicateOf ? h('div.banner.warn', icon('alert'), h('div.text', `Parece com "${d.duplicateOf.title}", que já está no acervo${d.duplicateOf.exact ? ' — é o mesmo arquivo' : ''}.`)) : null,
+    d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
     d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),

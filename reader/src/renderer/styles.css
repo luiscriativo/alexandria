@@ -170,3 +170,9 @@ html.viewer-open #app { visibility: hidden; }
 .colophon .prose { max-width: 680px; }
 
 @media (max-width: 1280px) { .read-cards { grid-template-columns: 1fr 1fr; } .keys dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr; } }
+
+/* Baixar em mais de um formato: botões colados ("Baixar CBR" | "PDF") */
+.dl-group { display: inline-flex; }
+.dl-group .btn + .btn { margin-left: -1px; }
+.dl-group .btn:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.dl-group .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
