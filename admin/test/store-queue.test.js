@@ -1,14 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { CatalogStore } = require('../src/main/catalog-store');
 const { UploadQueue, uploadLimit } = require('../src/main/upload-queue');
 const { parseCatalog, serializeCatalog } = require('../src/main/shared/catalog');
 const { messagesToDelete, deleteInBatches } = require('../src/main/channel-cleanup');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-admin-'));
+const tmp = () => tmpDir('alexandria-admin-');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 4000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('tempo esgotado'); await wait(10); } };
 

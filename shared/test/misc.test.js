@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { friendlyError, floodWaitSeconds, isCancel, userError } = require('../main/errors');
 const { plural, formatBytes, formatClock, formatDuration, formatEta } = require('../main/format');
 const { SettingsStore, readJson, writeJsonAtomic } = require('../main/store');
@@ -42,7 +42,7 @@ test('formatação em pt-BR', () => {
 });
 
 test('configurações: segredos criptografados e arquivo corrompido não derruba o app', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-'));
+  const dir = tmpDir('alexandria-');
   const file = path.join(dir, 'settings.json');
   const crypto = { encrypt: (t) => Buffer.from(t).toString('base64').split('').reverse().join(''), decrypt: (s) => Buffer.from(s.split('').reverse().join(''), 'base64').toString() };
   const s = new SettingsStore(file, { defaults: { theme: 'system' }, secretKeys: ['apiHash'], crypto });

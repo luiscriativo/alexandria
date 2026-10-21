@@ -3,12 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const zlib = require('zlib');
 const claude = require('../src/main/claude');
 const covers = require('../src/main/covers');
 const { zipFolder } = require('../src/main/zip');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-t-'));
+const tmp = () => tmpDir('alexandria-t-');
 
 const drafts = [
   { name: 'Tex 012 (1975).cbz', format: 'cbz', pages: 98, meta: { kind: 'comic', title: 'Tex', series: 'Tex', number: '12', volume: null, authors: [], artists: [], publisher: '', year: 1975 } },

@@ -1,13 +1,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const zlib = require('zlib');
 const md = require('../src/main/metadata');
 const importer = require('../src/main/importer');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-imp-'));
+const tmp = () => tmpDir('alexandria-imp-');
 
 /** ZIP sem compressão (para montar CBZ e EPUB de teste). */
 function makeZip(file, entries) {

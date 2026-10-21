@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { BrowserWindow } = require('electron');
+const { app, BrowserWindow } = require('electron');
 
 const PAGE = path.join(__dirname, '..', 'renderer', 'worker', 'worker.html');
 const TIMEOUT_MS = 90 * 1000;
@@ -26,7 +26,8 @@ class Imaging {
     this.win = null;
     this.ready = null;
     this.chain = Promise.resolve();
-    this.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-img-'));
+    this.tmp = null; // pasta na Temp, criada só quando chega uma imagem em memória
+    app.once('will-quit', () => this.destroy());
   }
 
   _window() {
@@ -60,6 +61,7 @@ class Imaging {
 
   _urlFor(input) {
     if (Buffer.isBuffer(input)) {
+      this.tmp = this.tmp || fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-img-'));
       const file = path.join(this.tmp, `${crypto.randomUUID()}.bin`);
       fs.writeFileSync(file, input);
       return { url: this.stream.registerLocal(file, 'application/octet-stream'), cleanup: () => fs.rm(file, { force: true }, () => {}) };
@@ -103,7 +105,8 @@ class Imaging {
   destroy() {
     try { this.win?.destroy(); } catch { /* já foi */ }
     this.win = null;
-    fs.rm(this.tmp, { recursive: true, force: true }, () => {});
+    if (this.tmp) try { fs.rmSync(this.tmp, { recursive: true, force: true }); } catch { /* arquivo preso: fica para o sistema */ }
+    this.tmp = null;
   }
 }
 
