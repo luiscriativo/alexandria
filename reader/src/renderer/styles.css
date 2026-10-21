@@ -190,3 +190,13 @@ html.viewer-open #app { visibility: hidden; }
 @media (max-width: 1100px) { .kindle-steps { grid-template-columns: 1fr; } }
 .kindle-form .field { max-width: 560px; }
 .kindle-form .segmented { align-self: flex-start; }
+
+/* Kindle: andamento do envio e passos da senha de app */
+.kindle-progress { display: flex; align-items: center; gap: 12px; min-width: 280px; max-width: 380px; padding: 5px 14px; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--surface); }
+.kindle-progress > .icon { width: 18px; height: 18px; color: var(--signal); flex: none; }
+.kindle-progress .kp-label { font-size: 13px; font-weight: 500; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kindle-progress .kp-detail { margin-top: 3px; }
+.app-pass-help { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.app-pass-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.app-pass-steps a { cursor: pointer; }
+.app-pass-steps .icon { width: 12px; height: 12px; vertical-align: -1px; }

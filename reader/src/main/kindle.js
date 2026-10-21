@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
+const { Transform } = require('stream');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, isCancel } = require('./shared/errors');
 const { displayTitle } = require('./shared/catalog-view');
@@ -18,11 +19,33 @@ const { downloadName, asFormat } = require('./library');
 const KINDLE_FORMATS = ['epub', 'pdf'];
 const MAX_BYTES = 50 * 1024 * 1024;
 
-/** Contas de email conhecidas (o resto é "Outro", com servidor e porta à mão). */
+/**
+ * Contas de email conhecidas (o resto é "Outro", com servidor e porta à mão). steps: o caminho
+ * para criar a senha de app, na ordem, com o link de cada passo.
+ */
 const PROVIDERS = {
-  gmail: { label: 'Gmail', host: 'smtp.gmail.com', port: 465, secure: true, help: 'https://myaccount.google.com/apppasswords' },
-  icloud: { label: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false, help: 'https://account.apple.com' },
+  gmail: {
+    label: 'Gmail', host: 'smtp.gmail.com', port: 465, secure: true,
+    steps: [
+      { label: 'Ligue a verificação em duas etapas', url: 'https://myaccount.google.com/signinoptions/twosv' },
+      { label: 'Crie a senha de app (dê o nome "Alexandria") e cole aqui', url: 'https://myaccount.google.com/apppasswords' },
+    ],
+    note: 'Se o Google disser que a configuração "não está disponível para sua conta", falta ligar o passo 1. Conta de empresa ou escola pode ter a senha de app bloqueada pelo administrador.',
+  },
+  icloud: {
+    label: 'iCloud', host: 'smtp.mail.me.com', port: 587, secure: false,
+    steps: [
+      { label: 'Confira que a autenticação de dois fatores está ligada', url: 'https://account.apple.com' },
+      { label: 'Em "Entrar e segurança › Senhas específicas de app", crie uma e cole aqui', url: 'https://account.apple.com' },
+    ],
+    note: 'Use o seu email @icloud.com como "Email que envia".',
+  },
 };
+
+/** Conta os bytes que passam (para o andamento do envio). */
+function counter(onBytes) {
+  return new Transform({ transform(chunk, _enc, done) { onBytes(chunk.length); done(null, chunk); } });
+}
 
 const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || '').trim());
 
@@ -57,7 +80,8 @@ function configError(cfg) {
 /** Erros comuns do envio em português. */
 function sendError(err) {
   const m = String(err?.message || err);
-  if (/Invalid login|EAUTH|535|Username and Password not accepted|authentication failed/i.test(m)) return 'O servidor de email recusou o login. Confira o email e a senha de app (no Gmail, a senha normal não funciona: crie uma senha de app).';
+  if (/534|5\.7\.9|Application-specific password required/i.test(m)) return 'O Gmail pediu uma senha de app: a senha normal da conta não serve. Crie uma em Configurações › Kindle (passos 1 e 2 da conta Gmail).';
+  if (/Invalid login|EAUTH|535|Username and Password not accepted|authentication failed/i.test(m)) return 'O servidor de email recusou o login. Confira o email e a senha de app (no Gmail e no iCloud, a senha normal não funciona: crie uma senha de app).';
   if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ESOCKET|ECONNECTION/i.test(m)) return 'Não consegui falar com o servidor de email. Confira a internet, o servidor e a porta.';
   if (/552|message size|too large/i.test(m)) return 'O servidor de email recusou o arquivo por ser grande demais.';
   return friendlyError(err);
@@ -87,7 +111,7 @@ class KindleSender extends EventEmitter {
   }
 
   history() { return this.sent; }
-  list() { return this.items.map(({ work, ...rest }) => rest); }
+  list() { return this.items.map(({ work, _lastEmit, ...rest }) => rest); }
   isBusy() { return !!this.current; }
 
   /** Testa o login no servidor de email (sem mandar nada). */
@@ -117,8 +141,18 @@ class KindleSender extends EventEmitter {
     return { queued, skipped };
   }
 
-  _emit(item) { const { work, ...rest } = item; this.emit('item', rest); }
+  _emit(item) { const { work, _lastEmit, ...rest } = item; this.emit('item', rest); }
   _update(item, patch) { Object.assign(item, patch); this._emit(item); }
+
+  /** Andamento da etapa atual: bytes, velocidade e tempo que falta (no máximo 4 avisos por segundo). */
+  _progress(item, done, total, startedAt) {
+    const now = Date.now();
+    if (done < total && now - (item._lastEmit || 0) < 250) { Object.assign(item, { done, total }); return; }
+    item._lastEmit = now;
+    const secs = (now - startedAt) / 1000;
+    const speed = secs > 0.5 ? done / secs : 0;
+    this._update(item, { done, total, speed, eta: speed ? (total - done) / speed : 0 });
+  }
 
   _next() {
     if (this.current) return;
@@ -129,18 +163,27 @@ class KindleSender extends EventEmitter {
   }
 
   async _run(item) {
+    // Baixando do canal (se ainda não está neste computador): o andamento vem do cache de leitura
+    const fetchStart = Date.now();
+    const onFetch = (e) => { if (e.workId === item.workId && e.total && !e.finished && !e.failed) this._progress(item, e.done || 0, e.total, fetchStart); };
     try {
-      this._update(item, { stage: 'preparing' });
-      const file = await this.cache.ensure(item.work);
-      this._update(item, { stage: 'sending' });
+      this._update(item, { stage: 'preparing', done: 0, total: item.size, speed: 0, eta: 0 });
+      this.cache.on?.('fetch', onFetch);
+      const file = await this.cache.ensure(item.work).finally(() => this.cache.off?.('fetch', onFetch));
+      const size = fs.statSync(file).size;
+      this._update(item, { stage: 'sending', done: 0, total: size, speed: 0, eta: 0 });
       const cfg = this.getConfig();
       const name = downloadName(item.work);
+      // O arquivo é lido conforme o servidor de email recebe, então os bytes lidos acompanham o envio
+      const sendStart = Date.now();
+      let sent = 0;
+      const content = fs.createReadStream(file).pipe(counter((n) => { sent += n; this._progress(item, sent, size, sendStart); }));
       await this.makeTransport(cfg).sendMail({
         from: cfg.fromEmail.trim(),
         to: cfg.kindleEmail.trim(),
         subject: item.title,
         text: `${item.title} — enviado pelo Alexandria.`,
-        attachments: [{ filename: name, content: fs.createReadStream(file), contentType: item.format === 'pdf' ? 'application/pdf' : 'application/epub+zip' }],
+        attachments: [{ filename: name, content, contentType: item.format === 'pdf' ? 'application/pdf' : 'application/epub+zip' }],
       });
       this.sent[item.workId] = { at: new Date().toISOString(), format: item.format };
       writeJsonAtomic(this.file, this.sent);

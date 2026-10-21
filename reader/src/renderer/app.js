@@ -512,9 +512,42 @@ function kindleButton(w) {
   const fmt = kindleFormat(w);
   if (!fmt || !w.file) return null;
   const busy = kindleBusy(w.id);
-  if (busy) return button(busy.stage === 'preparing' ? 'Preparando para o Kindle…' : 'Enviando ao Kindle…', { size: 'large', iconName: 'loader', disabled: true });
+  if (busy) return kindleProgress(busy);
   const sent = S.kindle.history[w.id];
   return button(sent ? 'Enviar de novo ao Kindle' : 'Enviar ao Kindle', { size: 'large', iconName: 'send', title: `Manda o ${FORMAT_NAME[fmt]} por email para o seu Kindle`, onClick: () => sendToKindle([w]) });
+}
+
+const KINDLE_STAGE = { waiting: 'Na fila para o Kindle', preparing: 'Baixando do canal para enviar', sending: 'Enviando ao Kindle por email' };
+
+/** Andamento de um envio: etapa, barra, quanto já foi e o tempo que falta. Atualizado no lugar (paintKindleProgress). */
+function kindleProgress(item) {
+  const el = h('div.kindle-progress', { dataset: { kindleWork: item.workId } },
+    icon('send'),
+    h('div.grow', h('div.kp-label'), h('div.progress.signal', h('div')), h('div.small.faint.kp-detail')));
+  fillKindleProgress(el, item);
+  return el;
+}
+
+function fillKindleProgress(el, i) {
+  const total = i.total || i.size || 0;
+  const done = Math.min(i.done || 0, total);
+  const frac = total ? done / total : 0;
+  el.querySelector('.kp-label').textContent = KINDLE_STAGE[i.stage] || 'Enviando ao Kindle';
+  el.querySelector('.progress > div').style.width = `${i.stage === 'waiting' ? 0 : Math.round(frac * 100)}%`;
+  const eta = formatEta(i.eta);
+  el.querySelector('.kp-detail').textContent = i.stage === 'waiting'
+    ? `${formatBytes(total)} · começa assim que o envio anterior terminar`
+    : i.stage === 'sending' && total && done >= total
+      ? 'Finalizando: o servidor de email está confirmando o envio…'
+      : [total ? `${formatBytes(done)} de ${formatBytes(total)}` : '', eta ? `${eta} restante${/^cerca/.test(eta) ? 's' : ''}` : (done ? 'calculando o tempo…' : '')].filter(Boolean).join(' · ');
+}
+
+/** Atualiza a barra sem redesenhar a página (os avisos chegam várias vezes por segundo). */
+function paintKindleProgress(i) {
+  const el = document.querySelector(`.kindle-progress[data-kindle-work="${CSS.escape(i.workId)}"]`);
+  if (!el) return false;
+  fillKindleProgress(el, i);
+  return true;
 }
 
 const kindleSentLabel = (w) => { const s = S.kindle.history[w.id]; return s ? `Enviada em ${new Date(s.at).toLocaleDateString('pt-BR')} (${FORMAT_NAME[s.format] || s.format})` : ''; };
@@ -815,8 +848,16 @@ function settingsKindle() {
   const field = (label, el, hint) => h('div.field', h('label', label), el, hint ? h('div.small.faint', hint) : null);
   const other = h('div.kindle-other', { hidden: provider !== 'other' },
     field('Servidor de envio (SMTP)', host), h('div.row', { style: { gap: '14px', alignItems: 'flex-end' } }, field('Porta', port), h('label.row.small', { style: { gap: '6px', paddingBottom: '9px' } }, secure, 'Conexão segura (SSL, porta 465)')));
-  const helpLink = h('a.small', { onclick: () => providers[provider]?.help && api.openExternal(providers[provider].help) }, 'Criar uma senha de app');
-  const syncHelp = () => { helpLink.hidden = !providers[provider]?.help; };
+  // Como criar a senha de app na conta escolhida: os passos em ordem, cada um com o seu link
+  const appHelp = h('div.app-pass-help');
+  const syncHelp = () => {
+    const p = providers[provider];
+    appHelp.hidden = !p?.steps?.length;
+    if (!p?.steps?.length) return;
+    appHelp.replaceChildren(
+      h('ol.app-pass-steps', p.steps.map((s) => h('li', h('a', { onclick: () => api.openExternal(s.url) }, s.label, ' ', icon('link'))))),
+      p.note ? h('div.small.faint', p.note) : null);
+  };
   syncHelp();
   const seg = h('div.segmented', [...Object.entries(providers).map(([k, p]) => [k, p.label]), ['other', 'Outro']].map(([k, label]) => h(`button${k === provider ? '.active' : ''}`, {
     onclick: (e) => {
@@ -851,7 +892,7 @@ function settingsKindle() {
       field('Endereço do Kindle', kindleEmail),
       field('Conta de email', seg),
       field('Email que envia', fromEmail),
-      field('Senha de app', password, helpLink),
+      field('Senha de app', password, appHelp),
       other,
       h('div.row.wrap', { style: { gap: '8px', alignItems: 'center' } },
         busyButton('Salvar', { kind: 'primary', iconName: 'check' }, () => save(false)),
@@ -1058,7 +1099,10 @@ async function boot() {
     if (!isViewerOpen() && changed) refreshTop();
   });
   api.on('kindle:item', (i) => {
+    const before = S.kindle.items.get(i.id)?.stage;
     S.kindle.items.set(i.id, i);
+    // Só o andamento mudou: atualiza a barra no lugar
+    if (before === i.stage && ['preparing', 'sending'].includes(i.stage) && paintKindleProgress(i)) return;
     if (i.stage === 'done') {
       S.kindle.history[i.workId] = { at: new Date().toISOString(), format: i.format };
       toast('success', `"${i.title}" foi para o Kindle. Aparece lá em alguns minutos.`);

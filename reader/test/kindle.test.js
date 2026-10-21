@@ -65,3 +65,23 @@ test('kindle: falha no servidor vira erro legível e não marca como enviada', a
   const off = new KindleSender({ dir, cache: {}, getConfig: () => ({ ...cfg, kindleEmail: '' }), makeTransport: () => null });
   assert.throws(() => off.add([book('a')]), /endereço do Kindle/);
 });
+
+test('kindle: o andamento do envio chega até o tamanho do arquivo, e "senha de app exigida" tem explicação própria', async () => {
+  const dir = tmp();
+  const file = path.join(dir, 'grande.epub');
+  fs.writeFileSync(file, Buffer.alloc(300 * 1024, 7));
+  const stream = nodemailer.createTransport({ streamTransport: true, buffer: true });
+  const s = new KindleSender({ dir, cache: { ensure: async () => file }, getConfig: () => cfg, makeTransport: () => stream });
+  const seen = [];
+  s.on('item', (i) => seen.push(i));
+  const idle = new Promise((r) => s.once('idle', r));
+  s.add([book('a')]);
+  await idle;
+  const sending = seen.filter((i) => i.stage === 'sending');
+  assert.ok(sending.length >= 1);
+  assert.equal(sending.at(-1).done, 300 * 1024);
+  assert.equal(sending.at(-1).total, 300 * 1024);
+  assert.equal(seen.at(-1).stage, 'done');
+  assert.ok(seen.every((i) => !('_lastEmit' in i) && !('work' in i)));
+  assert.match(sendError(new Error('534-5.7.9 Application-specific password required')), /pediu uma senha de app/);
+});
