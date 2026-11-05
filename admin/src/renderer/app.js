@@ -189,6 +189,7 @@ function select(id) {
   renderPanel({ force: true });
 }
 
+let libraryRows = 0; // quantas obras a biblioteca já tinha desenhado
 function libraryView() {
   const all = works();
   const search = h('input.input', { type: 'search', placeholder: 'Buscar no acervo…', value: S.query });
@@ -206,6 +207,8 @@ function libraryView() {
       button('Importar arquivos', { kind: 'primary', iconName: 'file-in', onClick: pickFiles }), button('Importar pasta', { iconName: 'folder-open', onClick: pickFolder })), firstSteps()) };
   }
   const list = visibleWorks();
+  // Um catálogo novo redesenha a lista: ela volta com as obras que já estavam na tela, sem pular a rolagem
+  const keepRows = { initial: libraryRows, scrollRoot: '.a-scroll', onGrow: (n) => { libraryRows = n; } };
   for (const id of [...S.checked]) if (!workById(id)) S.checked.delete(id);
   const checked = [...S.checked];
   const counts = { pending: all.filter((w) => !w.file).length, sending: all.filter((w) => { const j = jobForWork(w.id); return j && isActiveJob(j); }).length, nocover: all.filter((w) => !w.cover).length };
@@ -222,10 +225,10 @@ function libraryView() {
     results = h('div.card', h('table.data.works-table.fixed',
       h('colgroup', [36, 42, null, 76, 140, 56, 64, 74, 110].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
       h('thead', h('tr', h('th', ''), h('th', ''), h('th', 'Obra'), h('th', 'Tipo'), h('th', 'Editora'), h('th', 'Ano'), h('th', 'Formato'), h('th', 'Tamanho'), h('th', 'Situação'))), body));
-    lazyFill(body, list, workRow, { batch: 80, scrollRoot: root.querySelector('.a-scroll') });
+    lazyFill(body, list, workRow, { batch: 80, ...keepRows });
   } else {
     results = h('div.book-grid.tiles');
-    lazyFill(results, list, workTile, { batch: 60, scrollRoot: root.querySelector('.a-scroll') });
+    lazyFill(results, list, workTile, { batch: 60, ...keepRows });
   }
   const body = h('div.page.wide',
     h('div.row.wrap', { style: { gap: '6px' } },

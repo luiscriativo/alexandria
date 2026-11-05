@@ -40,6 +40,12 @@ export function clear(el, ...children) { el.replaceChildren(); append(el, childr
 
 export { icon };
 
+// Listas com observador ligado. Quem redesenha a tela costuma criar um `container` novo, e o
+// observador da lista antiga seguraria na memória todos os elementos dela: por isso cada
+// lista nova desliga as que já saíram da página.
+const liveLists = new Set();
+const dropDetachedLists = () => { for (const l of liveLists) if (!l.sentinel.isConnected) l.stop(); };
+
 /**
  * Preenche `container` com uma lista longa aos poucos: desenha `initial` itens e acrescenta
  * mais `batch` sempre que o fim da lista chega perto da tela. Com milhares de obras, só o
@@ -49,15 +55,19 @@ export { icon };
 export function lazyFill(container, list, render, { batch = 60, initial = batch, scrollRoot, onGrow } = {}) {
   container._lazy?.disconnect();
   container._lazy = null;
+  dropDetachedLists();
   let shown = 0;
   let io = null;
+  const token = {};
+  const stop = () => { token.dead = true; io?.disconnect(); liveLists.delete(entry); };
   const sentinel = h('div.lazy-sentinel', { 'aria-hidden': 'true' });
+  const entry = { sentinel, stop };
   const grow = (n) => {
     const next = list.slice(shown, shown + n);
     shown += next.length;
     sentinel.before(...next.map(render));
     onGrow?.(shown);
-    if (shown >= list.length) { sentinel.remove(); io?.disconnect(); return; }
+    if (shown >= list.length) { sentinel.remove(); stop(); return; }
     // Observa de novo: se o fim da lista continua visível, o observador avisa outra vez
     if (io) { io.unobserve(sentinel); io.observe(sentinel); }
   };
@@ -65,13 +75,14 @@ export function lazyFill(container, list, render, { batch = 60, initial = batch,
   grow(Math.max(initial, batch));
   if (shown >= list.length) return container;
   // O elemento que rola só é conhecido depois que a lista entra na página
-  const token = {};
-  container._lazy = { disconnect: () => { token.dead = true; io?.disconnect(); } };
+  container._lazy = { disconnect: stop };
   requestAnimationFrame(() => {
     if (token.dead || !sentinel.isConnected) return;
     io = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) grow(batch); },
       { root: scrollRoot ? container.closest(scrollRoot) : null, rootMargin: '1200px 0px' });
     io.observe(sentinel);
+    dropDetachedLists();
+    liveLists.add(entry);
   });
   return container;
 }
