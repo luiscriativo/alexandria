@@ -20,6 +20,7 @@ const { parseCatalog } = require('./catalog');
 const { SetupFile } = require('./schema');
 const { Updater } = require('./updater');
 const { formatBytes } = require('./format');
+const { ensureStartMenuShortcut } = require('./win-shortcut');
 
 /** Argumento de desenvolvimento (--nome=valor). Ignorado no app instalado. */
 function devArg(name) {
@@ -111,6 +112,8 @@ class AppCore extends EventEmitter {
     this.updater.on('failed', (st) => this.toast('error', st.error));
 
     powerMonitor.on('resume', () => setTimeout(() => this.ensureConnected(), 3000));
+    // Windows instalado: atalho do Menu Iniciar com ícone, antes de o Electron criar o dele (ver win-shortcut.js)
+    ensureStartMenuShortcut();
   }
 
   async start() {
@@ -319,6 +322,8 @@ class AppCore extends EventEmitter {
     n.on('click', () => { done(); this.showMain(); onClick?.(); });
     n.on('close', done);
     n.show();
+    // O Electron grava o atalho do Menu Iniciar (sem ícone) na primeira notificação: confere depois
+    if (!this.shortcutChecked) { this.shortcutChecked = true; setTimeout(() => ensureStartMenuShortcut(), 5000); }
   }
 
   // ── Diagnóstico ──────────────────────────────────────────────────────────

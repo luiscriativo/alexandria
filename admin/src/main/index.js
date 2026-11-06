@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
+const { windowsIdentity } = require('./shared/win-shortcut');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
@@ -25,9 +26,8 @@ const cleanup = require('./channel-cleanup');
 const duplicates = require('./duplicates');
 
 applyDevProfile();
-// Identidade no Windows (barra de tarefas e notificações). A versão de desenvolvimento
-// (electron.exe) usa outra, senão o Windows mostra o ícone do Electron no lugar do app.
-if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'io.github.luiscriativo.alexandria-admin' : 'io.github.luiscriativo.alexandria-admin.dev');
+// Identidade no Windows (barra de tarefas e notificações) e atalho do Menu Iniciar com ícone
+windowsIdentity({ appUserModelId: 'io.github.luiscriativo.alexandria-admin', toastActivatorClsid: '{B2B402CF-3728-4C29-9BFC-2C5BAF6F5300}' });
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 const core = new AppCore({

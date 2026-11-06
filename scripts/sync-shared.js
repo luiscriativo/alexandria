@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copia a pasta shared/ para dentro de cada app (reader/ e admin/), junto com o script
-// de assinatura do Mac e a licença (em <app>/build/).
+// de assinatura do Mac, a licença e o trecho extra do instalador (em <app>/build/).
 //
 // Cada app é empacotado sozinho, sem acesso a pastas de fora dele; por isso o código comum
 // é copiado para src/main/shared e src/renderer/shared antes de rodar, testar ou empacotar.
@@ -51,6 +51,7 @@ function sync(appName) {
   fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
   fs.copyFileSync(path.join(root, 'scripts', 'adhoc-sign.js'), path.join(appDir, 'build', 'adhoc-sign.js'));
   fs.copyFileSync(path.join(root, 'LICENSE'), path.join(appDir, 'build', 'LICENSE.txt'));
+  fs.copyFileSync(path.join(root, 'scripts', 'installer.nsh'), path.join(appDir, 'build', 'installer.nsh'));
 }
 
 if (require.main === module) {

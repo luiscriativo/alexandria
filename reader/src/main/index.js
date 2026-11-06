@@ -5,6 +5,7 @@ const { app, ipcMain, shell, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
+const { windowsIdentity } = require('./shared/win-shortcut');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
@@ -16,9 +17,8 @@ const { catalogStats, findSeries } = require('./shared/catalog-view');
 const { friendlyError } = require('./shared/errors');
 
 applyDevProfile();
-// Identidade no Windows (barra de tarefas e notificações). A versão de desenvolvimento
-// (electron.exe) usa outra, senão o Windows mostra o ícone do Electron no lugar do app.
-if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'io.github.luiscriativo.alexandria' : 'io.github.luiscriativo.alexandria.dev');
+// Identidade no Windows (barra de tarefas e notificações) e atalho do Menu Iniciar com ícone
+windowsIdentity({ appUserModelId: 'io.github.luiscriativo.alexandria', toastActivatorClsid: '{AD0A4172-B77D-4218-BCFE-17B835359D5E}' });
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 const ZOOM = { normal: 1, large: 1.12, xlarge: 1.25 };
