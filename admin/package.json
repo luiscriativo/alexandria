@@ -1,6 +1,7 @@
 {
   "name": "alexandria-admin",
   "productName": "Alexandria Admin",
+  "desktopName": "alexandria-admin.desktop",
   "description": "Catalogação de HQs e livros num canal privado do Telegram, com metadados automáticos e sugestões do Claude.",
   "version": "0.1.7",
   "main": "src/main/index.js",

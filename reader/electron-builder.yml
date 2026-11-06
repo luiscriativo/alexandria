@@ -73,6 +73,9 @@ dmg:
 # Abrir CBZ/CBR/EPUB pelo sistema não é registrado: as obras vêm do canal, não de arquivos soltos
 linux:
   icon: assets/icon.png
+  # O nome do .desktop vem do desktopName do package.json; assim o StartupWMClass bate com o
+  # app_id/WM_CLASS do Electron e o GNOME/KDE associam a janela ao ícone instalado (.deb/.rpm).
+  syncDesktopName: true
   executableName: alexandria
   category: Office
   maintainer: luiscriativo <luiscriativo@gmail.com>

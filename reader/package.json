@@ -1,6 +1,7 @@
 {
   "name": "alexandria",
   "productName": "Alexandria",
+  "desktopName": "alexandria.desktop",
   "description": "Sua biblioteca de HQs antigas e livros — PDF, EPUB, CBZ, CBR e mais — guardada num canal privado do Telegram.",
   "version": "0.1.7",
   "main": "src/main/index.js",
