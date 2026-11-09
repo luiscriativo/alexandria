@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('path');
+const path = require('path').win32;
 const { shortcutPath, wantedShortcut, shortcutUpToDate, ensureShortcut } = require('../main/win-shortcut');
 
 const exe = 'C:\\Program Files\\AlexandriaAdmin\\AlexandriaAdmin.exe';

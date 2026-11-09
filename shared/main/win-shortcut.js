@@ -11,7 +11,7 @@
 // (app.setToastActivatorCLSID), e confere de novo depois de cada notificação.
 'use strict';
 
-const path = require('path');
+const path = require('path').win32; // caminhos do Windows mesmo quando os testes rodam no Linux
 
 let identity = null;
 
