@@ -280,13 +280,15 @@ async function commit(ids) {
     r.extras ? plural(r.extras, 'formato novo para obra que já existe', 'formatos novos para obras que já existem') : '',
     r.replaced ? plural(r.replaced, 'arquivo trocado', 'arquivos trocados') : '',
   ].filter(Boolean);
-  if (parts.length) toast('success', `${parts.join(', ')}. Os arquivos estão sendo enviados.`, { action: { label: 'Ver fila', run: () => go('queue') } });
+  if (parts.length) toast('success', `${parts.join(', ')}. Os arquivos estão sendo enviados.`);
   if (r.same) toast('info', `${plural(r.same, 'obra já estava', 'obras já estavam')} no acervo (o mesmo arquivo) e ${r.same === 1 ? 'ficou' : 'ficaram'} de fora.`);
   if (r.waiting?.length) toast('warn', `Ficaram na lista esperando a obra principal: ${r.waiting.join(', ')}`);
   if (r.skipped?.length) toast('warn', `Ficaram de fora por passar do limite do Telegram: ${r.skipped.join(', ')}`);
   const st = await api.importer.state();
   setState(st);
-  if (!drafts().length) go('library'); else repaint();
+  // Foi algo para a fila: mostra o envio; o que ficou na lista continua em Importar
+  if (parts.length) go('queue');
+  else if (!drafts().length) go('library'); else repaint();
 }
 
 /**

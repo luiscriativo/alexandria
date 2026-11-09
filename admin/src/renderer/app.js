@@ -98,10 +98,29 @@ function render() {
 
 function refreshRail() { root.querySelector('.rail')?.replaceWith(rail()); }
 
+/** Capas já carregadas dentro de els, por classe + endereço da imagem. */
+function coverPool(...els) {
+  const pool = new Map();
+  for (const el of els) el?.querySelectorAll('.cover').forEach((c) => { const img = c.querySelector('img.ready'); if (img) pool.set(`${c.className}|${img.getAttribute('src')}`, c); });
+  return pool;
+}
+
+/** Troca as capas recém-criadas em el pelas antigas iguais: redesenhar não faz a imagem piscar. */
+function reuseCovers(el, pool) {
+  if (!el || !pool.size) return;
+  el.querySelectorAll('.cover').forEach((c) => {
+    const img = c.querySelector('img');
+    const k = img && `${c.className}|${img.getAttribute('src')}`;
+    const old = k && pool.get(k);
+    if (old && old !== c) { pool.delete(k); c.replaceWith(old); }
+  });
+}
+
 function renderContent({ keepTop = false } = {}) {
   const scroll = root.querySelector('.a-scroll');
   if (!scroll) { render(); return; }
   const top = scroll.scrollTop;
+  const pool = coverPool(scroll);
   codes = catalogCodes(works());
   const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, settings: settingsView, diagnostics: diagView };
   current = (views[S.view.name] || libraryView)();
@@ -109,6 +128,7 @@ function renderContent({ keepTop = false } = {}) {
     h('b.a-title', TITLES[S.view.name] || ''), ...(current.chips || []),
     h('span.spacer'), ...(current.actions || []));
   clear(scroll, current.body || current.el);
+  reuseCovers(scroll, pool);
   if (keepTop) scroll.scrollTop = top;
   clear(root.querySelector('.a-foot-slot'), current.foot || null);
   root.querySelector('.banners')?.replaceWith(bannersEl());
@@ -128,7 +148,9 @@ function renderPanel({ force = false } = {}) {
   if (!force && key === panelKey && el.contains(document.activeElement) && document.activeElement !== document.body) return;
   const top = key === panelKey ? el.scrollTop : 0;
   panelKey = key;
+  const pool = coverPool(el);
   clear(el, S.view.name === 'import' ? draftInspector() : workInspector());
+  reuseCovers(el, pool);
   el.scrollTop = top;
 }
 
@@ -740,7 +762,7 @@ async function boot() {
       const ae = document.activeElement;
       const typing = ae && (root.querySelector('#panel')?.contains(ae) || (ae.tagName === 'TEXTAREA' && S.view.name === 'series') || root.querySelector('.a-top')?.contains(ae));
       // Digitando na ficha, na busca ou na descrição de uma série: só a lista
-      if (typing && S.view.name === 'library') { const scroll = root.querySelector('.a-scroll'); const top = scroll.scrollTop; current = libraryView(); clear(scroll, current.body); scroll.scrollTop = top; refreshRail(); }
+      if (typing && S.view.name === 'library') { const scroll = root.querySelector('.a-scroll'); const top = scroll.scrollTop; const pool = coverPool(scroll); current = libraryView(); clear(scroll, current.body); reuseCovers(scroll, pool); scroll.scrollTop = top; refreshRail(); }
       else if (typing) refreshRail();
       else renderContent({ keepTop: true });
     } else refreshRail();
@@ -759,7 +781,7 @@ async function boot() {
     else if (S.view.name === 'library') {
       const el = root.querySelector(`[data-work="${j.target?.workId}"]`);
       const w = workById(j.target?.workId);
-      if (el && w) { const nu = el.tagName === 'TR' ? workRow(w) : workTile(w); el.replaceWith(nu); }
+      if (el && w) { const pool = coverPool(el); const nu = el.tagName === 'TR' ? workRow(w) : workTile(w); reuseCovers(nu, pool); el.replaceWith(nu); }
     }
   });
   api.on('queue:removed', (id) => { S.jobs = S.jobs.filter((j) => j.id !== id); if (S.view.name === 'queue') current?.refresh?.(); });

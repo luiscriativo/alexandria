@@ -5,6 +5,8 @@ import { KIND_ICON } from './icons.js';
 import { KIND_LABEL, displayTitle, numberLabel } from './catalog-view.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
+// Endereços de capas que já carregaram nesta sessão (vêm do cache ao redesenhar)
+const loadedCovers = new Set();
 
 /**
  * Capa da obra. src: endereço da imagem (ou null). Sem imagem (ou se ela falhar), mostra uma
@@ -17,10 +19,13 @@ export function coverEl(work, src, { cls = '', lazy = true, label = true } = {})
     h('span', [numberLabel(work), work?.year].filter(Boolean).join(' · ')));
   const el = h(`div.cover${cls ? `.${cls}` : ''}`, ph);
   if (src) {
-    const img = h('img', { src, alt: label ? displayTitle(work) : '', loading: lazy ? 'lazy' : 'eager', decoding: 'async', draggable: false });
+    // Já carregada antes (a grade foi redesenhada): entra pronta, sem o fade nem o placeholder
+    const seen = loadedCovers.has(src);
+    const img = h(`img${seen ? '.ready' : ''}`, { src, alt: label ? displayTitle(work) : '', loading: lazy && !seen ? 'lazy' : 'eager', decoding: seen ? 'sync' : 'async', draggable: false });
+    if (seen) ph.remove();
     // Aparece suavemente: as capas chegam fora de ordem e assim não "pipocam" na grade
-    img.addEventListener('load', () => { img.classList.add('ready'); setTimeout(() => ph.remove(), 250); });
-    img.addEventListener('error', () => img.remove());
+    img.addEventListener('load', () => { loadedCovers.add(src); if (!seen) { img.classList.add('ready'); setTimeout(() => ph.remove(), 250); } });
+    img.addEventListener('error', () => { loadedCovers.delete(src); img.remove(); if (!ph.isConnected) el.prepend(ph); });
     el.append(img);
   }
   return el;
