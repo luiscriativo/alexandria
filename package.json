@@ -1,7 +1,7 @@
 {
   "name": "alexandria-monorepo",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Alexandria (para ler) e Alexandria Admin (para catalogar): HQs antigas e livros guardados num canal privado do Telegram.",
   "author": {
     "name": "Luis Criativo",
