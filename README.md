@@ -124,7 +124,7 @@ flowchart LR
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo** e a **biblioteca com o leitor**. O Claude e o Telegram chegam nas próximas versões.
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo**, a **biblioteca com o leitor** e a **pesquisa com o Claude**. O Telegram chega na próxima versão.
 
 - **Trazer os arquivos:** arraste arquivos ou pastas para a tela **Importar** (são enviados para a pasta `entrada/` da biblioteca) ou, se já estão no HD do servidor, mova-os para `entrada/` — instantâneo e sem gastar espaço.
 - **Conferir:** o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin). Dá para editar campo a campo ou várias de uma vez, buscar no Google Books e na Open Library e trocar a capa por uma imagem sua.
@@ -133,6 +133,14 @@ Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, o
 - **Arrumar pastas:** se a série ou o título mudar depois, as pastas não se movem sozinhas; o botão mostra o que mudaria de lugar e só move quando você confirma.
 
 **Ler no navegador.** O botão **Biblioteca**, no topo do cadastro, abre as mesmas telas do leitor de desktop (início, HQs, livros, séries, estante e o leitor de páginas, PDF e e-books), lendo direto do HD — sem baixar nada antes. O progresso de leitura fica guardado no servidor: você continua de onde parou em qualquer navegador. **Baixar** entrega o arquivo com um nome legível; tema, tamanho das letras e o jeito de ler valem para cada navegador.
+
+**Pesquisar com o Claude.** A imagem já traz o Claude Code. Ele pesquisa as obras na internet e preenche série, número, autores, editora, ano, gênero e sinopse — nas obras da importação, numa obra do acervo (você escolhe campo a campo) ou revisando o acervo em lotes de 10. Só os nomes dos arquivos e os dados já encontrados vão para ele. O login é o da **sua conta do Claude** (planos Pro, Max, Team ou Enterprise), sem chave de API:
+
+1. No seu computador (não no Zima), rode `claude setup-token` num terminal e autorize no navegador.
+2. Copie o código que aparece e cole em **Configurações › Claude**, no Alexandria do servidor.
+3. **Guardar e testar** faz um pedido de verdade, com uma busca na internet, e diz se está tudo certo.
+
+O código vale por um ano, fica criptografado em `/config` e só é entregue ao Claude Code na hora de cada pesquisa. A tela traz o passo a passo completo; o Diagnóstico mostra a situação do login.
 
 **Como o acervo fica no HD.** Cada obra ganha uma pasta legível, navegável sem o app:
 
@@ -164,6 +172,7 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 | "O HD da biblioteca não foi encontrado" | O HD está desligado ou desmontado. Ao religar, o app percebe sozinho; se não perceber em um minuto, reinicie o app no ZimaOS. |
 | "O HD não aceita gravação" | Disco montado só para leitura, ou o usuário do app sem permissão na pasta: ajuste `PUID`/`PGID` nas variáveis do app (sem elas, roda como root). |
 | "Nenhuma pasta do Zima está ligada" | O app foi instalado sem ligar `/config` ou `/biblioteca` a uma pasta: corrija nas configurações do app. |
+| "O login não foi aceito" (Claude) | O código do `claude setup-token` venceu, foi revogado ou veio cortado. Gere outro no seu computador e troque em **Configurações › Claude**. |
 | Datas e horas erradas (lixeira, cópias do catálogo) | O servidor adota o fuso do seu navegador na primeira vez que você entra. Para fixar outro, adicione a variável `TZ` (por exemplo `America/Sao_Paulo`) nas configurações do app. |
 
 ## 🔄 Atualizações
@@ -216,14 +225,14 @@ npm run admin        # ou: npm run reader
 ```
 alexandria/
 ├── shared/               código comum (copiado para cada app por scripts/sync-shared.js)
-│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), junção de catálogos, formatos e arquivos compactados (CBZ/CBR/CB7/CBT), importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), capas, obras repetidas, atualização
+│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), junção de catálogos, formatos e arquivos compactados (CBZ/CBR/CB7/CBT), importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), capas, obras repetidas, pesquisa com o Claude Code e revisão em lotes, atualização
 │   └── renderer/         visual de arquivo (base.css, archive.css, catalog.css, fontes), marcas dos apps, login, diagnóstico, ficha de metadados, peças (capa, código de barras), foliate-js
-├── admin/src/main/       sessão de importação, Claude, imagens/PDF (janela escondida), fila de envio, catálogo do canal
+├── admin/src/main/       sessão de importação, imagens/PDF (janela escondida), fila de envio, catálogo do canal
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
-├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), diagnóstico
-├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, painel do HD, diagnóstico, configurações)
+├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), Claude (login por código, pesquisa e revisão em lotes), diagnóstico
+├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, painel do HD, diagnóstico, configurações)
 ├── server/src/web/ler/   biblioteca e leitor no navegador: a ponte com o servidor; as telas são as de reader/src/renderer, copiadas pelo sync
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release

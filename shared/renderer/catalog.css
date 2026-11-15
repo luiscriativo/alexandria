@@ -74,3 +74,17 @@
 .lk-cover { width: 46px; flex: none; aspect-ratio: 2 / 3; background: var(--surface-2); display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); }
 .lk-cover img { width: 100%; height: 100%; object-fit: cover; }
 .lk-title { font-family: var(--font-serif); font-size: 15px; line-height: 1.2; }
+
+/* ── Sugestões e revisão do acervo com o Claude (Admin e servidor) ── */
+.suggest-table td { vertical-align: top; white-space: normal; }
+.review-strip { padding: 7px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.review-strip > .icon { width: 15px; height: 15px; color: var(--signal); }
+.review-meter { width: 140px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.review-meter > div { height: 100%; background: var(--signal); }
+.review-item { border: 1px solid var(--border); border-radius: 3px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.review-head { display: flex; align-items: center; gap: 10px; }
+.review-cover { width: 34px; flex: none; }
+.review-item .suggest-table { table-layout: fixed; }
+.review-item .suggest-table th:nth-child(1) { width: 34px; }
+.review-item .suggest-table th:nth-child(2) { width: 110px; }
+.review-item .suggest-table th:nth-child(3) { width: 36%; }

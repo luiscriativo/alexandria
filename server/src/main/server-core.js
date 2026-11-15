@@ -5,8 +5,8 @@
 // (send → eventos). Assim as telas e a lógica dos dois apps podem vir para cá aos poucos sem
 // serem reescritas.
 //
-// Por enquanto ele cuida das configurações (com os segredos criptografados), da guarda da
-// biblioteca no HD e do diagnóstico.
+// Ele junta as peças: configurações (com os segredos criptografados), guarda da biblioteca no
+// HD, acervo, importação, leitura, pesquisa com o Claude e o diagnóstico.
 'use strict';
 
 const fs = require('fs');
@@ -26,6 +26,8 @@ const { LibraryStore } = require('./library-store');
 const { Inbox } = require('./inbox');
 const { Imaging } = require('./imaging');
 const { Reading } = require('./reading');
+const { ClaudeService } = require('./claude-service');
+const { Research } = require('./research');
 
 const GB = 1024 ** 3;
 
@@ -54,7 +56,7 @@ class ServerCore extends EventEmitter {
     fs.mkdirSync(this.configDir, { recursive: true });
     this.secrets = new SecretBox(path.join(this.configDir, 'chave.bin'));
     this.settings = new SettingsStore(path.join(this.configDir, 'settings.json'), {
-      defaults: { theme: 'system', libraryId: null, timezone: '' },
+      defaults: { theme: 'system', libraryId: null, timezone: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
       secretKeys: ['apiHash', 'session', 'claudeToken'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
     });
@@ -72,6 +74,9 @@ class ServerCore extends EventEmitter {
     this.inbox = new Inbox({ library: this.library, store: this.store, imaging: this.imaging, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.inbox || {}) });
     this.reading = new Reading({ store: this.store, configDir: this.configDir, log: (m) => this.log(m) });
     this.reading.on('pages', (p) => this.send('book:pages', p));
+    this.claude = new ClaudeService({ settings: this.settings, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.claude || {}) });
+    this.research = new Research({ claude: this.claude, store: this.store, inbox: this.inbox, configDir: this.configDir, log: (m) => this.log(m) });
+    this.research.on('job', (j) => this.send('claude:job', j));
     this.library.on('status', (st) => { this._useLibraryTmp(st); this._onLibrary(st); this.send('library:status', st); });
     // Avisos pequenos: a interface guarda a lista e recebe só o que mudou (o acervo pode ter milhares de obras)
     this.store.on('reconciled', (r) => { this.send('catalog:reconciled', r); if (r.adopted || r.moved || r.missing) this.send('catalog:reload', null); });
@@ -110,6 +115,7 @@ class ServerCore extends EventEmitter {
   }
 
   shutdown() {
+    this.research?.shutdown();
     this.library?.stop();
     this.inbox?.stop();
     this.inbox?.flush();
@@ -191,8 +197,8 @@ class ServerCore extends EventEmitter {
     const store = this.store;
     this.handle('catalog:get', () => ({ ok: true, loaded: store.loaded, ...store.publicCatalog() }));
     this.handle('catalog:reconcile', async () => ({ ok: true, report: await store.reconcile() }));
-    this.handle('work:update', (id, patch) => {
-      const work = store.updateWork(id, wm.cleanMeta(patch, store.works), { source: 'manual' });
+    this.handle('work:update', (id, patch, opts) => {
+      const work = store.updateWork(id, wm.cleanMeta(patch, store.works), { source: opts?.source === 'claude' ? 'claude' : 'manual' });
       this.send('work:saved', work);
       return { ok: true, work };
     });
@@ -264,6 +270,27 @@ class ServerCore extends EventEmitter {
     this.handle('import:setCover', async (id, source) => ({ ok: true, draft: await inbox.setCover(id, source) }));
     this.handle('import:resolve', (id, resolution) => ({ ok: true, state: inbox.resolve(id, resolution) }));
     this.handle('import:commit', (ids) => inbox.commit(ids));
+
+    // Claude: o login da sua conta e a pesquisa dos dados das obras
+    const cl = this.claude;
+    const research = this.research;
+    const claudeState = async () => ({ ok: true, ...(await cl.status()), ...research.publicJob() });
+    this.handle('claude:status', claudeState);
+    this.handle('claude:setToken', (token) => { cl.setToken(token); return claudeState(); });
+    this.handle('claude:clearToken', () => { cl.clearToken(); return claudeState(); });
+    this.handle('claude:test', async () => { const test = await cl.test(); return { ...(await claudeState()), test }; });
+    this.handle('claude:settings', (patch) => { cl.setSettings(patch || {}); return claudeState(); });
+    this.handle('claude:stop', () => research.stop());
+    this.handle('import:suggest', (ids) => research.suggestDrafts(ids));
+    this.handle('work:suggest', (id) => research.suggestWork(id));
+    this.handle('review:state', () => research.reviewState());
+    this.handle('review:run', () => research.runReview());
+    this.handle('review:apply', (choices) => {
+      const { saved, ...r } = research.applyReview(choices || {});
+      for (const w of saved) this.send('work:saved', w);
+      return r;
+    });
+    this.handle('review:discard', () => research.discardReview());
   }
 
   /** Imagem enviada pelo navegador para ser a capa de uma obra da lista ('rascunho') ou do acervo ('obra'). */
@@ -367,6 +394,25 @@ class ServerCore extends EventEmitter {
     add('Servidor', 'clock', 'Data e hora', clockOff ? 'warn' : 'ok', clockOff
       ? `O servidor está com o relógio em UTC (${nowText}), e o seu navegador em ${clientTz}. Nas configurações do app no ZimaOS, adicione a variável TZ com o valor ${clientTz}.`
       : `${nowText}${tz ? ` (${tz}${adopted ? ', o fuso do seu navegador' : ''})` : ''}${uid ? ` · rodando como ${uid}` : ''}.${adopted ? ' Para fixar outro fuso, defina a variável TZ nas configurações do app no ZimaOS.' : ''}`);
+
+    // Claude
+    const fixClaude = { id: 'open:settings', label: 'Abrir Configurações' };
+    const cs = await this.claude.status();
+    const addClaude = (state, detail, fix) => add('Claude', 'claude', 'Pesquisa com o Claude', state, detail, fix);
+    if (!cs.claudeOn) addClaude('warn', 'Desligada em Configurações › Claude. Dá para cadastrar tudo sem ela, só que sem a pesquisa automática dos dados.', fixClaude);
+    else if (!cs.installed) addClaude('warn', 'O Claude Code não está instalado neste servidor. Atualize o app Alexandria no ZimaOS para a versão mais recente.');
+    else if (!cs.version) addClaude('error', `O Claude Code foi encontrado em ${cs.path}, mas não respondeu ao "--version".`);
+    else if (!cs.hasToken) addClaude('warn', `Claude Code ${cs.version} instalado, ainda sem o login da sua conta. O passo a passo está em Configurações › Claude.`, fixClaude);
+    else {
+      const t = cs.test;
+      const when = t?.at ? new Date(t.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+      // O código do "claude setup-token" vale por um ano
+      const age = cs.tokenAt ? Math.floor((Date.now() - Date.parse(cs.tokenAt)) / 86400000) : 0;
+      const old = age > 330 ? ` O código foi guardado há ${age} dias e vale por um ano: gere outro em breve.` : '';
+      if (!t) addClaude('warn', `Claude Code ${cs.version} com um código de login guardado, ainda não testado. Use "Testar" em Configurações › Claude.`, fixClaude);
+      else if (!t.ok) addClaude('error', `${t.error || 'O login não foi aceito.'} (conferido em ${when})`, fixClaude);
+      else addClaude(t.search && !old ? 'ok' : 'warn', `Claude Code ${cs.version}; login conferido em ${when}${t.search ? ', com pesquisa na internet' : ''}.${t.search ? '' : ` ${t.error || ''}`}${old}`, t.search && !old ? null : fixClaude);
+    }
 
     // Rede: o que as próximas etapas vão precisar
     const reach = (host) => new Promise((resolve) => {

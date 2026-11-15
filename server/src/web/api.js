@@ -117,7 +117,8 @@ window.api = {
   diag: { run: () => invoke('diag:run', { clientTz: Intl.DateTimeFormat().resolvedOptions().timeZone || '' }) },
   catalog: { get: () => invoke('catalog:get'), reconcile: () => invoke('catalog:reconcile'), tidyPlan: () => invoke('catalog:tidyPlan'), tidy: (ids) => invoke('catalog:tidy', ids) },
   work: {
-    update: (id, patch) => invoke('work:update', id, patch),
+    update: (id, patch, opts) => invoke('work:update', id, patch, opts),
+    suggest: (id) => invoke('work:suggest', id),
     bulk: (ids, patch) => invoke('work:bulk', ids, patch),
     trash: (id) => invoke('work:trash', id),
     trashMany: (ids) => invoke('work:trashMany', ids),
@@ -140,7 +141,18 @@ window.api = {
     uploadCover: (id, file) => sendCover('rascunho', id, file),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
     commit: (ids) => invoke('import:commit', ids),
+    suggest: (ids) => invoke('import:suggest', ids),
   },
+  // O Claude Code no servidor: o login da sua conta e a pesquisa dos dados das obras
+  claude: {
+    status: () => invoke('claude:status'),
+    setToken: (token) => invoke('claude:setToken', token),
+    clearToken: () => invoke('claude:clearToken'),
+    test: () => invoke('claude:test'),
+    settings: (patch) => invoke('claude:settings', patch),
+    stop: () => invoke('claude:stop'),
+  },
+  review: { state: () => invoke('review:state'), run: () => invoke('review:run'), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard') },
   library: {
     status: () => invoke('library:status'),
     init: (opts) => invoke('library:init', opts),

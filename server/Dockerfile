@@ -25,6 +25,16 @@ ENV NODE_ENV=production \
     ALEXANDRIA_BIBLIOTECA=/biblioteca \
     PORT=8484
 WORKDIR /app
+# Claude Code: pesquisa os dados das obras com a conta de quem usa (o login é colado na tela de
+# Configurações e guardado em /config; nada dele fica na imagem). Fixar uma versão:
+#   docker build --build-arg CLAUDE_CODE_VERSION=2.1.300 …
+ARG CLAUDE_CODE_VERSION=latest
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && npm cache clean --force \
+ && claude --version
 COPY --from=build /src/server ./
 RUN mkdir -p /config /biblioteca
 EXPOSE 8484

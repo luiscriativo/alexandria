@@ -1,12 +1,13 @@
 // Alexandria no servidor — interface: entrada com senha, acervo e importação (catalog-views.js),
-// painel do HD, diagnóstico e configurações.
+// pesquisa com o Claude (claude-views.js), painel do HD, diagnóstico e configurações.
 import { api } from './api.js';
 import { h, clear, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { readerMark } from './shared/logos.js';
 import { meter, kvTable } from './shared/widgets.js';
 import { formatBytes, plural } from './shared/format.js';
-import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector } from './catalog-views.js';
+import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector, workById, coverUrl, putWork } from './catalog-views.js';
+import { setClaudeHost, wireClaudeEvents, loadClaude, jobBar, claudeCard } from './claude-views.js';
 
 const root = document.getElementById('app');
 const MIN_PASSWORD = 8;
@@ -184,7 +185,7 @@ function renderShell({ chrome = false, list = false, keepPanel = false, keepScro
     if (!keepPanel || !root.querySelector('.srv-panel')) { root.querySelector('.srv-panel')?.remove(); const p = panelEl(); if (p) main.append(p); }
     refreshChrome();
   } else {
-    clear(root, h('div.srv', topBar(), bannersEl(), mainEl()));
+    clear(root, h('div.srv', topBar(), bannersEl(), mainEl(), jobBar()));
   }
   const next = root.querySelector('.srv-scroll');
   if (next && (keepScroll || list || keepPanel)) next.scrollTop = top;
@@ -312,7 +313,7 @@ const STEPS = [
   ['Instalação, senha e HD', 'O servidor roda no seu Zima e a biblioteca fica mesmo no HD.', true],
   ['Catalogar no HD', 'Arrastar arquivos para a página (ou usar a pasta entrada), conferir a ficha e a capa de cada obra, tratar as repetidas e guardar no acervo, em pastas legíveis.', true],
   ['Ler no navegador', 'A Biblioteca (no topo): capas, séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.', true],
-  ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor.', false],
+  ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor: na importação, numa obra ou revisando o acervo em lotes. O login se faz em Configurações.', true],
   ['Telegram', 'Enviar ao canal só quando você pedir, e ver o que já está lá.', false],
 ];
 
@@ -331,7 +332,7 @@ function homeView() {
 // ── Diagnóstico ──────────────────────────────────────────────────────────
 
 function diagView() {
-  return h('div.srv-page', diagnosticsView({ onFix: (id) => { if (id === 'open:home') go('home'); } }));
+  return h('div.srv-page', diagnosticsView({ onFix: (id) => { if (id === 'open:home') go('home'); if (id === 'open:settings') go('settings'); } }));
 }
 
 // ── Configurações ────────────────────────────────────────────────────────
@@ -391,7 +392,7 @@ function aboutCard() {
 }
 
 function settingsView() {
-  return h('div.srv-page', h('header', h('h1', 'Configurações')), passwordCard(), sessionsCard(), themeCard(), aboutCard());
+  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), passwordCard(), sessionsCard(), themeCard(), aboutCard());
 }
 
 // ── Entrar, sair e avisos do servidor ────────────────────────────────────
@@ -411,7 +412,7 @@ async function enter() {
   renderShell();
   // Se o Zima não informou o fuso, o servidor passa a usar o deste navegador
   api.invoke('app:timezone', Intl.DateTimeFormat().resolvedOptions().timeZone || '');
-  const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport()]);
+  const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport(), loadClaude()]);
   if (!S.entered) return;
   if (info && !info.error) S.info = info;
   if (library?.state) S.library = library;
@@ -425,6 +426,8 @@ async function enter() {
 
 setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.library?.state === 'ok' });
 wireCatalogEvents(() => (S.entered ? S.view : null));
+setClaudeHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, coverUrl, putWork });
+wireClaudeEvents();
 
 api.on('library:status', (st) => {
   if (!S.entered) return;
@@ -446,6 +449,7 @@ api.on('server:connection', ({ online }) => {
   if (!S.entered) return;
   S.online = online;
   refreshChrome();
+  if (online) loadClaude().then(() => { if (S.entered) root.querySelector('.claude-bar')?.replaceWith(jobBar()); });
   if (online) api.library.status().then((st) => { if (st?.state && S.entered) { S.library = st; if (S.view === 'home') renderShell(); else refreshChrome(); } });
 });
 window.addEventListener('alexandria:sessao-encerrada', () => {

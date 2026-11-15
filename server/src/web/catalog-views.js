@@ -7,6 +7,7 @@ import { coverEl } from './shared/widgets.js';
 import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
+import { draftBadge, importStrip, suggestDraftsButton, suggestWorkButton, reviewStrip } from './claude-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
 const fmtName = (f) => FORMAT_NAME[f] || String(f || '?').toUpperCase();
@@ -34,14 +35,14 @@ export const C = {
 let host = { repaint: () => {}, go: () => {}, libraryOk: () => false };
 export function setCatalogHost(h2) { host = { ...host, ...h2 }; }
 
-const workById = (id) => C.works.find((w) => w.id === id) || null;
+export const workById = (id) => C.works.find((w) => w.id === id) || null;
 const draftById = (id) => (C.imp?.drafts || []).find((d) => d.id === id) || null;
-const coverUrl = (w, mini = false) => (w?.local?.cover ? `/media/obra/${encodeURIComponent(w.id)}/capa?${mini ? 'p=1&' : ''}v=${encodeURIComponent(w.updatedAt || '')}` : null);
+export const coverUrl = (w, mini = false) => (w?.local?.cover ? `/media/obra/${encodeURIComponent(w.id)}/capa?${mini ? 'p=1&' : ''}v=${encodeURIComponent(w.updatedAt || '')}` : null);
 const draftCoverUrl = (d) => (d?.cover?.file ? `/media/rascunho/${encodeURIComponent(d.id)}/capa?v=${encodeURIComponent(d.cover.hash || '')}` : null);
 /** A obra como ficaria no acervo (para o título e a capa de reserva da lista). */
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
 const badgeText = (w) => (w.number ? (/^\d/.test(w.number) ? `Nº ${w.number}` : w.number.slice(0, 10)) : w.volume != null ? `Vol. ${w.volume}` : KIND_LABEL[w.kind]);
-const putWork = (w) => { const i = C.works.findIndex((x) => x.id === w.id); if (i >= 0) C.works[i] = w; else C.works.push(w); };
+export const putWork = (w) => { const i = C.works.findIndex((x) => x.id === w.id); if (i >= 0) C.works[i] = w; else C.works.push(w); };
 
 /** Escolher um arquivo do computador (a caixa do sistema). */
 function pickFiles({ accept = '', multiple = false, folder = false } = {}) {
@@ -254,6 +255,7 @@ export function libraryView() {
         } }),
         button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
       ] : null),
+    reviewStrip(C.works),
     !ok && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
     body);
 }
@@ -349,7 +351,8 @@ export function workInspector() {
     filesSection(w, canEdit),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     seriesSection(w, canEdit),
-    h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup),
+    h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup,
+      h('div.row', suggestWorkButton(w, (work) => { refreshTile(work); host.repaint({ keepScroll: true }); }))),
     h('div.insp-section',
       h('div.row', button('Mover para a lixeira', { kind: 'ghost danger', size: 'small', iconName: 'trash', disabled: !canEdit, onClick: async () => {
         const ok = await confirmDialog({ title: 'Tirar esta obra do acervo?', message: `"${displayTitle(w)}" sai do acervo e a pasta dela (arquivo, capa e ficha) vai para a lixeira da biblioteca, onde fica por 30 dias antes de ser apagada.`, confirmLabel: 'Mover para a lixeira', danger: true });
@@ -439,7 +442,7 @@ function row(d) {
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
     h('span.fmt', fmtName(d.format)),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
+    h('div', { style: { width: '190px', display: 'flex', justifyContent: 'flex-end', gap: '6px' } }, draftBadge(d), statusOf(d)));
 }
 
 function appendRow(d) {
@@ -633,6 +636,7 @@ export function importView() {
         h('span.small.muted', checked.length ? `${plural(checked.length, 'marcada', 'marcadas')}` : 'Marque para escolher, ou guarde todas'),
         h('span.spacer'),
         checked.length ? button('Editar', { size: 'small', iconName: 'edit', title: 'Mudar série, editora, gênero… de todas as marcadas', onClick: () => bulkEditDrafts(checked.map((d) => d.id)) }) : null,
+        suggestDraftsButton(checked.filter((d) => !d.error).map((d) => d.id), drafts.filter((d) => !d.error).length),
         checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'x', title: 'O arquivo continua na pasta entrada; só deixa de aparecer aqui', onClick: async () => {
           const r = await api.importer.remove(checked.map((d) => d.id));
           if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
@@ -650,6 +654,7 @@ export function importView() {
       busyButton('Procurar na entrada', { iconName: 'refresh', busyLabel: 'Procurando…', disabled: !ok || busy }, () => scan())),
     ok && st?.folder ? h('div.small.faint', 'Arraste arquivos ou pastas para esta página, ou coloque-os na pasta de entrada do servidor: ', h('span.mono', st.folder)) : null,
     progressEl(),
+    importStrip(),
     st?.waiting ? banner('info', `${plural(st.waiting, 'arquivo ainda está', 'arquivos ainda estão')} chegando`, 'Parece que a cópia para a pasta entrada não terminou. Procure de novo daqui a pouco para incluí-los.') : null,
     body,
     st?.skipped?.length ? h('details.card.pad.skipped', h('summary', `${plural(st.skipped.length, 'arquivo ficou', 'arquivos ficaram')} de fora`),
@@ -689,6 +694,7 @@ export function draftInspector() {
     d.error ? banner('error', 'Este arquivo não pôde ser lido', d.error) : null,
     d.saveError ? banner('error', 'Não foi possível guardar', d.saveError) : null,
     d.duplicateOf ? dupPanel(d) : null,
+    d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n.replace('no envio', 'ao guardar')))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',

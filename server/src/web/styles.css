@@ -71,6 +71,21 @@ body { margin: 0; }
 .set-card .form { max-width: 380px; }
 .set-card p { margin: 0; color: var(--text-2); line-height: 1.55; max-width: 66ch; }
 
+/* ── Claude ── */
+.claude-card .ledger { margin-top: 2px; }
+.claude-card .setting-row { padding: 12px 4px; }
+.claude-card .setting-row.col-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.claude-card .label { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--text-3); }
+.claude-card .setting-row .label { font-family: var(--font); font-size: 13.5px; letter-spacing: 0; text-transform: none; color: var(--text); }
+.claude-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 9px; line-height: 1.55; color: var(--text-2); max-width: 70ch; }
+.claude-steps li::marker { font-family: var(--font-mono); color: var(--text-3); }
+.claude-steps b { color: var(--text); }
+.claude-steps .btn { vertical-align: middle; margin-left: 4px; }
+.claude-bar { display: none; }
+.claude-bar.on { display: flex; align-items: center; gap: 12px; flex: none; padding: 9px 28px; border-top: 1px solid var(--border-strong); background: var(--surface); }
+.claude-bar > .icon { width: 16px; height: 16px; color: var(--signal); flex: none; }
+.claude-bar .t { font-size: 13px; font-weight: 600; }
+
 @media (max-width: 760px) {
   .srv-top { padding: 0 14px; gap: 10px; }
   .srv-brand .name, .srv-nav button span, .srv-hd span.label, .srv-read span { display: none; }
