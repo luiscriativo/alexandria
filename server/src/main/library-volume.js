@@ -32,6 +32,8 @@ const SUBDIRS = ['acervo', 'entrada', 'lixeira', '.rascunhos', '.tmp'];
 /** O que é do Alexandria na raiz da biblioteca (não conta como "itens de fora"). */
 const OWN = new Set([MARKER, ...SUBDIRS, 'catalogo.json', 'catalogo.bak']);
 const WRITABLE_STATES = new Set(['ok']);
+/** Quanto o espaço livre precisa andar para, sozinho, virar um aviso para a interface. */
+const SPACE_STEP = 100 * 1024 * 1024;
 
 /** "\040" → espaço etc. (como o Linux escreve caminhos em /proc/self/mountinfo). */
 const unescapeMount = (s) => String(s).replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
@@ -77,7 +79,8 @@ class LibraryVolume extends EventEmitter {
     this.inContainer = inContainer;
     this.readMountinfo = readMountinfo || (() => { try { return fs.readFileSync('/proc/self/mountinfo', 'utf8'); } catch { return ''; } });
     this.markerFile = path.join(this.dir, MARKER);
-    this.status = null;
+    this.status = null;     // a última conferência (números sempre atuais)
+    this.announced = null;  // a última situação avisada a quem acompanha
     this.timer = null;
   }
 
@@ -169,11 +172,17 @@ class LibraryVolume extends EventEmitter {
     return this._publish(st);
   }
 
+  /**
+   * Guarda a situação e avisa quem acompanha — só quando ela muda de verdade. O espaço livre de
+   * um disco em uso oscila o tempo todo: sozinho, ele só vira aviso quando anda mais de 100 MB
+   * (senão cada conferência redesenharia a tela, e "HD desligado" seria avisado várias vezes).
+   */
   _publish(st) {
-    const key = (s) => (s ? JSON.stringify({ ...s, checkedAt: 0 }) : '');
-    const changed = key(st) !== key(this.status);
+    const key = (s) => (s ? JSON.stringify({ ...s, checkedAt: 0, free: 0 }) : '');
+    const told = this.announced;
+    const changed = !told || key(st) !== key(told) || Math.abs(st.free - told.free) > SPACE_STEP;
     this.status = st;
-    if (changed) this.emit('status', st);
+    if (changed) { this.announced = st; this.emit('status', st); }
     return st;
   }
 

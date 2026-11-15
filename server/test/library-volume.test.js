@@ -74,6 +74,28 @@ test('HD desligado: a marca some → nada é gravado; quando volta, a biblioteca
   assert.deepEqual(seen, ['missing', 'ok']);
 });
 
+test('espaço livre oscilando não vira aviso: só quando a situação muda ou o espaço anda de verdade', () => {
+  const { vol } = setup();
+  vol.init();
+  // Um disco em uso: o espaço livre muda um pouco a cada conferência
+  let free = 50 * 1024 ** 3;
+  vol._space = () => ({ total: 100 * 1024 ** 3, free });
+  vol.inspect();
+  const seen = [];
+  vol.on('status', (s) => seen.push([s.state, s.free]));
+  for (let i = 0; i < 5; i++) { free -= 4096 * (i + 1); vol.inspect({ writeTest: i % 2 === 0 }); }
+  assert.deepEqual(seen, [], 'alguns KB a menos não avisam ninguém');
+  assert.equal(vol.current().free, free, 'mas quem pergunta recebe o número atual');
+  // Chegou uma obra grande: a tela precisa do espaço novo
+  free -= 300 * 1024 ** 2;
+  vol.inspect();
+  assert.deepEqual(seen, [['ok', free]]);
+  // Várias mudanças pequenas somadas também contam, a partir do último aviso
+  for (let i = 0; i < 4; i++) { free -= 30 * 1024 ** 2; vol.inspect(); }
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1][1], free);
+});
+
 test('a pasta deixou de existir (ou não pode ser lida): estado próprio, com a explicação', () => {
   const { dir, vol } = setup();
   vol.init();
