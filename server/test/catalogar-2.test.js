@@ -163,18 +163,42 @@ test('outra versão da mesma obra: espera a escolha; trocar manda a antiga para 
   assert.deepEqual(fs.readFileSync(path.join(s.libraryDir, 'lixeira', trash[0])), oldBytes, 'o arquivo antigo está inteiro na lixeira');
   assert.deepEqual(tree(s.entrada), []);
 
-  // "Manter o que já está": a nova sai da lista e o arquivo dela fica na entrada
+  // "Deixar o do acervo": a nova sai da lista e o arquivo dela vai para a lixeira (não fica esquecido na entrada)
   await makeCbz(path.join(s.entrada, 'Tex 001 (outro scan).cbz'), { pages: 4, color: { r: 200, g: 200, b: 0 } });
   st = await s.core.inbox.scan();
+  const kept = fs.readFileSync(path.join(dir, w.local.file));
   st = (await s.core.invoke('import:resolve', [st.drafts[0].id, 'keep'])).state;
-  assert.deepEqual([st.drafts.length, st.ignored], [0, 1]);
-  assert.ok(fs.existsSync(path.join(s.entrada, 'Tex 001 (outro scan).cbz')));
-  // "Guardar os dois": entra como obra à parte, numa pasta própria
-  st = await s.core.inbox.scan({ includeIgnored: true });
+  assert.deepEqual([st.drafts.length, st.ignored], [0, 0]);
+  assert.deepEqual(tree(s.entrada), []);
+  assert.ok(fs.readdirSync(path.join(s.libraryDir, 'lixeira')).some((n) => n.endsWith(' Tex 001 (outro scan).cbz')));
+  assert.deepEqual(fs.readFileSync(path.join(dir, w.local.file)), kept, 'o arquivo do acervo continua o mesmo');
+  // "Manter as duas": entra como obra à parte, numa pasta própria
+  await makeCbz(path.join(s.entrada, 'Tex 001 (terceiro scan).cbz'), { pages: 5, color: { r: 0, g: 200, b: 200 } });
+  st = await s.core.inbox.scan();
   await s.core.invoke('import:resolve', [st.drafts[0].id, 'new']);
   r = await s.core.inbox.commit([]);
   assert.equal(r.saved, 1);
   assert.deepEqual(s.core.store.works.map((x) => x.local.dir).sort(), ['acervo/HQs/Tex/Tex nº 001', 'acervo/HQs/Tex/Tex nº 001 (2)']);
+});
+
+test('duas versões da mesma obra na lista: a que você não escolhe vai para a lixeira', async (t) => {
+  const s = boot();
+  t.after(() => s.core.shutdown());
+  await makeCbz(path.join(s.entrada, 'Zagor 005.cbz'), { pages: 3 });
+  await makeCbz(path.join(s.entrada, 'Zagor 005 (scan novo).cbz'), { pages: 6, color: { r: 5, g: 5, b: 5 } });
+  let st = await s.core.inbox.scan();
+  const second = st.drafts.find((d) => d.duplicateOf);
+  const first = st.drafts.find((d) => !d.duplicateOf);
+  assert.deepEqual([second.duplicateOf.type, second.duplicateOf.action, second.duplicateOf.draftId], ['version', 'ask', first.id]);
+  // "Deixar o novo": o primeiro sai da lista e da entrada; o que ficou deixa de ser repetido
+  st = (await s.core.invoke('import:resolve', [second.id, 'replace'])).state;
+  assert.deepEqual(st.drafts.map((d) => [d.id, d.duplicateOf]), [[second.id, null]]);
+  assert.deepEqual(tree(s.entrada), [second.name]);
+  assert.ok(fs.readdirSync(path.join(s.libraryDir, 'lixeira')).some((n) => n.endsWith(` ${first.name}`)));
+  const r = await s.core.inbox.commit([]);
+  assert.deepEqual([r.saved, r.failed], [1, []]);
+  assert.equal(s.core.store.works[0].sourceName, second.name);
+  assert.deepEqual(tree(s.entrada), []);
 });
 
 test('outro formato da mesma obra: entra na mesma pasta; trocar o principal e tirar um formato', async (t) => {

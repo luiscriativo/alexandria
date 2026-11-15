@@ -294,7 +294,8 @@ class ServerCore extends EventEmitter {
     this.handle('import:bulk', (ids, patch) => ({ ok: true, state: inbox.bulk(ids, patch) }));
     this.handle('import:remove', (ids) => ({ ok: true, state: inbox.remove(Array.isArray(ids) ? ids : [ids]) }));
     this.handle('import:setCover', async (id, source) => ({ ok: true, draft: await inbox.setCover(id, source) }));
-    this.handle('import:resolve', (id, resolution) => ({ ok: true, state: inbox.resolve(id, resolution) }));
+    this.handle('import:discard', (ids) => inbox.discard(Array.isArray(ids) ? ids : [ids]));
+    this.handle('import:resolve', async (id, resolution) => ({ ok: true, state: await inbox.resolve(id, resolution) }));
     this.handle('import:commit', (ids) => inbox.commit(ids));
 
     // Claude: o login da sua conta e a pesquisa dos dados das obras

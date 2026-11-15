@@ -529,6 +529,28 @@ class LibraryStore extends EventEmitter {
     return dest;
   }
 
+  /**
+   * Um arquivo (ou pasta de imagens) da pasta entrada que você não quis guardar: vai para a
+   * lixeira da biblioteca. Devolve o novo caminho, ou null se ele já tinha saído da entrada.
+   */
+  trashFromInbox(p) {
+    this.library.assertWritable();
+    const base = path.join(this.root, 'entrada');
+    const src = path.resolve(p);
+    if (!isInside(src, base)) throw userError('Este arquivo não está na pasta entrada da biblioteca.', 'OUTSIDE');
+    if (!fs.existsSync(src)) return null;
+    const dest = this._toTrash(src);
+    pruneEmptyDirs(path.dirname(src), base);
+    return dest;
+  }
+
+  /** O arquivo deste formato da obra ('main' ou o formato de um dos outros) está mesmo no HD? */
+  hasFile(id, slot = 'main') {
+    const w = this.getWork(id);
+    const cur = w && !w.missing ? this._slot(w, slot) : null;
+    return !!cur && fs.existsSync(path.join(this.dirOf(w), cur.file));
+  }
+
   /** Tira a obra do acervo: a pasta inteira (arquivo, capa, ficha) vai para a lixeira por 30 dias. */
   trashWork(id) {
     const w = this.getWork(id);

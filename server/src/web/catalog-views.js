@@ -395,21 +395,105 @@ function statusOf(d) {
   if (m) {
     const tip = `Parece com "${m.title}", que já está ${where(m)}.`;
     if (m.action === 'ask') return h('span.badge.warn', { title: `${tip} Mesmo formato, outro arquivo: escolha qual deixar.` }, icon('alert'), 'escolher versão');
-    if (m.action === 'skip') return h('span.badge.outline', { title: `${tip} É o mesmo arquivo: fica de fora.` }, m.workId ? 'já no acervo' : 'já na lista');
+    if (m.action === 'skip') return h('span.badge.outline', { title: `${tip} É o mesmo arquivo: não entra de novo. Ao guardar, sai da lista e vai para a lixeira.` }, m.workId ? 'já no acervo' : 'já na lista');
     if (m.promote) return h('span.badge.ok', { title: `${tip} Vira o arquivo principal; o que está lá vira formato extra.` }, icon('check'), 'novo principal');
     if (m.action === 'alternate') return h('span.badge.info', { title: `${tip} Entra na mesma obra, como mais um formato (${fmtName(d.format)}).` }, icon('plus'), `formato ${fmtName(d.format)}`);
     if (m.action === 'replace') return h('span.badge.info', { title: `${tip} Este arquivo substitui o que está lá.` }, icon('refresh'), 'troca o arquivo');
     return h('span.badge.outline', { title: `${tip} Entra como obra separada.` }, 'obra separada');
   }
+  if (extrasOf(d).length) return h('span.badge.ok', { title: `Arquivo principal; entra junto: ${extrasOf(d).map((x) => fmtName(x.format)).join(', ')}` }, icon('check'), 'principal');
   if (!d.cover) return h('span.badge.outline', 'sem capa');
   return h('span.badge.outline', 'pronta');
 }
 
+/** Devolve true se a escolha foi aplicada. */
 async function resolve(id, resolution) {
   const r = await api.importer.resolve(id, resolution);
-  if (!r?.ok) { toast('error', r?.error || 'Não foi possível aplicar a escolha.'); return; }
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível aplicar a escolha.'); return false; }
   setImportState(r.state);
   host.repaint({ keepScroll: true });
+  return true;
+}
+
+/**
+ * "Apagar da entrada": as obras saem da lista e os arquivos vão para a lixeira da biblioteca
+ * (30 dias). ask: false quando o arquivo igual já está guardado — não há o que perder.
+ */
+async function discard(ids, { ask = true } = {}) {
+  if (!ids.length) return;
+  const one = ids.length === 1;
+  if (ask) {
+    const name = one ? draftById(ids[0])?.name : '';
+    const yes = await confirmDialog({
+      title: one ? 'Apagar este arquivo da entrada?' : `Apagar ${plural(ids.length, 'arquivo', 'arquivos')} da entrada?`,
+      message: `${one ? `"${name}" sai da lista e da pasta entrada e vai` : 'Eles saem da lista e da pasta entrada e vão'} para a lixeira da biblioteca, onde ${one ? 'fica' : 'ficam'} 30 dias antes de ${one ? 'ser apagado' : 'serem apagados'}. O que já está no acervo não muda.`,
+      confirmLabel: 'Apagar da entrada', danger: true,
+    });
+    if (!yes) return;
+  }
+  const r = await api.importer.discard(ids);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível apagar da entrada.'); return; }
+  setImportState(r.state);
+  if (r.discarded) toast('success', `${plural(r.discarded, 'arquivo foi', 'arquivos foram')} para a lixeira da biblioteca (30 dias).`);
+  if (r.failed.length) toast('error', `${plural(r.failed.length, 'arquivo não pôde', 'arquivos não puderam')} ser apagado${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].error}`);
+  host.repaint({ keepScroll: true });
+}
+
+/** Os outros formatos da lista que entram junto com esta obra (ela é a principal). */
+const extrasOf = (d) => (C.imp?.drafts || []).filter((x) => x.duplicateOf?.draftId === d.id && x.duplicateOf.type === 'format' && x.duplicateOf.action === 'alternate');
+
+function mainPanel(d, extras) {
+  return h('div.banner.ok.dup-banner', icon('check-circle'),
+    h('div.grow', h('div.title', 'Arquivo principal'),
+      h('div.text', `É o ${fmtName(d.format)} que é aberto para ler. ${extras.map((x) => fmtName(x.format)).join(' e ')} da lista ${extras.length === 1 ? 'entra' : 'entram'} na mesma obra, como formato extra.`),
+      h('div.row.wrap', { style: { gap: '6px', marginTop: '8px' } }, extras.map((x) => button(`Usar o ${fmtName(x.format)} como principal`, { size: 'small', onClick: () => resolve(x.id, 'primary') })))));
+}
+
+/** Um lado da comparação. */
+function versionCard({ label, w, cover, format, size, pages, name, other, note }) {
+  const diff = other != null && size && other && size !== other ? (size > other ? `${formatBytes(size - other)} maior` : `${formatBytes(other - size)} menor`) : size === other ? 'mesmo tamanho' : '';
+  return h('div.dup-card',
+    h('div.label', label),
+    h('div.dup-cover', coverEl(w, cover, { lazy: false, label: false })),
+    h('div.dup-size', formatBytes(size), diff ? h(`span.badge.${size > other ? 'ok' : 'outline'}`, diff) : null),
+    h('div.kv-lines',
+      h('div.row', icon('info'), [fmtName(format), pages ? `${pages} páginas` : ''].filter(Boolean).join(' · ')),
+      h('div.row', icon('file'), h('span.ellipsis.grow', { title: name }, name || '—')),
+      note ? h('div.row.faint', icon('clock'), note) : null));
+}
+
+const isVersionAsk = (d) => !!d && d.duplicateOf?.type === 'version' && d.duplicateOf.action === 'ask' && !d.duplicateOf.channel;
+
+/** Mesmo formato, outro arquivo: mostra os dois lado a lado e pergunta qual fica. Devolve false se cancelar. */
+async function chooseVersion(d) {
+  const m = d.duplicateOf;
+  const ex = m.existing || {};
+  const w = asWork(d);
+  const inCatalog = !!m.workId;
+  const oldWork = inCatalog ? workById(m.workId) : null;
+  const oldDraft = inCatalog ? null : draftById(m.draftId);
+  // Em destaque, o maior (costuma ser o scan melhor)
+  const keepOld = (ex.size || 0) > (d.size || 0);
+  const v = await modal({
+    title: 'Obra repetida: qual arquivo fica?', iconName: 'copy', wide: true,
+    body: h('div.col', { style: { gap: '14px' } },
+      h('p.muted', `"${m.title}" já está ${where(m)} em ${fmtName(ex.format)}, mas os arquivos são diferentes. Escolha qual fica — o maior costuma ser o scan de melhor qualidade.`),
+      h('div.dup-compare',
+        versionCard({ label: inCatalog ? 'No acervo' : 'Na lista', w: oldWork || (oldDraft ? asWork(oldDraft) : w), cover: inCatalog ? coverUrl(oldWork) : draftCoverUrl(oldDraft), format: ex.format, size: ex.size, pages: ex.pages, name: ex.name, other: d.size, note: oldWork?.addedAt ? `Guardada em ${new Date(oldWork.addedAt).toLocaleDateString('pt-BR')}` : null }),
+        h('div.dup-vs', 'ou'),
+        versionCard({ label: 'Novo arquivo', w, cover: draftCoverUrl(d), format: d.format, size: d.size, pages: d.pages, name: d.name, other: ex.size, note: null })),
+      h('p.small.faint', 'O arquivo que não ficar vai para a lixeira da biblioteca, onde fica 30 dias antes de ser apagado.')),
+    actions: [
+      { label: 'Manter as duas', value: 'new', kind: 'ghost' },
+      { label: inCatalog ? 'Deixar o do acervo' : 'Deixar o primeiro', value: 'keep', kind: keepOld ? 'primary' : '', autofocus: keepOld },
+      { label: 'Deixar o novo', value: 'replace', kind: keepOld ? '' : 'primary', autofocus: !keepOld },
+    ],
+  });
+  if (!v) return false;
+  if (!(await resolve(d.id, v))) return false;
+  if (v === 'keep') toast('info', `"${d.name}" saiu da lista e foi para a lixeira: fica o arquivo que já estava ${where(m)}.`);
+  else if (v === 'replace' && !inCatalog) toast('info', `"${ex.name}" saiu da lista e foi para a lixeira: fica o novo arquivo.`);
+  return true;
 }
 
 /** Aviso na ficha da obra repetida, com as opções (as mesmas do Admin). */
@@ -423,21 +507,20 @@ function dupPanel(d) {
   const small = (label, res, kind = '') => button(label, { size: 'small', kind, onClick: () => resolve(d.id, res) });
   if (m.type === 'same') {
     return m.action === 'skip'
-      ? panel('info', `O mesmo arquivo já está ${where(m)}`, `É idêntico ao de ${t}. Não é guardado de novo e fica na pasta entrada.`, small('Guardar mesmo assim, como outra obra', 'new', 'ghost'))
-      : panel('info', 'Vai de novo, como obra separada', `O arquivo é idêntico ao de ${t}.`, small('Deixar de fora', 'skip'));
+      ? panel('info', `O mesmo arquivo já está ${where(m)}`, `É idêntico ao de ${t} e não entra de novo. Ao guardar, sai da lista e esta cópia vai para a lixeira da biblioteca (30 dias).`,
+        button('Apagar da entrada', { size: 'small', iconName: 'trash', title: 'Sai da lista agora e a cópia vai para a lixeira da biblioteca', onClick: () => discard([d.id], { ask: false }) }),
+        small('Guardar mesmo assim, como outra obra', 'new', 'ghost'))
+      : panel('info', 'Entra de novo, como obra separada', `O arquivo é idêntico ao de ${t}.`, small('Deixar de fora', 'skip'));
   }
   if (m.type === 'version') {
     const sizes = `${fmtName(d.format)} de ${formatBytes(ex.size)}${ex.pages ? `, ${ex.pages} páginas` : ''} ${where(m)} × ${formatBytes(d.size)}${d.pages ? `, ${d.pages} páginas` : ''} aqui`;
     if (m.action === 'ask') {
       return panel('warn', 'Obra repetida: qual arquivo fica?', `${t} já está ${where(m)} no mesmo formato, com outro arquivo (${sizes}).`,
-        small(m.workId ? 'Manter o que já está' : 'Manter o outro da lista', 'keep'),
-        small('Ficar com este', 'replace', 'primary'),
-        small('Guardar os dois, separados', 'new', 'ghost'));
+        button('Comparar e escolher', { size: 'small', kind: 'primary', iconName: 'layers', onClick: () => chooseVersion(d) }));
     }
     const what = m.action === 'replace' ? `Este arquivo substitui o de ${t}; o antigo vai para a lixeira.` : `Entra como obra separada, além de ${t}.`;
     return panel('info', m.action === 'replace' ? 'Fica este arquivo' : 'As duas versões ficam', `${what} (${sizes})`,
-      m.action === 'replace' ? small('Guardar os dois, separados', 'new', 'ghost') : small('Ficar só com este', 'replace', 'ghost'),
-      small(m.workId ? 'Manter o que já está' : 'Manter o outro da lista', 'keep', 'ghost'));
+      button('Mudar a escolha', { size: 'small', kind: 'ghost', onClick: () => chooseVersion(d) }));
   }
   // Outro formato
   const separate = small('Cadastrar como obra separada', 'new', 'ghost');
@@ -513,16 +596,38 @@ async function scan(opts) {
 }
 
 async function commit(ids) {
-  const r = await api.importer.commit(ids);
+  const mine = () => (C.imp?.drafts || []).filter((d) => ids.includes(d.id) && !d.error && d.format);
+  // Repetidas no mesmo formato: pergunta uma a uma qual arquivo fica (uma escolha pode resolver a seguinte)
+  for (const id of mine().filter(isVersionAsk).map((d) => d.id)) {
+    const d = draftById(id);
+    if (!isVersionAsk(d)) continue;
+    C.impSelected = id;
+    host.repaint({ keepScroll: true });
+    if (!(await chooseVersion(d))) return;
+  }
+  const ready = mine();
+  if (!ready.length) return;
+  const noCover = ready.filter((d) => !d.cover && (!d.duplicateOf || d.duplicateOf.action === 'new'));
+  if (noCover.length && !(await confirmDialog({ title: `Guardar ${plural(noCover.length, 'obra', 'obras')} sem capa?`, message: `${plural(noCover.length, 'obra vai', 'obras vão')} para o acervo sem capa. Dá para pôr a capa depois, na ficha da obra.`, confirmLabel: 'Guardar mesmo assim' }))) return;
+  const r = await api.importer.commit(ready.map((d) => d.id));
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível guardar.'); return; }
+  C.impChecked.clear();
   const done = [r.saved && `${plural(r.saved, 'obra guardada', 'obras guardadas')} no acervo`, r.linked && `${plural(r.linked, 'obra ligada', 'obras ligadas')} à que já está no Telegram`, r.extras && `${plural(r.extras, 'formato juntado', 'formatos juntados')} a obras que já existiam`, r.replaced && `${plural(r.replaced, 'arquivo trocado', 'arquivos trocados')}`].filter(Boolean);
   if (done.length) toast('success', `${done.join('; ')}.`);
-  if (r.same.length) toast('info', `${plural(r.same.length, 'arquivo já estava', 'arquivos já estavam')} no acervo e ${r.same.length === 1 ? 'ficou' : 'ficaram'} na pasta entrada.`);
-  if (r.ask.length) toast('warn', `${plural(r.ask.length, 'obra repetida espera', 'obras repetidas esperam')} a sua escolha: abra a ficha para decidir qual arquivo fica.`);
+  if (r.same.length) toast('info', `${plural(r.same.length, 'arquivo já estava', 'arquivos já estavam')} no acervo: ${r.same.length === 1 ? 'saiu' : 'saíram'} da lista e ${r.same.length === 1 ? 'foi' : 'foram'} para a lixeira da biblioteca (30 dias).`);
+  if (r.ask.length) toast('warn', `${plural(r.ask.length, 'obra repetida espera', 'obras repetidas esperam')} a sua escolha: abra a ficha para decidir.`);
   if (r.waiting.length) toast('info', `${plural(r.waiting.length, 'arquivo fica', 'arquivos ficam')} para depois: ${r.waiting.length === 1 ? 'é' : 'são'} outro formato de uma obra da lista que ainda não foi guardada.`);
-  if (r.failed.length) toast('error', `${plural(r.failed.length, 'obra não pôde', 'obras não puderam')} ser guardada${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].error}`);
+  if (r.failed.length) toast('error', `${plural(r.failed.length, 'arquivo não pôde', 'arquivos não puderam')} ser guardado${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].error}`);
   await Promise.all([loadImport(), loadCatalog()]);
-  host.repaint({ keepScroll: true });
+  // Tudo guardado e a lista vazia: mostra o acervo, onde as obras novas estão
+  if (done.length && !importCount()) host.go('library'); else host.repaint({ keepScroll: true });
+}
+
+/** "Guardar no acervo (3)" — conta o que entra de fato; só com cópias do que já está lá, o botão as tira da entrada. */
+function saveLabel(target, some) {
+  const n = target.filter((d) => d.duplicateOf?.action !== 'skip').length;
+  if (!n && target.length) return target.length === 1 ? 'Tirar a repetida da entrada' : `Tirar as ${target.length} repetidas da entrada`;
+  return some ? `Guardar no acervo (${n})` : `Guardar todas no acervo (${n})`;
 }
 
 async function bulkEditDrafts(ids) {
@@ -660,7 +765,8 @@ export function importView() {
           const r = await api.importer.remove(checked.map((d) => d.id));
           if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
         } }) : null,
-        busyButton(checked.length ? `Guardar no acervo (${target.length})` : `Guardar todas no acervo (${target.length})`, { kind: 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
+        checked.length ? button('Apagar da entrada', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: busy, title: 'Os arquivos saem da pasta entrada e vão para a lixeira da biblioteca (30 dias)', onClick: () => discard(checked.map((d) => d.id)) }) : null,
+        busyButton(saveLabel(target, checked.length > 0), { kind: 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
       items);
   }
 
@@ -712,12 +818,13 @@ export function draftInspector() {
         coverButtons({ has: !!d.cover, disabled: !host.libraryOk(), send: async (file) => applyCover(await api.importer.uploadCover(d.id, file)), remove: async () => applyCover(await api.importer.setCover(d.id, { kind: 'remove' })) }))),
     d.error ? banner('error', 'Este arquivo não pôde ser lido', d.error) : null,
     d.saveError ? banner('error', 'Não foi possível guardar', d.saveError) : null,
-    d.duplicateOf ? dupPanel(d) : null,
+    d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
     d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n.replace('no envio', 'ao guardar')))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',
-        h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.rel }, d.rel || d.name)),
+        h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.rel }, d.rel || d.name),
+          button('', { kind: 'ghost', size: 'small', iconName: 'trash', disabled: !host.libraryOk(), title: 'Apagar da entrada: sai da lista e o arquivo vai para a lixeira da biblioteca (30 dias)', onClick: () => discard([d.id]) })),
         h('div.row', icon('info'), `${fmtName(d.format)}${d.pack ? ' (pasta de imagens)' : ''} · ${d.pages ? `${d.pages} páginas · ` : ''}${formatBytes(d.size)}`))),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup));

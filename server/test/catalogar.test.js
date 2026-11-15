@@ -163,7 +163,90 @@ test('arquivo ainda chegando espera; arquivo estragado entra com erro e não é 
   await assert.rejects(s.core.inbox.commit([bad.id]), /Nenhuma obra pronta/);
 });
 
-test('o mesmo arquivo não entra duas vezes; "tirar da lista" não apaga nada e pode ser desfeito', async (t) => {
+test('o mesmo arquivo não entra duas vezes: ao guardar, a cópia sai da lista e vai para a lixeira', async (t) => {
+  const s = boot();
+  t.after(() => s.core.shutdown());
+  await makeCbz(path.join(s.entrada, 'Tex 001.cbz'));
+  await s.core.inbox.scan();
+  assert.equal((await s.core.inbox.commit([])).saved, 1);
+  const w = s.core.store.works[0];
+  const file = path.join(s.core.store.dirOf(w), w.local.file);
+  const bytes = fs.readFileSync(file);
+  const old = new Date(Date.now() - 3600 * 1000);
+  const copy = (rel) => { const p = path.join(s.entrada, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, bytes); fs.utimesSync(p, old, old); };
+  const trash = () => fs.readdirSync(path.join(s.libraryDir, 'lixeira'));
+
+  // Só a cópia na lista: "guardar" não cria obra, tira a cópia da lista e da entrada
+  copy('lote/copia do tex.cbz');
+  let st = await s.core.inbox.scan();
+  assert.deepEqual([st.drafts[0].duplicateOf.type, st.drafts[0].duplicateOf.action, st.drafts[0].duplicateOf.workId], ['same', 'skip', w.id]);
+  let r = await s.core.invoke('import:commit', [[]]);
+  assert.deepEqual([r.ok, r.saved, r.same, r.failed], [true, 0, ['copia do tex.cbz'], []]);
+  assert.equal(s.core.store.works.length, 1);
+  assert.deepEqual(tree(s.entrada), [], 'nada fica esquecido na entrada (a pasta "lote", vazia, some)');
+  assert.deepEqual(s.core.inbox.publicState().drafts, []);
+  assert.equal(trash().length, 1);
+  assert.match(trash()[0], /^\d{8}-\d{6} copia do tex\.cbz$/);
+  assert.deepEqual(fs.readFileSync(path.join(s.libraryDir, 'lixeira', trash()[0])), bytes, 'a cópia está inteira na lixeira');
+  assert.deepEqual(fs.readFileSync(file), bytes, 'o arquivo do acervo não muda');
+
+  // O mesmo arquivo duas vezes na entrada, ainda fora do acervo: um vira a obra, o outro vai para a lixeira
+  await makeCbz(path.join(s.entrada, 'Zagor 005.cbz'), { color: { r: 10, g: 140, b: 60 } });
+  fs.copyFileSync(path.join(s.entrada, 'Zagor 005.cbz'), path.join(s.entrada, 'Zagor 005 (copia).cbz'));
+  fs.utimesSync(path.join(s.entrada, 'Zagor 005 (copia).cbz'), old, old);
+  st = await s.core.inbox.scan();
+  const twins = st.drafts.filter((d) => d.duplicateOf);
+  assert.deepEqual(twins.map((d) => [d.duplicateOf.type, d.duplicateOf.action, !!d.duplicateOf.draftId]), [['same', 'skip', true]]);
+  r = await s.core.inbox.commit([]);
+  assert.deepEqual([r.saved, r.same.length, r.failed], [1, 1, []]);
+  assert.equal(s.core.store.works.length, 2);
+  assert.deepEqual(tree(s.entrada), []);
+  assert.equal(trash().length, 2);
+
+  // O arquivo do acervo sumiu do HD: a cópia da entrada é a única que resta e não é levada
+  fs.rmSync(file);
+  copy('copia do tex.cbz');
+  st = await s.core.inbox.scan();
+  r = await s.core.inbox.commit([]);
+  assert.deepEqual([r.same, r.failed.length], [[], 1]);
+  assert.match(r.failed[0].error, /não foi encontrado no HD/);
+  assert.deepEqual(tree(s.entrada), ['copia do tex.cbz']);
+  assert.match(s.core.inbox.publicState().drafts[0].saveError, /continua na entrada/);
+});
+
+test('"apagar da entrada" leva o arquivo para a lixeira (também o que não pôde ser lido)', async (t) => {
+  const s = boot();
+  t.after(() => s.core.shutdown());
+  await makeCbz(path.join(s.entrada, 'sub', 'Tex 001.cbz'));
+  await makeCbz(path.join(s.entrada, 'Zagor 005.cbz'), { color: { r: 10, g: 140, b: 60 } });
+  fs.writeFileSync(path.join(s.entrada, 'estragado.pdf'), 'isto não é um pdf');
+  const old = new Date(Date.now() - 3600 * 1000);
+  fs.utimesSync(path.join(s.entrada, 'estragado.pdf'), old, old);
+  const st = await s.core.inbox.scan();
+  assert.equal(st.drafts.length, 3);
+  const pick = (name) => st.drafts.find((d) => d.name === name);
+  const r = await s.core.invoke('import:discard', [[pick('Tex 001.cbz').id, pick('estragado.pdf').id, 'nao-existe']]);
+  assert.deepEqual([r.ok, r.discarded, r.failed], [true, 2, []]);
+  assert.deepEqual(r.state.drafts.map((d) => d.name), ['Zagor 005.cbz']);
+  assert.equal(r.state.ignored, 0, 'não é "tirar da lista": o arquivo saiu mesmo');
+  assert.deepEqual(tree(s.entrada), ['Zagor 005.cbz'], 'a pasta "sub", vazia, sumiu');
+  assert.deepEqual(fs.readdirSync(path.join(s.libraryDir, 'lixeira')).map((n) => n.replace(/^\d{8}-\d{6} /, '')).sort(), ['Tex 001.cbz', 'estragado.pdf']);
+  assert.equal(s.core.store.works.length, 0);
+  // O arquivo já tinha saído da entrada por fora: a obra só sai da lista
+  fs.rmSync(path.join(s.entrada, 'Zagor 005.cbz'));
+  const r2 = await s.core.invoke('import:discard', [pick('Zagor 005.cbz').id]);
+  assert.deepEqual([r2.discarded, r2.state.drafts.length], [1, 0]);
+  // Com o HD desligado nada é mexido
+  await makeCbz(path.join(s.entrada, 'Tex 002.cbz'));
+  const d = (await s.core.inbox.scan()).drafts[0];
+  fs.rmSync(path.join(s.libraryDir, '.alexandria-volume'));
+  const r3 = await s.core.invoke('import:discard', [[d.id]]);
+  assert.equal(r3.discarded, 0);
+  assert.match(r3.failed[0].error, /HD da biblioteca/);
+  assert.ok(fs.existsSync(path.join(s.entrada, 'Tex 002.cbz')));
+});
+
+test('"tirar da lista" não apaga nada e pode ser desfeito', async (t) => {
   const s = boot();
   t.after(() => s.core.shutdown());
   await makeCbz(path.join(s.entrada, 'Tex 001.cbz'));
@@ -178,10 +261,11 @@ test('o mesmo arquivo não entra duas vezes; "tirar da lista" não apaga nada e 
   let st = await s.core.inbox.scan();
   const twin = st.drafts.find((d) => d.name === 'copia do tex.cbz');
   assert.deepEqual([twin.duplicateOf.type, twin.duplicateOf.action, twin.duplicateOf.workId], ['same', 'skip', w.id]);
-  const r = await s.core.inbox.commit([]);
-  assert.deepEqual([r.saved, r.same], [1, ['copia do tex.cbz']]);
+  // Guardar só a outra: a cópia, que não foi escolhida, continua na lista e na entrada
+  const r = await s.core.inbox.commit([st.drafts.find((d) => d.name === 'Zagor 005.cbz').id]);
+  assert.deepEqual([r.saved, r.same], [1, []]);
   assert.equal(s.core.store.works.length, 2);
-  assert.ok(fs.existsSync(path.join(s.entrada, 'copia do tex.cbz')), 'a cópia repetida fica na entrada');
+  assert.ok(fs.existsSync(path.join(s.entrada, 'copia do tex.cbz')));
 
   // Tirar da lista: some daqui, o arquivo continua lá e não volta na próxima busca
   st = s.core.inbox.remove([twin.id]);

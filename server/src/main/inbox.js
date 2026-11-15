@@ -8,9 +8,12 @@
 //  - Arquivo que ainda está sendo copiado (mudou há poucos segundos) espera a próxima busca.
 //  - A lista vive no servidor e fica gravada: fechar a aba ou reiniciar o app não a perde.
 //  - "Tirar da lista" não apaga nada: o arquivo fica na entrada e é ignorado até mudar.
-//  - O mesmo arquivo que já está no acervo não entra de novo.
+//  - "Apagar da entrada" tira da lista e leva o arquivo para a lixeira da biblioteca (30 dias).
+//  - Nada fica esquecido na entrada: o mesmo arquivo que já está no acervo não entra de novo —
+//    ao guardar, sai da lista e a cópia vai para a lixeira.
 //  - Obra repetida (shared/duplicates.js, o mesmo critério do Admin): outra versão no mesmo
-//    formato pede a sua escolha; outro formato entra na mesma obra, como mais um arquivo.
+//    formato pede a sua escolha (o arquivo que não fica vai para a lixeira); outro formato
+//    entra na mesma obra, como mais um arquivo.
 //  - O que você arrasta para a página é gravado aqui mesmo, na entrada (upload).
 //  - Obra que já está no canal do Telegram (e não no HD): "é a mesma obra" guarda o arquivo
 //    no HD ligado à obra do canal, com a ficha de lá, em vez de criar outra.
@@ -309,11 +312,20 @@ class Inbox extends EventEmitter {
       return this.publicState();
     }
     if (!duplicates.RESOLUTIONS[m.type].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
-    if (m.type === 'version' && resolution === 'keep') return this.remove([d.id]);
-    if (m.type === 'version' && resolution === 'replace' && m.draftId) {
-      // As duas estão na lista: fica esta, a outra sai (o arquivo dela continua na entrada)
-      delete d.resolution;
-      return this.remove([m.draftId]);
+    // Você escolheu qual arquivo fica: o outro sai da lista e vai para a lixeira. 'keep': fica
+    // o que já estava (no acervo ou antes na lista); 'replace' com as duas na lista: fica esta.
+    const loserId = m.type !== 'version' ? null : resolution === 'keep' ? d.id : resolution === 'replace' && m.draftId ? m.draftId : null;
+    if (loserId) {
+      return this._exclusive(() => {
+        const loser = this.drafts.find((x) => x.id === loserId);
+        const out = loser ? this._discard([loser]) : { failed: [] };
+        if (out.failed.length) { this._emitState(); throw userError(out.failed[0].error, 'DISCARD'); }
+        if (loserId !== d.id) delete d.resolution;
+        this._cleanCovers();
+        this._save();
+        this._emitState();
+        return this.publicState();
+      });
     }
     if (resolution === 'primary' && m.draftId) {
       // Dois formatos novos da mesma obra: este passa a ser o principal e o outro vai como formato extra
@@ -385,6 +397,40 @@ class Inbox extends EventEmitter {
     return this.publicState();
   }
 
+  /** Leva para a lixeira os arquivos destas obras da lista e tira-as dela. Devolve { discarded, failed }. */
+  _discard(list) {
+    const out = { discarded: 0, failed: [] };
+    for (const d of list) {
+      try {
+        this.store.trashFromInbox(d.path);
+        this.drafts = this.drafts.filter((x) => x !== d);
+        this.edited.delete(d.id);
+        this.ignored.delete(d.key);
+        out.discarded++;
+      } catch (err) {
+        out.failed.push({ name: d.name, error: friendlyError(err) });
+        // HD saiu no meio: não adianta tentar as outras
+        if (err?.code === 'LIBRARY_UNAVAILABLE') break;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * "Apagar da entrada": as obras saem da lista e os arquivos vão para a lixeira da biblioteca,
+   * onde ficam 30 dias. Serve também para o arquivo que não pôde ser lido.
+   */
+  discard(ids) {
+    return this._exclusive(() => {
+      const set = new Set(ids || []);
+      const out = this._discard(this.drafts.filter((d) => set.has(d.id)));
+      this._cleanCovers();
+      this._save();
+      this._emitState();
+      return { ok: true, ...out, state: this.publicState() };
+    });
+  }
+
   /** Capa de uma obra da lista: { kind: 'url', url } (da busca online), { kind: 'data', buffer } (imagem enviada) ou { kind: 'remove' }. */
   async setCover(id, source) {
     const d = this._draft(id);
@@ -441,7 +487,8 @@ class Inbox extends EventEmitter {
   /**
    * Guarda as obras escolhidas (todas as prontas, se nenhuma) no acervo, uma a uma. Obras
    * novas primeiro; depois os arquivos que entram em obras que já existem (outro formato ou
-   * troca). Devolve { saved, extras, replaced, same, ask, waiting, failed }.
+   * troca); por fim, as cópias de arquivos que já estão no acervo saem da lista e vão para a
+   * lixeira. Devolve { saved, linked, extras, replaced, same, ask, waiting, failed }.
    */
   commit(ids) {
     return this._exclusive(async () => {
@@ -452,8 +499,8 @@ class Inbox extends EventEmitter {
       const dups = this._dups();
       const actionOf = (d) => dups.get(d.id)?.action || 'new';
       const out = { saved: 0, linked: 0, extras: 0, replaced: 0, same: [], ask: [], waiting: [], failed: [] };
-      // O mesmo arquivo já está no acervo (ou veio duas vezes): fica na entrada. Falta escolher: espera
-      out.same = chosen.filter((d) => actionOf(d) === 'skip').map((d) => d.name);
+      // O mesmo arquivo já está no acervo (ou veio duas vezes): não entra de novo. Falta escolher: espera
+      const same = chosen.filter((d) => actionOf(d) === 'skip');
       out.ask = chosen.filter((d) => actionOf(d) === 'ask').map((d) => d.name);
       // 'link': a obra já está no canal do Telegram — entra no HD com o código e a ficha de lá
       const go = chosen.filter((d) => ['new', 'link'].includes(actionOf(d)));
@@ -466,7 +513,11 @@ class Inbox extends EventEmitter {
       const newWorkOf = new Map(); // id do rascunho → id da obra criada
       const ac = new AbortController();
       this.ac = ac;
-      const drop = (d) => { this.drafts = this.drafts.filter((x) => x !== d); this.edited.delete(d.id); };
+      const gone = new Set(); // rascunhos que saíram da lista porque foram guardados
+      const drop = (d) => { this.drafts = this.drafts.filter((x) => x !== d); this.edited.delete(d.id); gone.add(d.id); };
+      // A cópia só sai da entrada se o arquivo igual existe de verdade: no acervo, ou (veio duas vezes) ainda na lista
+      const twinExists = (m) => (m.workId ? this.store.hasFile(m.workId, m.slot || 'main')
+        : gone.has(m.draftId) || this.drafts.some((x) => x.id === m.draftId && fs.existsSync(x.path)));
       try {
         let done = 0;
         for (const d of todo) {
@@ -502,6 +553,22 @@ class Inbox extends EventEmitter {
           }
           done++;
           this._scheduleSave();
+        }
+        // Por último (a obra de que são cópia já entrou): as repetidas saem da lista e da entrada
+        for (const d of same) {
+          if (ac.signal.aborted) break;
+          if (!twinExists(dups.get(d.id))) {
+            d.saveError = 'O arquivo igual a este não foi encontrado no HD: esta cópia continua na entrada.';
+            out.failed.push({ name: d.name, error: d.saveError });
+            continue;
+          }
+          const r = this._discard([d]);
+          if (r.discarded) out.same.push(d.name);
+          else {
+            d.saveError = r.failed[0].error;
+            out.failed.push(r.failed[0]);
+            if (this.library.current().state !== 'ok') break;
+          }
         }
       } finally {
         this.ac = null;

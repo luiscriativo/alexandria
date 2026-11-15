@@ -137,6 +137,7 @@ window.api = {
     update: (id, patch) => invoke('import:update', id, patch),
     bulk: (ids, patch) => invoke('import:bulk', ids, patch),
     remove: (ids) => invoke('import:remove', ids),
+    discard: (ids) => invoke('import:discard', ids),
     setCover: (id, source) => invoke('import:setCover', id, source),
     uploadCover: (id, file) => sendCover('rascunho', id, file),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
