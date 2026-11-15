@@ -74,3 +74,37 @@ body { margin: 0; }
   .srv .banners { padding: 0 14px; }
   .hd-facts .kv { grid-template-columns: 110px 1fr; }
 }
+
+/* ── Acervo e Importar: lista à esquerda, ficha à direita ── */
+.srv-main.split { padding: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.srv-main.split.with-panel { grid-template-columns: minmax(0, 1fr) 430px; }
+.srv-scroll { min-width: 0; min-height: 0; overflow: auto; padding: 22px 28px 60px; }
+.srv-panel { min-height: 0; overflow: auto; border-left: 1px solid var(--border-strong); background: var(--bg-2); position: relative; }
+.srv-panel-top { position: sticky; top: 0; z-index: 4; display: flex; justify-content: flex-end; height: 0; padding: 0 10px; }
+.srv-panel-top .btn { margin-top: 10px; background: var(--bg-2); }
+.srv-nav .cnt { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 2px; background: var(--signal); color: #fff; font-size: 10px; font-weight: 600; letter-spacing: 0; display: grid; place-items: center; }
+.cat-page { display: flex; flex-direction: column; gap: 16px; }
+.cat-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cat-head h1 { font-size: 20px; margin-right: 2px; }
+.cat-search { width: min(330px, 28vw); }
+.cat-search .input, .cat-sort { height: 32px; }
+select.input.cat-sort { width: auto; flex: none; padding-right: 26px; }
+.cat-progress { display: none; }
+.cat-progress.on { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); background: var(--surface); font-size: 13px; }
+.import-how { padding: 24px 26px; display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.import-how h2 { font-family: var(--font-serif); font-size: 24px; }
+.import-how ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; line-height: 1.55; color: var(--text-2); }
+.import-how p { margin: 0; }
+.skipped > summary { cursor: pointer; color: var(--text-2); }
+.skipped .notes { margin-top: 10px; }
+.tile { position: relative; }
+.tile:focus-visible .cover { outline: 2px solid var(--rule); outline-offset: 2px; }
+
+@media (max-width: 1180px) {
+  .srv-main.split.with-panel { grid-template-columns: minmax(0, 1fr) 380px; }
+}
+@media (max-width: 760px) {
+  .srv-main.split.with-panel { grid-template-columns: minmax(0, 1fr); }
+  .srv-main.split.with-panel .srv-scroll { display: none; }
+  .srv-scroll { padding: 16px 14px 40px; }
+}

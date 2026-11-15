@@ -1,0 +1,161 @@
+// Imagens e PDFs no servidor, sem navegador: a mesma interface do imaging.js do Admin (que
+// usa uma janela escondida do Electron), para a importação funcionar igual nos dois.
+//
+//  - Imagens (JPEG, PNG, WebP, AVIF, GIF, TIFF): sharp. O que o sharp não abre (BMP) tenta o
+//    desenho em canvas. Tudo sai como JPEG, com o maior lado limitado.
+//  - PDF: PDF.js lendo o arquivo por trechos (um PDF de 500 MB não vai inteiro para a
+//    memória) e desenhando a primeira página num canvas para servir de capa.
+//
+// Uma tarefa por vez: o servidor costuma ter pouca memória e as imagens podem ser grandes.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const TIMEOUT_MS = 90 * 1000;
+const RANGE = 256 * 1024;
+
+let sharpLib = null;
+function sharp() {
+  if (!sharpLib) {
+    sharpLib = require('sharp');
+    sharpLib.cache(false); // sem guardar imagens decodificadas entre uma capa e outra
+    sharpLib.concurrency(2);
+  }
+  return sharpLib;
+}
+
+class Imaging {
+  constructor() {
+    this.chain = Promise.resolve();
+    this.pdfjs = null;
+    this.pdfjsBase = null;
+  }
+
+  /** Uma tarefa por vez, com tempo limite (um arquivo estragado não pode travar a fila). */
+  _run(fn) {
+    const job = this.chain.then(() => {
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('A leitura da imagem demorou demais.'), { friendly: true })), TIMEOUT_MS); });
+      return Promise.race([fn(), timeout]).finally(() => clearTimeout(timer));
+    });
+    this.chain = job.catch(() => {});
+    return job;
+  }
+
+  async _canvasJpeg(input, maxSide, quality) {
+    const { loadImage, createCanvas } = require('@napi-rs/canvas');
+    const img = await loadImage(Buffer.isBuffer(input) ? input : fs.readFileSync(input));
+    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = createCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return { buffer: canvas.toBuffer('image/jpeg', Math.round(quality * 100)), width: w, height: h };
+  }
+
+  /**
+   * Imagem (caminho ou Buffer) → JPEG com o maior lado em até maxSide. Devolve
+   * { buffer, width, height } ou null se não for uma imagem que dê para abrir.
+   */
+  toJpeg(input, { maxSide = 1400, quality = 0.86 } = {}) {
+    return this._run(async () => {
+      try {
+        // rotate(): respeita a orientação da foto; flatten(): PNG transparente não fica preto no JPEG
+        const r = await sharp()(input, { failOn: 'none', limitInputPixels: 400e6 })
+          .rotate()
+          .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
+          .flatten({ background: '#ffffff' })
+          .jpeg({ quality: Math.round(quality * 100) })
+          .toBuffer({ resolveWithObject: true });
+        return { buffer: r.data, width: r.info.width, height: r.info.height };
+      } catch {
+        try { return await this._canvasJpeg(input, maxSide, quality); } catch { return null; }
+      }
+    });
+  }
+
+  /** Grava o JPEG em `out`. Devolve { width, height } ou null. */
+  async toJpegFile(input, out, opts) {
+    const r = await this.toJpeg(input, opts);
+    if (!r) return null;
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, r.buffer);
+    return { width: r.width, height: r.height };
+  }
+
+  async _pdfjs() {
+    if (!this.pdfjs) {
+      this.pdfjsBase = path.dirname(require.resolve('pdfjs-dist/package.json')).replace(/\\/g, '/');
+      this.pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    }
+    return this.pdfjs;
+  }
+
+  /**
+   * PDF: { pages, info, textPerPage (média de letras nas primeiras páginas), cover: { buffer,
+   * width, height } | null }. A primeira página desenhada vira a capa.
+   */
+  pdfInfo(file, { cover = true, maxSide = 1400, samplePages = 4 } = {}) {
+    return this._run(async () => {
+      const lib = await this._pdfjs();
+      const size = fs.statSync(file).size;
+      const fd = fs.openSync(file, 'r');
+      let closed = false;
+      // O PDF.js pede os trechos de que precisa; cada um é lido do disco na hora
+      class FileTransport extends lib.PDFDataRangeTransport {
+        requestDataRange(begin, end) {
+          if (closed) return;
+          const buf = Buffer.alloc(Math.max(0, Math.min(end, size) - begin));
+          fs.read(fd, buf, 0, buf.length, begin, (err, n) => { if (!err && !closed) this.onDataRange(begin, new Uint8Array(buf.buffer, buf.byteOffset, n)); });
+        }
+      }
+      const base = this.pdfjsBase;
+      const task = lib.getDocument({
+        range: new FileTransport(size, null), length: size, isEvalSupported: false, enableXfa: false, disableAutoFetch: true, disableStream: true, rangeChunkSize: RANGE,
+        cMapUrl: `${base}/cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}/standard_fonts/`, wasmUrl: `${base}/wasm/`, iccUrl: `${base}/iccs/`, verbosity: 0,
+      });
+      try {
+        const doc = await task.promise;
+        const meta = await doc.getMetadata().catch(() => null);
+        const info = {};
+        for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) if (meta?.info?.[k]) info[k] = String(meta.info[k]);
+        // Letras por página nas primeiras páginas (pula a capa): pouca letra = HQ/revista escaneada
+        let chars = 0;
+        let sampled = 0;
+        for (let i = Math.min(2, doc.numPages); i <= Math.min(doc.numPages, samplePages + 1); i++) {
+          const page = await doc.getPage(i);
+          const tc = await page.getTextContent();
+          chars += tc.items.reduce((n, it) => n + (it.str ? it.str.trim().length : 0), 0);
+          sampled++;
+        }
+        let coverOut = null;
+        if (cover) {
+          try {
+            const page = await doc.getPage(1);
+            const vp1 = page.getViewport({ scale: 1 });
+            const vp = page.getViewport({ scale: maxSide / Math.max(vp1.width, vp1.height) });
+            const cc = doc.canvasFactory.create(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+            cc.context.fillStyle = '#fff';
+            cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
+            await page.render({ canvas: cc.canvas, canvasContext: cc.context, viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
+            coverOut = { buffer: cc.canvas.toBuffer('image/jpeg', 86), width: cc.canvas.width, height: cc.canvas.height };
+            doc.canvasFactory.destroy(cc);
+          } catch { coverOut = null; } // a obra entra mesmo sem a capa desenhada
+        }
+        return { pages: doc.numPages, info, textPerPage: sampled ? Math.round(chars / sampled) : 0, cover: coverOut };
+      } finally {
+        closed = true;
+        await task.destroy().catch(() => {});
+        fs.close(fd, () => {});
+      }
+    });
+  }
+
+  destroy() { /* nada aberto entre uma tarefa e outra */ }
+}
+
+module.exports = { Imaging };

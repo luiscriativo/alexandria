@@ -1,16 +1,18 @@
-// Alexandria no servidor — interface (primeira versão: instalação, senha, HD e diagnóstico).
+// Alexandria no servidor — interface: entrada com senha, acervo e importação (catalog-views.js),
+// painel do HD, diagnóstico e configurações.
 import { api } from './api.js';
 import { h, clear, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { readerMark } from './shared/logos.js';
 import { meter, kvTable } from './shared/widgets.js';
 import { formatBytes, plural } from './shared/format.js';
+import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector } from './catalog-views.js';
 
 const root = document.getElementById('app');
 const MIN_PASSWORD = 8;
 
 const S = {
-  view: 'home',     // home | diag | settings
+  view: 'home',     // library | import | home | diag | settings
   info: null,       // versão, nome do servidor
   library: null,    // situação do HD (ver library-volume.js)
   online: true,     // a conexão de avisos com o servidor está de pé
@@ -108,7 +110,10 @@ function renderServerDown(error) {
 
 // ── Estrutura ────────────────────────────────────────────────────────────
 
-const NAV = [['home', 'Painel', 'home'], ['diag', 'Diagnóstico', 'stethoscope'], ['settings', 'Configurações', 'settings']];
+const NAV = [['library', 'Acervo', 'grid'], ['import', 'Importar', 'file-in'], ['home', 'Painel', 'home'], ['diag', 'Diagnóstico', 'stethoscope'], ['settings', 'Configurações', 'settings']];
+/** Telas com a lista à esquerda e a ficha à direita. */
+const SPLIT = new Set(['library', 'import']);
+let lastScanAt = 0;
 
 /** Como a situação do HD aparece: [cor, título curto para o topo]. */
 const HD_SHORT = {
@@ -120,13 +125,19 @@ const HD_SHORT = {
 function go(view) {
   S.view = view;
   renderShell();
+  // Abrir Importar já procura o que chegou na pasta entrada (no máximo uma vez por minuto)
+  if (view === 'import' && S.library?.state === 'ok' && !C.progress && Date.now() - lastScanAt > 60000) {
+    lastScanAt = Date.now();
+    api.importer.scan({});
+  }
 }
 
 function topBar() {
   const [led, label] = HD_SHORT[S.library?.state] || ['busy', 'Conferindo o HD…'];
   return h('header.srv-top',
     h('div.srv-brand', readerMark('app-mark'), h('span.name', 'ALEXANDRIA'), h('span.badge.outline', 'servidor')),
-    h('nav.srv-nav', { 'aria-label': 'Seções' }, NAV.map(([id, text, ic]) => h(`button${S.view === id ? '.on' : ''}`, { type: 'button', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) }, icon(ic), h('span', text)))),
+    h('nav.srv-nav', { 'aria-label': 'Seções' }, NAV.map(([id, text, ic]) => h(`button${S.view === id ? '.on' : ''}`, { type: 'button', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
+      icon(ic), h('span', text), id === 'import' && importCount() ? h('b.cnt', importCount() > 999 ? '999+' : String(importCount())) : null))),
     h('span.spacer'),
     h('button.srv-hd', { type: 'button', title: 'Situação da biblioteca no HD', onclick: () => go('home') }, h(`span.led.${led}`), h('span.label', label)),
     button('Sair', { iconName: 'log-out', kind: 'ghost', size: 'small', title: 'Encerrar a sessão neste navegador', onClick: logout }));
@@ -138,9 +149,45 @@ function bannersEl() {
   return host;
 }
 
-function renderShell() {
-  const view = S.view === 'diag' ? diagView() : S.view === 'settings' ? settingsView() : homeView();
-  clear(root, h('div.srv', topBar(), bannersEl(), h('main.srv-main', view)));
+/** A ficha da obra escolhida (painel à direita), com o botão de fechar. */
+function panelEl() {
+  const body = S.view === 'library' ? workInspector() : draftInspector();
+  if (!body) return null;
+  return h('aside.srv-panel', { 'aria-label': 'Ficha da obra' },
+    h('div.srv-panel-top', button('', { iconName: 'x', kind: 'ghost', size: 'small', title: 'Fechar a ficha', onClick: () => { if (S.view === 'library') C.selected = null; else C.impSelected = null; renderShell({ keepScroll: true }); } })),
+    body);
+}
+
+function mainEl() {
+  if (!SPLIT.has(S.view)) return h('main.srv-main', S.view === 'diag' ? diagView() : S.view === 'settings' ? settingsView() : homeView());
+  return h(`main.srv-main.split${hasPanel(S.view) ? '.with-panel' : ''}`, h('div.srv-scroll', S.view === 'library' ? libraryView() : importView()), panelEl());
+}
+
+/**
+ * Redesenha a tela. Opções (para não atrapalhar quem está usando a tela):
+ *   chrome      só o topo e os avisos
+ *   list        só a lista (a busca continua com o cursor onde estava)
+ *   keepPanel   a lista muda, a ficha aberta fica como está (com o campo em edição)
+ *   keepScroll  mantém a posição da lista
+ */
+function renderShell({ chrome = false, list = false, keepPanel = false, keepScroll = false } = {}) {
+  if (!S.entered) return;
+  if (chrome) { refreshChrome(); return; }
+  const scroll = root.querySelector('.srv-scroll');
+  const top = scroll ? scroll.scrollTop : 0;
+  const typing = document.activeElement?.closest?.('.cat-search') ? { start: document.activeElement.selectionStart } : null;
+  const main = root.querySelector('.srv-main');
+  if ((list || keepPanel) && scroll && main && SPLIT.has(S.view)) {
+    clear(scroll, S.view === 'library' ? libraryView() : importView());
+    main.classList.toggle('with-panel', hasPanel(S.view));
+    if (!keepPanel || !root.querySelector('.srv-panel')) { root.querySelector('.srv-panel')?.remove(); const p = panelEl(); if (p) main.append(p); }
+    refreshChrome();
+  } else {
+    clear(root, h('div.srv', topBar(), bannersEl(), mainEl()));
+  }
+  const next = root.querySelector('.srv-scroll');
+  if (next && (keepScroll || list || keepPanel)) next.scrollTop = top;
+  if (typing) { const input = root.querySelector('.cat-search input'); if (input) { input.focus(); try { input.setSelectionRange(typing.start, typing.start); } catch { /* campo sem seleção */ } } }
 }
 
 /** Atualiza só o topo e os avisos (sem refazer a tela que a pessoa está usando). */
@@ -261,8 +308,8 @@ function libraryCard(st) {
 }
 
 const STEPS = [
-  ['Instalação, senha e HD', 'Esta versão: confere que o servidor roda no seu Zima e que a biblioteca fica mesmo no HD.', true],
-  ['Catalogar no HD', 'Receber arquivos pela pasta entrada, montar a ficha de cada obra e guardar tudo no acervo.', false],
+  ['Instalação, senha e HD', 'O servidor roda no seu Zima e a biblioteca fica mesmo no HD.', true],
+  ['Catalogar no HD', 'Receber arquivos pela pasta entrada, conferir a ficha de cada obra e guardar no acervo. Trocar a capa, tratar obras repetidas e arrumar as pastas chegam a seguir.', true],
   ['Ler no navegador', 'A biblioteca com capas e séries, e o leitor de HQs, PDFs e livros.', false],
   ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor.', false],
   ['Telegram', 'Enviar ao canal só quando você pedir, e ver o que já está lá.', false],
@@ -361,12 +408,17 @@ async function enter() {
   S.online = true;
   api.events.start();
   renderShell();
-  const [info, library] = await Promise.all([api.info(), api.library.status()]);
+  const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport()]);
   if (!S.entered) return;
   if (info && !info.error) S.info = info;
   if (library?.state) S.library = library;
+  // Com a biblioteca pronta, a porta de entrada é o acervo; senão, o Painel (onde se resolve o HD)
+  if (S.library?.state === 'ok') S.view = 'library';
   renderShell();
 }
+
+setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.library?.state === 'ok' });
+wireCatalogEvents(() => (S.entered ? S.view : null));
 
 api.on('library:status', (st) => {
   if (!S.entered) return;
@@ -374,6 +426,10 @@ api.on('library:status', (st) => {
   S.library = st;
   // No Painel a tela acompanha o HD; nas outras, só o indicador do topo
   if (S.view === 'home' && !document.querySelector('.modal-backdrop, dialog[open]')) renderShell(); else refreshChrome();
+  // A biblioteca ligou ou desligou: o acervo e a importação mudam junto
+  if (before !== st.state && (before === 'ok' || st.state === 'ok')) {
+    Promise.all([loadCatalog(), loadImport()]).then(() => { if (S.entered && SPLIT.has(S.view) && !document.querySelector('.modal-backdrop')) renderShell({ keepScroll: true }); });
+  }
   if (before && before !== st.state) {
     if (st.state === 'ok') toast('success', 'O HD da biblioteca está ligado.');
     else if (before === 'ok') toast('error', 'O HD da biblioteca saiu do ar. Nada será gravado até ele voltar.');

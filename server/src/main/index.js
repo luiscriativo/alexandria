@@ -55,7 +55,7 @@ async function main() {
   dropPrivileges(configDir);
   fs.mkdirSync(configDir, { recursive: true });
 
-  const core = new ServerCore({ appName: 'Alexandria', version: pkg.version, configDir, libraryDir });
+  const core = new ServerCore({ appName: 'Alexandria', version: pkg.version, configDir, libraryDir, log });
   core.init();
   const auth = new Auth({ file: path.join(configDir, 'auth.json') });
   if (process.env.ALEXANDRIA_REDEFINIR_SENHA === '1') {

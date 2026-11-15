@@ -124,7 +124,18 @@ flowchart LR
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD e o diagnóstico. O cadastro, a leitura, o Claude e o Telegram chegam nas próximas versões.
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico e o **cadastro**: você coloca os arquivos na pasta `entrada/` da biblioteca, o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin), você confere em **Importar** e clica em **Guardar no acervo**. A leitura, o Claude e o Telegram chegam nas próximas versões.
+
+**Como o acervo fica no HD.** Cada obra ganha uma pasta legível, navegável sem o app:
+
+```
+acervo/HQs/Tex/Tex nº 012 - O Vale da Morte (1975)/
+    Tex nº 012 - O Vale da Morte (1975).cbr     o arquivo (movido da entrada, sem gastar espaço a mais)
+    capa.jpg · capa-p.jpg                       a capa e a miniatura
+    obra.json                                   a ficha da obra
+```
+
+O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e uma cópia do catálogo (`catalogo.json`, com cópias diárias). Um lado refaz o outro: **Conferir com o HD**, no Acervo, remonta o catálogo pelas fichas, reencontra pastas movidas à mão e marca obras cujo arquivo sumiu. Tirar uma obra do acervo move a pasta para `lixeira/`, onde fica 30 dias.
 
 **Como a biblioteca fica protegida.** Se o HD estiver desligado, a pasta que o Docker liga ao app continua existindo — vazia, no disco do sistema. Para nunca gravar nela por engano, a biblioteca tem uma **marca** (o arquivo `.alexandria-volume`, com um código que também fica nas configurações): o app só grava quando encontra a marca certa. Sem ela, espera e avisa.
 
@@ -196,14 +207,14 @@ npm run admin        # ou: npm run reader
 ```
 alexandria/
 ├── shared/               código comum (copiado para cada app por scripts/sync-shared.js)
-│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), formatos e arquivos compactados (CBZ/CBR/CB7/CBT), atualização
-│   └── renderer/         visual de arquivo (base.css, archive.css, fontes), marcas dos apps, login, diagnóstico, peças (capa, código de barras), foliate-js
-├── admin/src/main/       importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), Claude, capas, imagens/PDF (janela escondida), fila, catálogo
+│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), junção de catálogos, formatos e arquivos compactados (CBZ/CBR/CB7/CBT), importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), capas, obras repetidas, atualização
+│   └── renderer/         visual de arquivo (base.css, archive.css, catalog.css, fontes), marcas dos apps, login, diagnóstico, ficha de metadados, peças (capa, código de barras), foliate-js
+├── admin/src/main/       sessão de importação, Claude, imagens/PDF (janela escondida), fila de envio, catálogo do canal
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
-├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), ponte com a interface, diagnóstico
-├── server/src/web/       interface no navegador (primeiro acesso, painel do HD, diagnóstico, configurações)
+├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, diagnóstico
+├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, painel do HD, diagnóstico, configurações)
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release
 ```

@@ -31,3 +31,20 @@ jobs:
       - run: npm ci && npm ci --prefix reader && npm ci --prefix admin && npm ci --prefix server
       - run: npm run check
       - run: npm test
+
+  # A imagem do servidor é construída a cada push (sem publicar): as bibliotecas de imagem e de
+  # PDF têm binários por sistema, e é aqui que se descobre se a imagem para Linux continua de pé.
+  server-image:
+    name: Imagem do servidor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f server/Dockerfile -t alexandria-server:ci .
+      - name: A imagem liga e as bibliotecas carregam
+        run: |
+          docker run --rm alexandria-server:ci node -e "require('sharp'); require('@napi-rs/canvas'); import('pdfjs-dist/legacy/build/pdf.mjs').then(() => console.log('bibliotecas ok'))"
+          docker run -d --name alx -p 8484:8484 alexandria-server:ci
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:8484/api/health && break; sleep 1; done
+          curl -fs http://127.0.0.1:8484/api/health
+          docker logs alx
+          docker rm -f alx

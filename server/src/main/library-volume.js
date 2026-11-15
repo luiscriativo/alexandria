@@ -27,8 +27,10 @@ const { writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError } = require('./shared/errors');
 
 const MARKER = '.alexandria-volume';
-/** Pastas da biblioteca: obras cadastradas, arquivos chegando, apagadas há pouco e temporários. */
-const SUBDIRS = ['acervo', 'entrada', 'lixeira', '.tmp'];
+/** Pastas da biblioteca: obras cadastradas, arquivos chegando, apagadas há pouco, capas das obras ainda em revisão e temporários. */
+const SUBDIRS = ['acervo', 'entrada', 'lixeira', '.rascunhos', '.tmp'];
+/** O que é do Alexandria na raiz da biblioteca (não conta como "itens de fora"). */
+const OWN = new Set([MARKER, ...SUBDIRS, 'catalogo.json', 'catalogo.bak']);
 const WRITABLE_STATES = new Set(['ok']);
 
 /** "\040" → espaço etc. (como o Linux escreve caminhos em /proc/self/mountinfo). */
@@ -146,7 +148,7 @@ class LibraryVolume extends EventEmitter {
     let marker;
     try {
       marker = this._readMarker();
-      st.items = fs.readdirSync(this.dir).filter((n) => n !== MARKER && !SUBDIRS.includes(n)).length;
+      st.items = fs.readdirSync(this.dir).filter((n) => !OWN.has(n)).length;
     } catch (err) {
       st.error = friendlyError(err);
       return this._publish(st);

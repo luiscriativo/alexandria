@@ -25,5 +25,14 @@
     "dev": "node -e \"for (const d of ['config','biblioteca']) require('fs').mkdirSync('../demo-data/server/'+d,{recursive:true})\" && node src/main/index.js --config=../demo-data/server/config --biblioteca=../demo-data/server/biblioteca",
     "pretest": "npm run sync",
     "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.1.1",
+    "7z-wasm": "^1.2.0",
+    "node-unrar-js": "^2.0.2",
+    "pdfjs-dist": "^6.4.299",
+    "sharp": "^0.35.5",
+    "yauzl": "^3.4.0",
+    "zod": "^4.6.7"
   }
 }

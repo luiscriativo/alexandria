@@ -146,6 +146,7 @@ class WebServer {
     let url;
     try { url = new URL(req.url, 'http://alexandria'); } catch { res.writeHead(400); res.end(); return; }
     const p = url.pathname;
+    if (p.startsWith('/media/')) return this._media(req, res, url);
     if (!p.startsWith('/api/')) return this._static(req, res, p);
     if (p === '/api/health') return this._json(res, 200, { ok: true });
 
@@ -229,6 +230,27 @@ class WebServer {
     for (const [res, token] of this.clients) {
       if (!this.auth.check(token)) { try { res.end(); } catch { /* já fechou */ } this.clients.delete(res); }
     }
+  }
+
+  // ── Imagens do acervo (capas) ────────────────────────────────────────────
+
+  /** /media/<obra|rascunho>/<id>/capa[?p=1] — só com a sessão; o núcleo diz qual arquivo é. */
+  _media(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
+    if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
+    const [, , kind, rawId, what] = url.pathname.split('/');
+    let file = null;
+    try { if (what === 'capa') file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' }); } catch { file = null; }
+    let stat = null;
+    try { stat = file ? fs.statSync(file) : null; } catch { stat = null; }
+    if (!stat || !stat.isFile()) { res.writeHead(404, this._headers()); res.end(); return; }
+    const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
+    // A capa pode ser trocada: o navegador guarda, mas confere se mudou antes de reusar
+    const headers = this._headers({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', ETag: etag });
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
   }
 
   // ── Arquivos da interface ────────────────────────────────────────────────

@@ -17,8 +17,13 @@ const { EventEmitter } = require('events');
 const { SettingsStore } = require('./shared/store');
 const { friendlyError, isCancel, userError } = require('./shared/errors');
 const { formatBytes } = require('./shared/format');
+const md = require('./shared/metadata');
+const wm = require('./shared/work-meta');
 const { SecretBox } = require('./secret-box');
 const { LibraryVolume } = require('./library-volume');
+const { LibraryStore } = require('./library-store');
+const { Inbox } = require('./inbox');
+const { Imaging } = require('./imaging');
 
 const GB = 1024 ** 3;
 
@@ -57,19 +62,52 @@ class ServerCore extends EventEmitter {
       setId: (id) => this.settings.set({ libraryId: id || null }),
       ...(this.o.volume || {}),
     });
-    this.library.on('status', (st) => { this._useLibraryTmp(st); this.send('library:status', st); });
+    this.imaging = this.o.imaging || new Imaging();
+    this.store = new LibraryStore({ library: this.library, configDir: this.configDir, imaging: this.imaging, log: (m) => this.log(m), ...(this.o.store || {}) });
+    this.inbox = new Inbox({ library: this.library, store: this.store, imaging: this.imaging, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.inbox || {}) });
+    this.library.on('status', (st) => { this._useLibraryTmp(st); this._onLibrary(st); this.send('library:status', st); });
+    // Avisos pequenos: a interface guarda a lista e recebe só o que mudou (o acervo pode ter milhares de obras)
+    this.store.on('reconciled', (r) => { this.send('catalog:reconciled', r); if (r.adopted || r.moved || r.missing) this.send('catalog:reload', null); });
+    this.inbox.on('state', (s) => this.send('import:state', s));
+    this.inbox.on('progress', (p) => this.send('import:progress', p));
+    this.inbox.on('draft', (d) => this.send('import:draft', d));
+    this.inbox.on('saved', (x) => { this.send('import:saved', { draftId: x.draftId }); this.send('work:saved', x.work); });
     this.registerHandlers();
   }
+
+  log(msg) { (this.o.log || (() => {}))(msg); }
 
   start() {
     const st = this.library.inspect();
     if (st.state === 'ok') this.library.prepare();
     this._useLibraryTmp(st);
+    this._onLibrary(st);
     this.library.watch();
     return st;
   }
 
-  shutdown() { this.library?.stop(); }
+  /** A biblioteca ligou (ou trocou): abre o acervo e a lista de importação e confere com o HD em segundo plano. */
+  _onLibrary(st) {
+    if (st.state !== 'ok' && st.state !== 'readonly') return;
+    if (this.store.loaded && this.store.libraryId === st.id) return;
+    try {
+      this.store.load();
+      this.inbox.load();
+    } catch (err) { this.log(`não foi possível abrir o acervo: ${friendlyError(err)}`); return; }
+    this.send('catalog:reload', null);
+    if (st.state === 'ok') {
+      const purged = this.store.purgeTrash();
+      if (purged) this.log(`lixeira: ${purged} ${purged === 1 ? 'item apagado' : 'itens apagados'} (mais de 30 dias)`);
+      this.store.reconcile().then((r) => { if (r.adopted || r.moved || r.missing || r.incomplete) this.log(`acervo conferido: ${JSON.stringify(r)}`); }).catch((err) => this.log(`conferência do acervo falhou: ${friendlyError(err)}`));
+    }
+  }
+
+  shutdown() {
+    this.library?.stop();
+    this.inbox?.stop();
+    this.inbox?.flush();
+    this.store?.flush();
+  }
 
   /**
    * Os temporários do app (extrações, capas em preparo) vão para dentro da biblioteca, no
@@ -129,10 +167,57 @@ class ServerCore extends EventEmitter {
     this.handle('library:adopt', (opts) => ({ ok: true, status: this._afterLibraryChange(lib.adopt(opts || {})) }));
     this.handle('library:forget', () => ({ ok: true, status: lib.forget() }));
     this.handle('library:repair', () => ({ ok: true, status: this._afterLibraryChange(lib.repair()) }));
+
+    // Acervo
+    const store = this.store;
+    this.handle('catalog:get', () => ({ ok: true, loaded: store.loaded, ...store.publicCatalog() }));
+    this.handle('catalog:reconcile', async () => ({ ok: true, report: await store.reconcile() }));
+    this.handle('work:update', (id, patch) => {
+      const work = store.updateWork(id, wm.cleanMeta(patch, store.works), { source: 'manual' });
+      this.send('work:saved', work);
+      return { ok: true, work };
+    });
+    this.handle('work:trash', (id) => {
+      const r = store.trashWork(id);
+      this.send('work:removed', { id });
+      return { ok: true, trashed: r.trashed };
+    });
+    this.handle('meta:lookup', async (query) => {
+      const r = await md.lookup(query || {});
+      if (!r.results.length && r.errors.length === 2) throw userError(`As bases de livros não responderam (${r.errors.join('; ')}).`, 'OFFLINE');
+      return { ok: true, results: r.results, errors: r.errors };
+    });
+
+    // Importação pela pasta entrada
+    const inbox = this.inbox;
+    this.handle('import:state', () => inbox.publicState());
+    this.handle('import:scan', async (opts) => ({ ok: true, state: await inbox.scan(opts || {}) }));
+    this.handle('import:stop', () => { inbox.stop(); return { ok: true }; });
+    this.handle('import:update', (id, patch) => ({ ok: true, draft: inbox.update(id, patch) }));
+    this.handle('import:bulk', (ids, patch) => ({ ok: true, state: inbox.bulk(ids, patch) }));
+    this.handle('import:remove', (ids) => ({ ok: true, state: inbox.remove(Array.isArray(ids) ? ids : [ids]) }));
+    this.handle('import:setCover', async (id, source) => ({ ok: true, draft: await inbox.setCover(id, source) }));
+    this.handle('import:commit', (ids) => inbox.commit(ids));
+  }
+
+  /**
+   * Arquivo de uma imagem pedida pela interface: /media/obra/<id>/capa (mini = miniatura da
+   * grade) ou /media/rascunho/<id>/capa. Devolve o caminho no disco ou null.
+   */
+  mediaFile(kind, id, { mini = false } = {}) {
+    if (kind === 'obra') {
+      const w = this.store.getWork(id);
+      if (!w?.local?.cover) return null;
+      const name = mini && w.local.thumb ? w.local.thumb : w.local.cover;
+      return path.join(this.store.dirOf(w), name);
+    }
+    if (kind === 'rascunho') return this.inbox.drafts.find((d) => d.id === id)?.cover?.file || null;
+    return null;
   }
 
   _afterLibraryChange(st) {
     if (st.state === 'ok') this.library.prepare();
+    this._onLibrary(st);
     return st;
   }
 
