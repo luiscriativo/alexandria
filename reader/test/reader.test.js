@@ -1,14 +1,15 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { CatalogManager } = require('../src/main/catalog-manager');
 const { ProgressStore } = require('../src/main/progress-store');
 const { ReadingCache, DownloadQueue, downloadName, safeName, publicItem, asFormat } = require('../src/main/library');
 const { serializeCatalog } = require('../src/main/shared/catalog');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-reader-'));
+// Pastas na Temp que somem no fim do arquivo de teste (scripts/test-tmp.js)
+const tmp = () => tmpDir('alexandria-reader-');
 const now = new Date().toISOString();
 const catalog = (titles) => ({ schemaVersion: 1, revision: 1, updatedAt: now, works: titles.map((t, i) => ({ id: `w${i}`, kind: 'book', format: 'epub', title: t, addedAt: now, updatedAt: now })) });
 

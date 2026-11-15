@@ -1,15 +1,16 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { findDuplicates, sameWork } = require('../src/main/duplicates');
 const { CatalogStore } = require('../src/main/catalog-store');
 const { UploadQueue } = require('../src/main/upload-queue');
 const { parseCatalog } = require('../src/main/shared/catalog');
 const { referencedMessageIds } = require('../src/main/shared/catalog-view');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'alexandria-dup-'));
+// Pastas na Temp que somem no fim do arquivo de teste (scripts/test-tmp.js)
+const tmp = () => tmpDir('alexandria-dup-');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 4000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('tempo esgotado'); await wait(10); } };
 
