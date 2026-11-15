@@ -12,6 +12,8 @@
 //  - Obra repetida (shared/duplicates.js, o mesmo critério do Admin): outra versão no mesmo
 //    formato pede a sua escolha; outro formato entra na mesma obra, como mais um arquivo.
 //  - O que você arrasta para a página é gravado aqui mesmo, na entrada (upload).
+//  - Obra que já está no canal do Telegram (e não no HD): "é a mesma obra" guarda o arquivo
+//    no HD ligado à obra do canal, com a ficha de lá, em vez de criar outra.
 'use strict';
 
 const fs = require('fs');
@@ -59,10 +61,29 @@ class Inbox extends EventEmitter {
     this.scannedAt = null;
     this.complete = new Set(); // arquivos recebidos pelo navegador: já chegaram inteiros, não precisam esperar
     this.seriesNotes = [];     // descrições de séries novas trazidas pelo Claude: entram quando a obra é guardada
+    this.channelWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
   }
 
   /** As obras do acervo no formato que a comparação de repetidas espera. */
   _works() { return this.store.works.map(asSlots); }
+
+  /** Obras repetidas: contra o acervo, contra a própria lista e contra o que só existe no canal do Telegram. */
+  _dups() {
+    const remote = this.channelWorks() || [];
+    const dups = duplicates.findDuplicates(this.drafts, remote.length ? [...this._works(), ...remote] : this._works());
+    if (!remote.length) return dups;
+    const byId = new Map(remote.map((r) => [r.id, r]));
+    for (const d of this.drafts) {
+      const m = dups.get(d.id);
+      const r = m?.workId && byId.get(m.workId);
+      if (!r) continue;
+      // Já está no canal: ou é a mesma obra (entra no HD ligada à do canal), ou é outra. O mesmo
+      // arquivo é a mesma obra sem perguntar; parecida (outro arquivo, outro formato) espera a escolha.
+      const resolution = ['link', 'new'].includes(d.resolution) ? d.resolution : m.type === 'same' ? 'link' : null;
+      dups.set(d.id, { ...m, channel: true, channelWork: r, resolution, action: resolution || 'ask', promote: false });
+    }
+    return dups;
+  }
 
   get dir() { return path.join(this.library.dir, 'entrada'); }
   get coverDir() { return path.join(this.library.dir, '.rascunhos', 'capas'); }
@@ -76,14 +97,14 @@ class Inbox extends EventEmitter {
       ...d, edited: [...(this.edited.get(d.id) || [])],
       rel: relTo(this.dir, d.path),
       duplicateOf: m ? {
-        type: m.type, action: m.action, title: m.title, workId: m.workId || null, draftId: m.draftId || null, promote: !!m.promote, slot: m.slot || null,
+        type: m.type, action: m.action, title: m.title, channel: !!m.channel, workId: m.workId || null, draftId: m.draftId || null, promote: !!m.promote, slot: m.slot || null,
         existing: m.existing ? { format: m.existing.format, size: m.existing.size || 0, pages: m.existing.pages || 0, name: m.existing.name || '' } : null,
       } : null,
     };
   }
 
   publicState() {
-    const dups = duplicates.findDuplicates(this.drafts, this._works());
+    const dups = this._dups();
     return {
       available: this.library.current().state === 'ok',
       folder: this.dir,
@@ -268,7 +289,7 @@ class Inbox extends EventEmitter {
     this.edited.set(id, edited);
     delete d.saveError;
     this._scheduleSave();
-    return this._public(d, duplicates.findDuplicates(this.drafts, this._works()));
+    return this._public(d, this._dups());
   }
 
   /**
@@ -278,8 +299,15 @@ class Inbox extends EventEmitter {
    */
   resolve(id, resolution) {
     const d = this._draft(id);
-    const m = duplicates.findDuplicates(this.drafts, this._works()).get(id);
+    const m = this._dups().get(id);
     if (!m) return this.publicState();
+    if (m.channel) {
+      if (!['link', 'new'].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
+      d.resolution = resolution;
+      this._scheduleSave();
+      this._emitState();
+      return this.publicState();
+    }
     if (!duplicates.RESOLUTIONS[m.type].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
     if (m.type === 'version' && resolution === 'keep') return this.remove([d.id]);
     if (m.type === 'version' && resolution === 'replace' && m.draftId) {
@@ -289,7 +317,7 @@ class Inbox extends EventEmitter {
     }
     if (resolution === 'primary' && m.draftId) {
       // Dois formatos novos da mesma obra: este passa a ser o principal e o outro vai como formato extra
-      const all = duplicates.findDuplicates(this.drafts, this._works());
+      const all = this._dups();
       for (const x of this.drafts) if (x.id === m.draftId || [m.draftId, d.id].includes(all.get(x.id)?.draftId)) delete x.primary;
       d.primary = true;
       delete d.resolution;
@@ -421,13 +449,14 @@ class Inbox extends EventEmitter {
       const pick = new Set(ids || []);
       const chosen = this.drafts.filter((d) => (!pick.size || pick.has(d.id)) && !d.error && d.format);
       if (!chosen.length) throw userError('Nenhuma obra pronta para guardar.', 'EMPTY');
-      const dups = duplicates.findDuplicates(this.drafts, this._works());
+      const dups = this._dups();
       const actionOf = (d) => dups.get(d.id)?.action || 'new';
-      const out = { saved: 0, extras: 0, replaced: 0, same: [], ask: [], waiting: [], failed: [] };
+      const out = { saved: 0, linked: 0, extras: 0, replaced: 0, same: [], ask: [], waiting: [], failed: [] };
       // O mesmo arquivo já está no acervo (ou veio duas vezes): fica na entrada. Falta escolher: espera
       out.same = chosen.filter((d) => actionOf(d) === 'skip').map((d) => d.name);
       out.ask = chosen.filter((d) => actionOf(d) === 'ask').map((d) => d.name);
-      const go = chosen.filter((d) => actionOf(d) === 'new');
+      // 'link': a obra já está no canal do Telegram — entra no HD com o código e a ficha de lá
+      const go = chosen.filter((d) => ['new', 'link'].includes(actionOf(d)));
       const goIds = new Set(go.map((d) => d.id));
       const extraAll = chosen.filter((d) => ['alternate', 'replace'].includes(actionOf(d)));
       // Outro formato de uma obra que também está na lista só vai junto com ela
@@ -446,7 +475,12 @@ class Inbox extends EventEmitter {
           try {
             let work;
             const m = dups.get(d.id);
-            if (!m || m.action === 'new') {
+            if (m?.action === 'link') {
+              work = await this.store.addFromDraft(d, { signal: ac.signal, id: m.workId, work: m.channelWork });
+              newWorkOf.set(d.id, work.id);
+              out.linked++;
+              this.emit('linked', work);
+            } else if (!m || m.action === 'new') {
               work = await this.store.addFromDraft(d, { signal: ac.signal });
               newWorkOf.set(d.id, work.id);
               out.saved++;

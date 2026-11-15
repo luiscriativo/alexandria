@@ -120,11 +120,11 @@ flowchart LR
 - **macOS:** os apps não são notarizados → clique com o botão direito → **Abrir**.
 - No Admin: credenciais → login (QR code pelo celular) → canal. Em **Configurações › Telegram**, gere o arquivo `configuracao.alexandria`; no Alexandria, use **Usar arquivo de configuração** e entre com uma conta que participa do canal.
 
-## 🖥️ Alexandria no servidor (ZimaOS) — em construção
+## 🖥️ Alexandria no servidor (ZimaOS)
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo**, a **biblioteca com o leitor** e a **pesquisa com o Claude**. O Telegram chega na próxima versão.
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo**, a **biblioteca com o leitor**, a **pesquisa com o Claude** e o **Telegram opcional**.
 
 - **Trazer os arquivos:** arraste arquivos ou pastas para a tela **Importar** (são enviados para a pasta `entrada/` da biblioteca) ou, se já estão no HD do servidor, mova-os para `entrada/` — instantâneo e sem gastar espaço.
 - **Conferir:** o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin). Dá para editar campo a campo ou várias de uma vez, buscar no Google Books e na Open Library e trocar a capa por uma imagem sua.
@@ -142,6 +142,14 @@ Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, o
 
 O código vale por um ano, fica criptografado em `/config` e só é entregue ao Claude Code na hora de cada pesquisa. A tela traz o passo a passo completo; o Diagnóstico mostra a situação do login.
 
+**Telegram (opcional).** O acervo fica no HD e funciona sem o Telegram. Ligando a sua conta em **Configurações › Telegram** (com o arquivo `configuracao.alexandria` do Admin, ou com o `api_id`/`api_hash`, e depois o QR code), o servidor passa a enxergar o seu canal:
+
+- **Nada vai para o canal sozinho.** No Acervo, **Enviar ao Telegram** manda a capa, a ficha e o arquivo das obras que você marcar; o andamento aparece na tela e dá para cancelar.
+- **Cada obra mostra a situação:** só no HD, enviando, no Telegram, *mudou aqui* (botão **Atualizar no Telegram**) ou *mudou no canal* por outro app (botão **Usar os dados do canal**).
+- **O que só está no canal** (enviado pelo Admin, por exemplo) aparece em **Só no Telegram**, no Acervo e na Biblioteca, e pode ser **trazido para o HD** — arquivo, capa e ficha.
+- **Na importação**, se a obra já está no canal, **É a mesma obra** guarda o arquivo no HD ligado a ela, sem duplicar nem reenviar.
+- O **Admin de desktop continua valendo** no mesmo canal: os dois juntam as mudanças do catálogo obra por obra, e só perguntam quando o mesmo campo da mesma obra mudou dos dois lados. Uma obra do HD e uma do canal são a mesma quando têm o mesmo código.
+
 **Como o acervo fica no HD.** Cada obra ganha uma pasta legível, navegável sem o app:
 
 ```
@@ -157,7 +165,7 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 
 | Pasta no container | O que guarda | Onde ligar no Zima |
 |---|---|---|
-| `/config` | senha, logins, configurações, progresso de leitura e as páginas das últimas HQs abertas (pequena) | `/DATA/AppData/alexandria/config` |
+| `/config` | senha, logins (Claude, Telegram), configurações, progresso de leitura, a cópia de trabalho do catálogo do canal, a fila de envio e as páginas das últimas HQs abertas (pequena) | `/DATA/AppData/alexandria/config` |
 | `/biblioteca` | obras, capas e fichas: `acervo/`, `entrada/`, `lixeira/` | uma pasta do **HD externo** |
 
 **Instalar no ZimaOS**
@@ -225,14 +233,14 @@ npm run admin        # ou: npm run reader
 ```
 alexandria/
 ├── shared/               código comum (copiado para cada app por scripts/sync-shared.js)
-│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), junção de catálogos, formatos e arquivos compactados (CBZ/CBR/CB7/CBT), importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), capas, obras repetidas, pesquisa com o Claude Code e revisão em lotes, atualização
+│   ├── main/             Telegram (GramJS), streaming local, catálogo e formato (zod), junção de catálogos, formatos e arquivos compactados (CBZ/CBR/CB7/CBT), importador, metadados (ComicInfo, OPF, FB2, MOBI, PDF, Google Books, Open Library), capas, obras repetidas, pesquisa com o Claude Code e revisão em lotes, cópia de trabalho do catálogo com publicação conferida, fila de envio, atualização
 │   └── renderer/         visual de arquivo (base.css, archive.css, catalog.css, fontes), marcas dos apps, login, diagnóstico, ficha de metadados, peças (capa, código de barras), foliate-js
-├── admin/src/main/       sessão de importação, imagens/PDF (janela escondida), fila de envio, catálogo do canal
+├── admin/src/main/       sessão de importação, imagens/PDF (janela escondida), limpeza do canal
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
-├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), Claude (login por código, pesquisa e revisão em lotes), diagnóstico
-├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, painel do HD, diagnóstico, configurações)
+├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), Claude (login por código, pesquisa e revisão em lotes), Telegram (conta e canal, envio pelo botão, situação de cada obra, trazer do canal), diagnóstico
+├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, Telegram, painel do HD, diagnóstico, configurações)
 ├── server/src/web/ler/   biblioteca e leitor no navegador: a ponte com o servidor; as telas são as de reader/src/renderer, copiadas pelo sync
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release

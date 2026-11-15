@@ -56,6 +56,7 @@ const LocalRef = z.object({
   thumb: z.string().nullable().default(null),
   coverWidth: z.number().int().nonnegative().default(0),
   coverHeight: z.number().int().nonnegative().default(0),
+  coverAt: z.string().default(''), // quando a capa foi trocada pela última vez (para saber se mudou desde o envio ao canal)
   alternates: z.array(LocalAlt).max(8).default([]),
 });
 
@@ -233,9 +234,10 @@ class LibraryStore extends EventEmitter {
   _source(d) {
     if (!this.data) throw userError('O acervo ainda não foi aberto. Confira a biblioteca no Painel.', 'NO_CATALOG');
     this.library.assertWritable();
-    const entrada = path.join(this.root, 'entrada');
+    // Os arquivos chegam pela pasta entrada; os trazidos do canal, pelos temporários da biblioteca
+    const base = path.join(this.root, d.fromChannel ? '.tmp' : 'entrada');
     const src = path.resolve(d.path);
-    if (!isInside(src, entrada)) throw userError('Este arquivo não está na pasta entrada da biblioteca.', 'OUTSIDE');
+    if (!isInside(src, base)) throw userError('Este arquivo não está na pasta entrada da biblioteca.', 'OUTSIDE');
     if (!fs.existsSync(src)) throw userError('O arquivo saiu da pasta entrada (foi movido ou apagado).', 'GONE');
     if (d.error || !d.format) throw userError(d.error || 'Este arquivo não pôde ser lido.', 'BAD_DRAFT');
     return src;
@@ -258,7 +260,7 @@ class LibraryStore extends EventEmitter {
       this._toTrash(src);
     } else {
       await moveFile(src, dest);
-      pruneEmptyDirs(path.dirname(src), path.join(this.root, 'entrada'));
+      pruneEmptyDirs(path.dirname(src), path.join(this.root, d.fromChannel ? '.tmp' : 'entrada'));
     }
     return fs.statSync(dest).size;
   }
@@ -267,11 +269,17 @@ class LibraryStore extends EventEmitter {
    * Leva uma obra da pasta entrada para o acervo: cria a pasta, grava a capa e a ficha e move
    * o arquivo (pasta de imagens vira um CBZ; a pasta original vai para a lixeira). Devolve a obra.
    */
-  async addFromDraft(d, { signal, onProgress } = {}) {
+  /**
+   * id / work: para uma obra que já existe no canal do Telegram (trazida de lá, ou "é a mesma
+   * obra" na importação) — entra com o mesmo código e com a ficha que está no canal.
+   */
+  async addFromDraft(d, { signal, onProgress, id = null, work: given = null } = {}) {
     const src = this._source(d);
+    if (id && this.getWork(id)) throw userError('Esta obra já está no acervo.', 'EXISTS');
 
     const now = nowIso();
-    const v = validateWork({ ...workFromDraft(d), id: newId(), addedAt: now, updatedAt: now });
+    const fields = given ? { ...given, format: d.format, pages: d.pages || given.pages || 0, cover: null, file: null, alternates: [], sourceName: d.name || given.sourceName || '', fingerprint: d.fingerprint || given.fingerprint || '' } : workFromDraft(d);
+    const v = validateWork({ ...fields, id: id || newId(), addedAt: now, updatedAt: now });
     if (!v.ok) throw userError(`Não foi possível guardar: ${v.error}`, 'INVALID');
     const work = v.work;
 
@@ -330,7 +338,7 @@ class LibraryStore extends EventEmitter {
     const dir = this.dirOf(w);
     if (input == null) {
       for (const n of [COVER, THUMB]) fs.rmSync(path.join(dir, n), { force: true });
-      return this._put(w, { local: { ...w.local, cover: null, thumb: null, coverWidth: 0, coverHeight: 0 } });
+      return this._put(w, { local: { ...w.local, cover: null, thumb: null, coverWidth: 0, coverHeight: 0, coverAt: nowIso() } });
     }
     // Primeiro num arquivo ao lado: se a imagem não abrir, a capa atual continua inteira
     const fresh = path.join(dir, 'capa.nova.jpg');
@@ -339,7 +347,7 @@ class LibraryStore extends EventEmitter {
     if (!dims) { fs.rmSync(fresh, { force: true }); throw userError('Esta imagem não pôde ser lida. Tente um JPG ou PNG.', 'BAD_IMAGE'); }
     fs.renameSync(fresh, path.join(dir, COVER));
     const t = await this.imaging.toJpegFile(path.join(dir, COVER), path.join(dir, THUMB), { maxSide: 420, quality: 0.8 }).catch(() => null);
-    return this._put(w, { local: { ...w.local, cover: COVER, thumb: t ? THUMB : null, coverWidth: dims.width, coverHeight: dims.height } });
+    return this._put(w, { local: { ...w.local, cover: COVER, thumb: t ? THUMB : null, coverWidth: dims.width, coverHeight: dims.height, coverAt: nowIso() } });
   }
 
   /** Arquivo de um formato da obra: 'main' (o principal) ou o formato de um dos outros. */

@@ -42,7 +42,7 @@ jobs:
       - run: docker build -f server/Dockerfile -t alexandria-server:ci .
       - name: A imagem liga e as bibliotecas carregam
         run: |
-          docker run --rm alexandria-server:ci node -e "require('sharp'); require('@napi-rs/canvas'); import('pdfjs-dist/legacy/build/pdf.mjs').then(() => console.log('bibliotecas ok'))"
+          docker run --rm alexandria-server:ci node -e "require('sharp'); require('@napi-rs/canvas'); require('telegram'); require('qrcode'); import('pdfjs-dist/legacy/build/pdf.mjs').then(() => console.log('bibliotecas ok'))"
           # O Claude Code está na imagem e roda como um usuário comum, sem pasta pessoal gravável
           docker run --rm alexandria-server:ci claude --version
           docker run --rm --user 1000:1000 -e HOME=/tmp/casa alexandria-server:ci claude --version

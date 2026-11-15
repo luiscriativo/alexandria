@@ -71,6 +71,19 @@ body { margin: 0; }
 .set-card .form { max-width: 380px; }
 .set-card p { margin: 0; color: var(--text-2); line-height: 1.55; max-width: 66ch; }
 
+/* ── Telegram ── */
+.tg-badge { max-width: 100%; }
+.tile-status { display: flex; flex-wrap: wrap; gap: 4px; }
+.tile-status:empty, .tg-slot:empty { display: none; }
+.tile-status { right: 8px; }
+.tile-status .tg-badge.ok { display: inline-flex; }
+.tg-slot { display: inline-flex; }
+.tg-line { gap: 9px; font-size: 13px; align-items: baseline; }
+.tg-line .led { position: relative; top: -1px; }
+.tg-section .progress { max-width: 260px; }
+.tg-card .channel-list { max-height: 300px; }
+.cat-progress.on > .icon { width: 15px; height: 15px; color: var(--signal); flex: none; }
+
 /* ── Claude ── */
 .claude-card .ledger { margin-top: 2px; }
 .claude-card .setting-row { padding: 12px 4px; }

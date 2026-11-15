@@ -355,11 +355,15 @@ class WebServer {
   // ── Imagens do acervo (capas) ────────────────────────────────────────────
 
   /** /media/<obra|rascunho>/<id>/capa[?p=1] — só com a sessão; o núcleo diz qual arquivo é. */
-  _media(req, res, url) {
+  async _media(req, res, url) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
     if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
     const [, , kind, rawId, what] = url.pathname.split('/');
     let file = null;
+    // /media/capa/canal-<mensagem>: capa de uma obra que só está no canal do Telegram (baixada uma vez e guardada)
+    const fromChannel = kind === 'capa' && !what && /^canal-\d+$/.test(rawId || '');
+    if (fromChannel) { try { file = await this.core.channel.imageFile(Number(rawId.slice(6))); } catch { file = null; } }
+    else
     // /media/capa/<obra> é o endereço que as telas do leitor montam (sempre a miniatura)
     try { if (what === 'capa' || (kind === 'capa' && !what)) file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' }); } catch { file = null; }
     let stat = null;

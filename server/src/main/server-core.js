@@ -6,7 +6,7 @@
 // serem reescritas.
 //
 // Ele junta as peças: configurações (com os segredos criptografados), guarda da biblioteca no
-// HD, acervo, importação, leitura, pesquisa com o Claude e o diagnóstico.
+// HD, acervo, importação, leitura, pesquisa com o Claude, canal do Telegram e o diagnóstico.
 'use strict';
 
 const fs = require('fs');
@@ -28,6 +28,8 @@ const { Imaging } = require('./imaging');
 const { Reading } = require('./reading');
 const { ClaudeService } = require('./claude-service');
 const { Research } = require('./research');
+const { Channel } = require('./channel');
+const { ChannelSync } = require('./channel-sync');
 
 const GB = 1024 ** 3;
 
@@ -56,7 +58,7 @@ class ServerCore extends EventEmitter {
     fs.mkdirSync(this.configDir, { recursive: true });
     this.secrets = new SecretBox(path.join(this.configDir, 'chave.bin'));
     this.settings = new SettingsStore(path.join(this.configDir, 'settings.json'), {
-      defaults: { theme: 'system', libraryId: null, timezone: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
+      defaults: { theme: 'system', libraryId: null, timezone: '', apiId: null, channelId: null, channelTitle: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
       secretKeys: ['apiHash', 'session', 'claudeToken'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
     });
@@ -77,6 +79,27 @@ class ServerCore extends EventEmitter {
     this.claude = new ClaudeService({ settings: this.settings, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.claude || {}) });
     this.research = new Research({ claude: this.claude, store: this.store, inbox: this.inbox, configDir: this.configDir, log: (m) => this.log(m) });
     this.research.on('job', (j) => this.send('claude:job', j));
+    // Telegram: opcional, e só recebe obras quando você pede (ver channel-sync.js)
+    this.channel = new Channel({ settings: this.settings, configDir: this.configDir, appName: this.appName, version: this.version, fakeDir: process.env.ALEXANDRIA_TELEGRAM_FALSO || '', log: (m) => this.log(m), ...(this.o.channel || {}) });
+    this.sync = new ChannelSync({ channel: this.channel, store: this.store, library: this.library, log: (m) => this.log(m) });
+    this.inbox.channelWorks = () => this.sync.remoteOnly();
+    this.inbox.on('linked', (w) => this.sync.linked(w));
+    this.reading.remoteWorks = () => this.sync.remoteOnly();
+    this.reading.remoteSeries = () => this.channel.catalog.catalog?.series || [];
+    this.channel.on('status', (st) => this.send('tg:status', st));
+    this.channel.on('qr', (q) => this.send('tg:qr', q));
+    this.channel.on('password-needed', (p) => this.send('tg:password-needed', p));
+    this.channel.on('password-error', (p) => this.send('tg:password-error', p));
+    this.channel.on('toast', (kind, msg) => this.toast(kind, msg));
+    this.sync.on('toast', (kind, msg) => this.toast(kind, msg));
+    this.sync.on('changed', () => this.send('channel:state', this.sync.publicState({ lean: true })));
+    this.sync.on('bring-progress', (p) => this.send('channel:bring', p));
+    this.sync.on('work', (w) => this.send('work:saved', w));
+    this.sync.on('brought', ({ brought, failed, canceled }) => {
+      if (brought) this.toast('success', `${brought} ${brought === 1 ? 'obra trazida' : 'obras trazidas'} do Telegram para o HD.`);
+      if (failed.length) this.toast('error', `${failed.length} ${failed.length === 1 ? 'obra não pôde' : 'obras não puderam'} ser trazida${failed.length === 1 ? '' : 's'}: ${failed[0].title} (${failed[0].error})`);
+      if (canceled && !brought) this.toast('info', 'Nada foi trazido: o pedido foi interrompido.');
+    });
     this.library.on('status', (st) => { this._useLibraryTmp(st); this._onLibrary(st); this.send('library:status', st); });
     // Avisos pequenos: a interface guarda a lista e recebe só o que mudou (o acervo pode ter milhares de obras)
     this.store.on('reconciled', (r) => { this.send('catalog:reconciled', r); if (r.adopted || r.moved || r.missing) this.send('catalog:reload', null); });
@@ -95,6 +118,7 @@ class ServerCore extends EventEmitter {
     this._useLibraryTmp(st);
     this._onLibrary(st);
     this.library.watch();
+    this.channel.start();
     return st;
   }
 
@@ -116,6 +140,8 @@ class ServerCore extends EventEmitter {
 
   shutdown() {
     this.research?.shutdown();
+    this.sync?.shutdown();
+    this.channel?.shutdown();
     this.library?.stop();
     this.inbox?.stop();
     this.inbox?.flush();
@@ -291,6 +317,33 @@ class ServerCore extends EventEmitter {
       return r;
     });
     this.handle('review:discard', () => research.discardReview());
+
+    // Telegram: a conta e o canal (as telas comuns de login chamam estas mesmas funções nos apps de desktop)
+    const ch = this.channel;
+    const sync = this.sync;
+    this.handle('tg:status', () => ch.status());
+    this.handle('tg:setCredentials', (creds) => ch.setCredentials(creds || {}));
+    this.handle('tg:connect', async () => ({ ok: await ch.ensureConnected(), status: ch.status() }));
+    this.handle('tg:loginQr', () => ch.loginQr());
+    this.handle('tg:cancelLogin', () => ch.cancelLogin());
+    this.handle('tg:sendCode', (phone) => ch.sendCode(phone));
+    this.handle('tg:signIn', (code) => ch.signIn(code));
+    this.handle('tg:password', (pw) => ch.password(pw));
+    this.handle('tg:logout', () => ch.logout());
+    this.handle('tg:channels', () => ch.channels());
+    this.handle('tg:selectChannel', (id) => ch.selectChannel(id));
+    this.handle('setup:importData', (data) => ch.importSetup(data));
+    // O acervo do HD × o canal: enviar só quando pedido, atualizar, trazer para o HD
+    this.handle('channel:state', () => sync.publicState());
+    this.handle('channel:send', (ids) => sync.send(ids));
+    this.handle('channel:retry', (id) => sync.retry(id));
+    this.handle('channel:cancel', (id) => sync.cancel(id));
+    this.handle('channel:push', (id) => sync.push(id));
+    this.handle('channel:pull', async (id) => { const r = await sync.pull(id); this.send('work:saved', r.work); return r; });
+    this.handle('channel:bring', (ids) => sync.bring(ids));
+    this.handle('channel:cancelBring', () => sync.cancelBring());
+    this.handle('channel:resolveConflict', (choice) => sync.resolveConflict(choice));
+    this.handle('channel:refresh', () => sync.refresh());
   }
 
   /** Imagem enviada pelo navegador para ser a capa de uma obra da lista ('rascunho') ou do acervo ('obra'). */
@@ -412,6 +465,28 @@ class ServerCore extends EventEmitter {
       if (!t) addClaude('warn', `Claude Code ${cs.version} com um código de login guardado, ainda não testado. Use "Testar" em Configurações › Claude.`, fixClaude);
       else if (!t.ok) addClaude('error', `${t.error || 'O login não foi aceito.'} (conferido em ${when})`, fixClaude);
       else addClaude(t.search && !old ? 'ok' : 'warn', `Claude Code ${cs.version}; login conferido em ${when}${t.search ? ', com pesquisa na internet' : ''}.${t.search ? '' : ` ${t.error || ''}`}${old}`, t.search && !old ? null : fixClaude);
+    }
+
+    // Telegram
+    const fixTg = { id: 'open:settings', label: 'Abrir Configurações' };
+    const tgs = this.channel.status();
+    const addTg = (id, label, state, detail, fix) => add('Telegram', id, label, state, detail, fix);
+    if (!tgs.hasCredentials) addTg('telegram', 'Canal do Telegram', 'ok', 'Não configurado. É opcional: o acervo fica no HD e funciona sem ele. Para enviar obras ao seu canal, configure em Configurações › Telegram.', fixTg);
+    else if (tgs.state !== 'ready') addTg('telegram', 'Conta do Telegram', tgs.state === 'connecting' ? 'busy' : 'warn', tgs.error || (tgs.state === 'connecting' ? 'Conectando…' : 'É preciso entrar na sua conta do Telegram.'), fixTg);
+    else {
+      addTg('telegram', 'Conta do Telegram', 'ok', `Conectado como ${tgs.user?.name || 'sua conta'}${tgs.user?.premium ? ' (Premium: até 4 GB por arquivo)' : ' (até 2 GB por arquivo)'}.`);
+      if (!tgs.channelId) addTg('tg-channel', 'Canal do acervo', 'warn', 'Nenhum canal escolhido.', fixTg);
+      else if (tgs.channelError) addTg('tg-channel', 'Canal do acervo', 'error', tgs.channelError, fixTg);
+      else {
+        const cst = this.channel.catalog.publicStatus();
+        const n = this.channel.catalog.catalog?.works.length || 0;
+        const q = this.channel.queue.summary();
+        addTg('tg-channel', 'Canal do acervo', tgs.channel ? 'ok' : 'busy', tgs.channel ? `"${tgs.channel.title}" · ${n} ${n === 1 ? 'obra' : 'obras'} no catálogo do canal.` : 'Abrindo…');
+        if (cst.conflict) addTg('tg-catalog', 'Catálogo do canal', 'warn', 'A mesma obra foi editada aqui e em outro app. Escolha qual versão fica no aviso do Acervo.');
+        else if (cst.state === 'error') addTg('tg-catalog', 'Catálogo do canal', 'error', `A última publicação falhou: ${cst.error}. O servidor tenta de novo sozinho.`);
+        else if (cst.state === 'offline') addTg('tg-catalog', 'Catálogo do canal', 'warn', `Não foi possível ler o catálogo do canal: ${cst.error}`);
+        if (q.errors || q.interrupted) addTg('tg-queue', 'Fila de envio', 'warn', `${q.errors + q.interrupted} ${q.errors + q.interrupted === 1 ? 'envio parado' : 'envios parados'}. Abra a obra no Acervo para tentar de novo.`);
+      }
     }
 
     // Rede: o que as próximas etapas vão precisar

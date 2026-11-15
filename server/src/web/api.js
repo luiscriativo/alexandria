@@ -169,8 +169,52 @@ window.api = {
     sessions: () => post('/api/auth/sessions'),
     change: (current, next) => post('/api/auth/change', { current, next }),
   },
-  // Usados pelas peças comuns; o Telegram e o cache de capas chegam nas próximas etapas
-  tg: { connect: async () => ({ ok: false, error: 'O Telegram ainda não faz parte desta versão do servidor.' }) },
+  // Telegram: a conta e o canal (as mesmas funções que as telas comuns de login chamam nos apps de desktop)
+  tg: {
+    status: () => invoke('tg:status'),
+    setCredentials: (creds) => invoke('tg:setCredentials', creds),
+    connect: () => invoke('tg:connect'),
+    loginQr: () => invoke('tg:loginQr'),
+    cancelLogin: () => invoke('tg:cancelLogin'),
+    sendCode: (phone) => invoke('tg:sendCode', phone),
+    signIn: (code) => invoke('tg:signIn', code),
+    password: (pw) => invoke('tg:password', pw),
+    logout: () => invoke('tg:logout'),
+    channels: () => invoke('tg:channels'),
+    selectChannel: (id) => invoke('tg:selectChannel', id),
+  },
+  // O arquivo configuracao.alexandria gerado pelo Admin: escolhido neste computador e lido aqui mesmo
+  setup: {
+    import: () => new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.alexandria,.json,application/json';
+      input.style.display = 'none';
+      input.addEventListener('cancel', () => { input.remove(); resolve({ ok: false, canceled: true }); });
+      input.addEventListener('change', async () => {
+        const file = input.files[0];
+        input.remove();
+        if (!file) { resolve({ ok: false, canceled: true }); return; }
+        if (file.size > 100 * 1024) { resolve({ ok: false, error: 'Este arquivo não é uma configuração do Alexandria.' }); return; }
+        resolve(await invoke('setup:importData', await file.text()));
+      });
+      document.body.append(input);
+      input.click();
+    }),
+  },
+  // O acervo do HD × o canal: enviar só quando pedido, atualizar, trazer para o HD
+  channel: {
+    state: () => invoke('channel:state'),
+    send: (ids) => invoke('channel:send', ids),
+    retry: (id) => invoke('channel:retry', id),
+    cancel: (id) => invoke('channel:cancel', id),
+    push: (id) => invoke('channel:push', id),
+    pull: (id) => invoke('channel:pull', id),
+    bring: (ids) => invoke('channel:bring', ids),
+    cancelBring: () => invoke('channel:cancelBring'),
+    resolveConflict: (choice) => invoke('channel:resolveConflict', choice),
+    refresh: () => invoke('channel:refresh'),
+  },
   cache: { clear: async () => ({ ok: true }) },
 };
 

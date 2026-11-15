@@ -10,6 +10,7 @@
 
 const listeners = new Map();
 let source = null;
+let remoteSeen = -1; // quantas obras só do canal a biblioteca já conhece
 
 function emit(channel, data) {
   for (const fn of listeners.get(channel) || []) { try { fn(data); } catch (err) { console.error(err); } }
@@ -94,6 +95,8 @@ function startEvents() {
     const { channel, data } = msg;
     if (channel === 'work:saved' || channel === 'work:removed' || channel === 'catalog:reload') catalogChanged(false);
     else if (channel === 'library:status') catalogChanged(false);
+    // Mudou o que existe só no canal do Telegram (alguém enviou pelo Admin, ou uma obra foi trazida para o HD)
+    else if (channel === 'channel:state' && Array.isArray(data?.remote)) { const n = data.remote.length; if (n !== remoteSeen) { const first = remoteSeen < 0; remoteSeen = n; if (!first || n) catalogChanged(false); } }
     else if (channel === 'book:pages' || channel === 'toast') emit(channel, data);
   };
   source.onerror = () => {
@@ -143,7 +146,8 @@ window.api = {
     assets: () => invoke('reader:book:assets'),
   },
   // Sem cópias para ler (o arquivo já está no servidor), sem fila de downloads e sem Kindle
-  library: { status: async () => ({ ok: true, cacheBytes: 0, pagesBytes: 0, limitBytes: 0, cached: [], downloadsDir: '' }), clear: fine, remove: fine },
+  // Trazer para o HD uma obra que só está no canal do Telegram
+  library: { status: async () => ({ ok: true, cacheBytes: 0, pagesBytes: 0, limitBytes: 0, cached: [], downloadsDir: '' }), clear: fine, remove: fine, bring: (id) => invoke('channel:bring', [id]) },
   kindle: { status: async () => ({ ok: true, history: {}, items: [], providers: {}, configError: 'O envio ao Kindle não faz parte da versão do servidor.' }), verify: nope, send: nope, series: nope },
   dl: { add: nope, series: nope, list: async () => [], cancel: fine, cancelAll: fine, retry: fine, clearFinished: fine, reveal: fine, openItem: fine, openFolder: fine, pickDir: nope },
   dev: { capture: nope, exec: nope, emit: nope },

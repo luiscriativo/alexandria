@@ -1,5 +1,6 @@
 // Alexandria no servidor — interface: entrada com senha, acervo e importação (catalog-views.js),
-// pesquisa com o Claude (claude-views.js), painel do HD, diagnóstico e configurações.
+// pesquisa com o Claude (claude-views.js), Telegram (telegram-views.js), painel do HD,
+// diagnóstico e configurações.
 import { api } from './api.js';
 import { h, clear, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
 import { diagnosticsView } from './shared/diagnostics.js';
@@ -8,6 +9,7 @@ import { meter, kvTable } from './shared/widgets.js';
 import { formatBytes, plural } from './shared/format.js';
 import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector, workById, coverUrl, putWork } from './catalog-views.js';
 import { setClaudeHost, wireClaudeEvents, loadClaude, jobBar, claudeCard } from './claude-views.js';
+import { setTelegramHost, wireTelegramEvents, loadChannel, telegramCard } from './telegram-views.js';
 
 const root = document.getElementById('app');
 const MIN_PASSWORD = 8;
@@ -314,7 +316,7 @@ const STEPS = [
   ['Catalogar no HD', 'Arrastar arquivos para a página (ou usar a pasta entrada), conferir a ficha e a capa de cada obra, tratar as repetidas e guardar no acervo, em pastas legíveis.', true],
   ['Ler no navegador', 'A Biblioteca (no topo): capas, séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.', true],
   ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor: na importação, numa obra ou revisando o acervo em lotes. O login se faz em Configurações.', true],
-  ['Telegram', 'Enviar ao canal só quando você pedir, e ver o que já está lá.', false],
+  ['Telegram', 'Opcional: enviar obras ao seu canal só quando você pedir, ver o que já está lá e trazer para o HD. A conta se liga em Configurações.', true],
 ];
 
 function homeView() {
@@ -392,7 +394,7 @@ function aboutCard() {
 }
 
 function settingsView() {
-  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), passwordCard(), sessionsCard(), themeCard(), aboutCard());
+  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), telegramCard(), passwordCard(), sessionsCard(), themeCard(), aboutCard());
 }
 
 // ── Entrar, sair e avisos do servidor ────────────────────────────────────
@@ -412,7 +414,7 @@ async function enter() {
   renderShell();
   // Se o Zima não informou o fuso, o servidor passa a usar o deste navegador
   api.invoke('app:timezone', Intl.DateTimeFormat().resolvedOptions().timeZone || '');
-  const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport(), loadClaude()]);
+  const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport(), loadClaude(), loadChannel()]);
   if (!S.entered) return;
   if (info && !info.error) S.info = info;
   if (library?.state) S.library = library;
@@ -428,6 +430,8 @@ setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.li
 wireCatalogEvents(() => (S.entered ? S.view : null));
 setClaudeHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, coverUrl, putWork });
 wireClaudeEvents();
+setTelegramHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, putWork, clearSelection: () => { C.selected = null; C.checked.clear(); } });
+wireTelegramEvents();
 
 api.on('library:status', (st) => {
   if (!S.entered) return;
@@ -449,6 +453,7 @@ api.on('server:connection', ({ online }) => {
   if (!S.entered) return;
   S.online = online;
   refreshChrome();
+  if (online) loadChannel();
   if (online) loadClaude().then(() => { if (S.entered) root.querySelector('.claude-bar')?.replaceWith(jobBar()); });
   if (online) api.library.status().then((st) => { if (st?.state && S.entered) { S.library = st; if (S.view === 'home') renderShell(); else refreshChrome(); } });
 });

@@ -8,6 +8,7 @@ import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
 import { draftBadge, importStrip, suggestDraftsButton, suggestWorkButton, reviewStrip } from './claude-views.js';
+import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
 const fmtName = (f) => FORMAT_NAME[f] || String(f || '?').toUpperCase();
@@ -37,7 +38,7 @@ export function setCatalogHost(h2) { host = { ...host, ...h2 }; }
 
 export const workById = (id) => C.works.find((w) => w.id === id) || null;
 const draftById = (id) => (C.imp?.drafts || []).find((d) => d.id === id) || null;
-export const coverUrl = (w, mini = false) => (w?.local?.cover ? `/media/obra/${encodeURIComponent(w.id)}/capa?${mini ? 'p=1&' : ''}v=${encodeURIComponent(w.updatedAt || '')}` : null);
+export const coverUrl = (w, mini = false) => (w?.remote ? (w.cover ? `/media/capa/canal-${w.cover}` : null) : w?.local?.cover ? `/media/obra/${encodeURIComponent(w.id)}/capa?${mini ? 'p=1&' : ''}v=${encodeURIComponent(w.updatedAt || '')}` : null);
 const draftCoverUrl = (d) => (d?.cover?.file ? `/media/rascunho/${encodeURIComponent(d.id)}/capa?v=${encodeURIComponent(d.cover.hash || '')}` : null);
 /** A obra como ficaria no acervo (para o título e a capa de reserva da lista). */
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
@@ -66,7 +67,7 @@ export async function loadCatalog() {
   C.loaded = !!r.loaded;
   const ids = new Set(C.works.map((w) => w.id));
   if (C.selected && !ids.has(C.selected)) C.selected = null;
-  for (const id of [...C.checked]) if (!ids.has(id)) C.checked.delete(id);
+  for (const id of [...C.checked]) if (!ids.has(id) && !remoteById(id)) C.checked.delete(id);
 }
 
 export async function loadImport() {
@@ -114,7 +115,7 @@ export function wireCatalogEvents(view) {
 }
 
 export const importCount = () => C.imp?.drafts?.length || 0;
-export const hasPanel = (view) => (view === 'library' ? !!workById(C.selected) : view === 'import' ? !!draftById(C.impSelected) : false);
+export const hasPanel = (view) => (view === 'library' ? !!(workById(C.selected) || remoteById(C.selected)) : view === 'import' ? !!draftById(C.impSelected) : false);
 
 // ── Edição em lote (a mesma caixa na importação e no acervo) ─────────────
 
@@ -147,8 +148,12 @@ async function bulkDialog(count) {
 
 // ── Acervo ───────────────────────────────────────────────────────────────
 
+/** O Acervo mostra o que está no HD; "Só no Telegram" lista o que existe no canal e não aqui. */
+const scopeWorks = () => (T.scope === 'remote' ? remoteWorks() : C.works);
+
 function visibleWorks() {
-  let list = C.kind ? filterWorks(C.works, { kind: C.kind }) : C.works;
+  const all = scopeWorks();
+  let list = C.kind ? filterWorks(all, { kind: C.kind }) : all;
   if (C.query.trim()) list = searchWorks(list, C.query);
   return sortWorks(list, C.sort);
 }
@@ -164,7 +169,7 @@ function workTile(w) {
     coverEl(w, coverUrl(w, true)),
     h('span.cover-badge', badgeText(w)),
     h(`button.ck.tile-ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.checked.delete(w.id); else C.checked.add(w.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null),
-    w.missing ? h('div.tile-status', h('span.badge.err', icon('alert'), 'arquivo sumiu')) : (w.local?.alternates || []).length ? h('div.tile-status', h('span.badge.outline', `+${w.local.alternates.length} ${w.local.alternates.length === 1 ? 'formato' : 'formatos'}`)) : null),
+    h('div.tile-status', w.missing ? h('span.badge.err', icon('alert'), 'arquivo sumiu') : (w.local?.alternates || []).length ? h('span.badge.outline', `+${w.local.alternates.length} ${w.local.alternates.length === 1 ? 'formato' : 'formatos'}`) : null, h('span.tg-slot', tgBadge(w)))),
   h('div.book-title.clamp-2', displayTitle(w)),
   h('div.book-sub.ellipsis', [w.kind === 'book' ? (w.authors || [])[0] : w.publisher || (w.authors || [])[0], fmtName(w.format)].filter(Boolean).join(' · ')));
 }
@@ -219,10 +224,14 @@ export function libraryView() {
   const seg = h('div.segmented', kinds.map(([v, label]) => h(`button${C.kind === v ? '.active' : ''}`, { type: 'button', onclick: () => { C.kind = v; host.repaint(); } }, label)));
   const sort = h('select.input.cat-sort', { 'aria-label': 'Ordem', onchange: (e) => { C.sort = e.target.value; host.repaint({ list: true }); } },
     [['recent', 'Mais recentes'], ['title', 'Título'], ['series', 'Série'], ['year', 'Ano']].map(([v, l]) => h('option', { value: v, selected: C.sort === v }, l)));
-  const checked = [...C.checked].filter((id) => workById(id));
+  const remote = T.scope === 'remote';
+  const all = scopeWorks();
+  const checked = [...C.checked].filter((id) => (remote ? remoteById(id) : workById(id)));
 
   let body;
-  if (!C.works.length) {
+  if (!all.length && remote) {
+    body = emptyState('send', 'Nada só no Telegram', 'Tudo o que está no canal também está no HD.');
+  } else if (!C.works.length && !remote) {
     body = emptyState('library', 'O acervo está vazio',
       ok ? 'Abra Importar e arraste os arquivos para a página (ou coloque-os na pasta entrada da biblioteca): o Alexandria monta a ficha de cada obra para você conferir e guardar.' : 'Ligue a biblioteca no Painel para começar a cadastrar.',
       ok ? button('Ir para Importar', { kind: 'primary', iconName: 'file-in', onClick: () => host.go('import') }) : button('Abrir o Painel', { kind: 'primary', onClick: () => host.go('home') }));
@@ -234,15 +243,21 @@ export function libraryView() {
   }
   return h('div.cat-page',
     h('header.cat-head',
-      h('h1', 'Acervo'), h('span.chip', list.length === C.works.length ? plural(C.works.length, 'obra', 'obras') : `${list.length} de ${C.works.length}`),
+      h('h1', 'Acervo'), h('span.chip', list.length === all.length ? plural(all.length, 'obra', 'obras') : `${list.length} de ${all.length}`),
+      scopeToggle(C.works.length),
       h('span.spacer'),
       h('div.input-wrap.cat-search', icon('search'), search), seg, sort),
     h('div.toolbar-row',
       busyButton('Conferir com o HD', { size: 'small', iconName: 'refresh', busyLabel: 'Conferindo…', title: 'Compara o acervo com as pastas e fichas que estão no HD', disabled: !ok }, reconcile),
       busyButton('Arrumar pastas', { size: 'small', iconName: 'folder', busyLabel: 'Conferindo…', title: 'Move para o lugar certo as pastas de obras cuja série ou título mudou', disabled: !ok || !C.works.length }, tidyFolders),
       h('span.spacer'),
-      checked.length ? [
+      checked.length && remote ? [
         h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),
+        bringButton(checked),
+        button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
+      ] : checked.length ? [
+        h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),
+        sendButton(checked),
         button('Editar', { size: 'small', iconName: 'edit', disabled: !ok, onClick: () => bulkEditWorks(checked) }),
         button('Mover para a lixeira', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: !ok, onClick: async () => {
           const yes = await confirmDialog({ title: `Tirar ${plural(checked.length, 'obra', 'obras')} do acervo?`, message: 'As pastas (arquivo, capa e ficha) vão para a lixeira da biblioteca, onde ficam 30 dias antes de serem apagadas.', confirmLabel: 'Mover para a lixeira', danger: true });
@@ -255,7 +270,8 @@ export function libraryView() {
         } }),
         button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
       ] : null),
-    reviewStrip(C.works),
+    telegramStrips(),
+    remote ? null : reviewStrip(C.works),
     !ok && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
     body);
 }
@@ -319,7 +335,7 @@ function seriesSection(w, canEdit) {
 
 export function workInspector() {
   const w = workById(C.selected);
-  if (!w) return null;
+  if (!w) { const r = remoteById(C.selected); return r ? remoteInspector(r) : null; }
   const canEdit = host.libraryOk();
   const save = async (patch) => {
     const r = await api.work.update(w.id, patch);
@@ -349,6 +365,7 @@ export function workInspector() {
     w.missing ? banner('error', 'O arquivo desta obra não foi encontrado no HD', 'A pasta ou o arquivo saiu do lugar. Se você moveu a pasta dentro do acervo, use "Conferir com o HD".') : null,
     !canEdit ? banner('warn', 'Biblioteca desligada', 'Dá para ver a ficha, mas não para alterar.') : null,
     filesSection(w, canEdit),
+    telegramSection(w),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     seriesSection(w, canEdit),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup,
@@ -374,6 +391,7 @@ function statusOf(d) {
   if (d.error) return h('span.badge.err', { title: d.error }, icon('alert'), 'erro');
   if (d.saveError) return h('span.badge.err', { title: d.saveError }, icon('alert'), 'não guardou');
   const m = d.duplicateOf;
+  if (m?.channel) return channelDupBadge(d);
   if (m) {
     const tip = `Parece com "${m.title}", que já está ${where(m)}.`;
     if (m.action === 'ask') return h('span.badge.warn', { title: `${tip} Mesmo formato, outro arquivo: escolha qual deixar.` }, icon('alert'), 'escolher versão');
@@ -397,6 +415,7 @@ async function resolve(id, resolution) {
 /** Aviso na ficha da obra repetida, com as opções (as mesmas do Admin). */
 function dupPanel(d) {
   const m = d.duplicateOf;
+  if (m.channel) return channelDupPanel(d, resolve);
   const t = `"${m.title}"`;
   const ex = m.existing || {};
   const panel = (kind, title, text, ...actions) => h(`div.banner.${kind}.dup-banner`, icon(kind === 'warn' ? 'alert' : 'copy'),
@@ -496,7 +515,7 @@ async function scan(opts) {
 async function commit(ids) {
   const r = await api.importer.commit(ids);
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível guardar.'); return; }
-  const done = [r.saved && `${plural(r.saved, 'obra guardada', 'obras guardadas')} no acervo`, r.extras && `${plural(r.extras, 'formato juntado', 'formatos juntados')} a obras que já existiam`, r.replaced && `${plural(r.replaced, 'arquivo trocado', 'arquivos trocados')}`].filter(Boolean);
+  const done = [r.saved && `${plural(r.saved, 'obra guardada', 'obras guardadas')} no acervo`, r.linked && `${plural(r.linked, 'obra ligada', 'obras ligadas')} à que já está no Telegram`, r.extras && `${plural(r.extras, 'formato juntado', 'formatos juntados')} a obras que já existiam`, r.replaced && `${plural(r.replaced, 'arquivo trocado', 'arquivos trocados')}`].filter(Boolean);
   if (done.length) toast('success', `${done.join('; ')}.`);
   if (r.same.length) toast('info', `${plural(r.same.length, 'arquivo já estava', 'arquivos já estavam')} no acervo e ${r.same.length === 1 ? 'ficou' : 'ficaram'} na pasta entrada.`);
   if (r.ask.length) toast('warn', `${plural(r.ask.length, 'obra repetida espera', 'obras repetidas esperam')} a sua escolha: abra a ficha para decidir qual arquivo fica.`);

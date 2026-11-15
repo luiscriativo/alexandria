@@ -37,7 +37,22 @@ const S = {
  * a conta do Telegram nem a atualização do app.
  */
 const onServer = () => !!S.info?.server;
-const works = () => S.cat.catalog?.works || [];
+const allWorks = () => S.cat.catalog?.works || [];
+/**
+ * No servidor a biblioteca abre mostrando o que está no HD; as obras que só existem no canal
+ * do Telegram aparecem quando você escolhe "Tudo" (e pedem para ser trazidas antes de ler).
+ */
+const works = () => (onServer() && S.scope !== 'all' ? allWorks().filter((w) => !w.remote) : allWorks());
+const remoteCount = () => (onServer() ? allWorks().filter((w) => w.remote).length : 0);
+/** O que dizer de uma obra sem arquivo para abrir. */
+const pendingText = (w) => (w.remote ? 'só no Telegram' : 'chegando ao canal…');
+/** No lugar de "Ler", para a obra que só está no canal (servidor): trazer para o HD. */
+const bringButton = (w, size) => busyButton('Trazer para o HD', { kind: 'primary', size, iconName: 'download', busyLabel: 'Pedindo…', disabled: !w.remoteReady, title: w.remoteReady ? 'Baixa do Telegram para o acervo no HD; depois é só ler' : 'O arquivo ainda está chegando ao canal' }, async () => {
+  const r = await api.library.bring(w.id);
+  if (r?.ok === false) toast('error', r.error || 'Não foi possível trazer do Telegram.');
+  else toast('info', 'Trazendo do Telegram para o HD. A obra abre para ler quando chegar.');
+});
+const pendingBadge = (w, size) => (w.remote ? bringButton(w, size) : h('span.badge.warn', 'Chegando ao canal…'));
 const workById = (id) => works().find((w) => w.id === id) || null;
 const imageUrl = (ref) => (ref ? `${S.info.imageBase}${ref.messageId}` : null);
 let codes = new Map();
@@ -71,6 +86,7 @@ function select(workId) { go('work', { id: workId }); }
 
 async function read(work) {
   if (!work) return;
+  if (work.remote) { toast('info', 'Esta obra está só no Telegram. Traga-a para o HD para ler.'); return; }
   if (!work.file) { toast('info', 'Esta obra ainda está chegando ao canal (o Admin está enviando). Tente daqui a pouco.'); return; }
   await openViewer(work, {
     api, S, imageUrl,
@@ -121,6 +137,7 @@ async function refreshCached() {
 function progressOf(work) { return S.progress[work.id] || null; }
 
 function statusBadge(work) {
+  if (work.remote) return h('span.badge.info', { title: 'Está no canal do Telegram e não no HD do servidor' }, 'Só no Telegram');
   if (!work.file) return h('span.badge.warn', 'Chegando');
   const st = readingState(progressOf(work));
   if (st === 'finished') return h('span.badge.ok', 'Lida');
@@ -157,7 +174,7 @@ function bookCard(w, { badge = true } = {}) {
     st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })) : null,
     w.file ? h('button.cover-read', { title: st === 'reading' ? 'Continuar lendo' : 'Ler', onclick: (e) => { e.stopPropagation(); read(w); } }, icon('book-open')) : null),
   h('div.book-title.clamp-2', displayTitle(w)),
-  h('div.book-sub.ellipsis', w.file ? bookSub(w) : 'chegando ao canal…'));
+  h('div.book-sub.ellipsis', w.file ? bookSub(w) : pendingText(w)));
 }
 
 function bookGrid(list) {
@@ -231,6 +248,9 @@ function topbar() {
     }, icon(ic), label))),
     h('span.spacer'),
     h('div.input-wrap.search', icon('search'), input),
+    onServer() && remoteCount() ? h('div.segmented.scope', { title: 'O que a biblioteca mostra' },
+      h(`button${S.scope !== 'all' ? '.active' : ''}`, { type: 'button', onclick: () => { S.scope = 'hd'; render(); } }, 'No meu HD'),
+      h(`button${S.scope === 'all' ? '.active' : ''}`, { type: 'button', title: `Inclui ${remoteCount()} que ${remoteCount() === 1 ? 'está' : 'estão'} só no canal do Telegram`, onclick: () => { S.scope = 'all'; render(); } }, 'Tudo')) : null,
     onServer() ? h('a.conn', { href: '/', title: 'Cadastrar e organizar o acervo' }, icon('edit'), 'Catalogar') : [
       h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
         h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`), online ? 'Conectado' : st.state === 'connecting' ? 'Conectando' : 'Offline'),
@@ -308,7 +328,7 @@ function hero(w, p, { eyebrow }) {
       w.description ? h('div.hero-desc.clamp-3', w.description) : null,
       st === 'reading' ? h('div.hero-progress', h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', where)) : h('div', { style: { height: '8px' } }),
       h('div.row.wrap',
-        w.file ? button(st === 'reading' ? (p?.pages ? `Continuar da página ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : 'Começar a ler', { kind: 'primary', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
+        w.file ? button(st === 'reading' ? (p?.pages ? `Continuar da página ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : 'Começar a ler', { kind: 'primary', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
         w.series ? button('Ver a série', { iconName: 'layers', onClick: () => go('seriesDetail', { name: w.series }) }) : button('Detalhes', { iconName: 'info', onClick: () => go('work', { id: w.id }) }),
         w.file ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
     h('div.record',
@@ -606,7 +626,7 @@ function workView() {
         h('div.hero-sub', { style: { fontSize: '16px' } }, [w.series && numberLabel(w) && !displayTitle(w).startsWith(w.series) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || []).join(', '), w.year, w.publisher].filter(Boolean).join(' · ')),
         w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
         h('div.row.wrap', { style: { gap: '10px' } },
-          w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
+          w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
           ...downloadButtons(w),
           onServer() ? null : kindleButton(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),

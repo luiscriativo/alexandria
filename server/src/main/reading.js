@@ -76,6 +76,7 @@ class Reading extends EventEmitter {
     });
     this.progress = null;
     this.progressFor = null;
+    this.remoteWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
   }
 
   // ── Acervo no formato do leitor ──────────────────────────────────────────
@@ -92,14 +93,26 @@ class Reading extends EventEmitter {
     };
   }
 
+  /**
+   * Uma obra que só está no canal do Telegram: aparece na biblioteca (com a capa de lá), mas
+   * não abre para ler — antes é preciso trazê-la para o HD.
+   */
+  remoteWork(r) {
+    const { file, cover, alternates, ...rest } = r;
+    return { ...rest, cover: cover ? { messageId: `canal-${cover.messageId}`, width: cover.width || 0, height: cover.height || 0 } : null, file: null, alternates: [], remote: true, remoteSize: file?.size || 0, remoteReady: !!file };
+  }
+
   /** O estado do acervo como o leitor recebe do catálogo do canal. */
   catalogState() {
     if (!this.store.loaded) return { status: 'error', catalog: null, warnings: [], error: 'A biblioteca não está ligada. Abra o Painel para conferir o HD.', checkedAt: Date.now(), fromCache: false };
     const c = this.store.publicCatalog();
-    if (!c.works.length) return { status: 'no-catalog', catalog: null, warnings: [], error: null, checkedAt: Date.now(), fromCache: false };
+    const remote = this.remoteWorks() || [];
+    if (!c.works.length && !remote.length) return { status: 'no-catalog', catalog: null, warnings: [], error: null, checkedAt: Date.now(), fromCache: false };
+    // A descrição de uma série que só existe no canal também vem de lá
+    const series = [...c.series, ...(this.remoteSeries?.() || []).filter((s) => !c.series.some((x) => x.name.trim().toLowerCase() === s.name.trim().toLowerCase()))];
     return {
       status: 'ready', warnings: [], error: null, checkedAt: Date.now(), fromCache: false,
-      catalog: { schemaVersion: SCHEMA_VERSION, revision: 0, updatedAt: c.updatedAt, works: c.works.map((w) => this.readerWork(w)), series: c.series },
+      catalog: { schemaVersion: SCHEMA_VERSION, revision: 0, updatedAt: c.updatedAt, works: [...c.works.map((w) => this.readerWork(w)), ...remote.map((r) => this.remoteWork(r))], series },
     };
   }
 
