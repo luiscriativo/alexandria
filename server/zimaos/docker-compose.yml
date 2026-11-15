@@ -1,0 +1,81 @@
+# Alexandria no ZimaOS — instalação como app personalizado (importar este arquivo).
+#
+# Antes de instalar, troque a pasta de /biblioteca pela pasta do seu HD externo (linha marcada
+# abaixo). Dá para trocar depois, nas configurações do app no ZimaOS.
+#
+#   /config      configurações, senha, logins e filas  → disco do Zima (pequeno)
+#   /biblioteca  obras, capas e fichas                 → HD externo (grande)
+#
+# Opcional, em "environment":
+#   PUID / PGID                     usuário dono dos arquivos criados (sem eles, root)
+#   ALEXANDRIA_REDEFINIR_SENHA: 1   apaga a senha da interface (tire depois de criar a nova)
+name: alexandria
+services:
+  alexandria:
+    image: ghcr.io/luiscriativo/alexandria-server:teste
+    container_name: alexandria
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    network_mode: bridge
+    environment:
+      TZ: $TZ
+    ports:
+      - target: 8484
+        published: "8484"
+        protocol: tcp
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/config
+        target: /config
+      - type: bind
+        source: /DATA/Media/Alexandria   # ← troque pela pasta do seu HD externo
+        target: /biblioteca
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_US: Time zone
+            pt_BR: Fuso horário
+      ports:
+        - container: "8484"
+          description:
+            en_US: Web interface
+            pt_BR: Interface no navegador
+      volumes:
+        - container: /config
+          description:
+            en_US: Settings, password, logins and queues (small, system disk)
+            pt_BR: Configurações, senha, logins e filas (pequena, no disco do Zima)
+        - container: /biblioteca
+          description:
+            en_US: The library — works, covers and records (point it to your external drive)
+            pt_BR: A biblioteca — obras, capas e fichas (aponte para o seu HD externo)
+x-casaos:
+  id: io.github.luiscriativo.alexandria
+  architectures:
+    - amd64
+    - arm64
+  main: alexandria
+  author: Luis Criativo
+  developer: Luis Criativo
+  category: Media
+  title:
+    en_US: Alexandria
+  tagline:
+    en_US: Your comics and books library on your own drive
+    pt_BR: Sua biblioteca de HQs e livros no seu HD
+  description:
+    en_US: Catalogue and read comics, magazines and books stored on an external drive, from the browser. Optionally sends works to a private Telegram channel.
+    pt_BR: Cadastre e leia HQs, revistas e livros guardados num HD externo, pelo navegador. Envia ao canal privado do Telegram só quando você pedir.
+  icon: https://raw.githubusercontent.com/luiscriativo/alexandria/main/docs/icon-256.png
+  index: /
+  port_map: "8484"
+  scheme: http
+  version: "0.1.8"
+  tips:
+    before_install:
+      en_US: Point /biblioteca to a folder on your external drive before installing. On first access you create the password in the browser.
+      pt_BR: Antes de instalar, aponte /biblioteca para uma pasta do seu HD externo. No primeiro acesso você cria a senha pelo navegador.
+  website: https://github.com/luiscriativo/alexandria
+  repo: https://github.com/luiscriativo/alexandria

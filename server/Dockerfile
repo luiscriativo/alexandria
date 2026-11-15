@@ -1,0 +1,36 @@
+# Alexandria no servidor (ZimaOS / Docker).
+#
+# Construir a partir da RAIZ do repositório (o servidor usa o código comum de shared/):
+#   docker build -f server/Dockerfile -t alexandria-server .
+#
+# De propósito NÃO há "VOLUME" para /config nem /biblioteca: sem uma pasta do Zima ligada, o
+# Docker criaria um volume anônimo escondido e o acervo iria parar no disco do sistema sem
+# aviso. Sem o VOLUME, o app percebe que a pasta não foi ligada e se recusa a gravar nela.
+
+FROM node:22-bookworm-slim AS build
+WORKDIR /src
+COPY shared ./shared
+COPY scripts/sync-shared.js ./scripts/sync-shared.js
+COPY server ./server
+RUN node scripts/sync-shared.js server \
+ && cd server \
+ && npm ci --omit=dev \
+ && rm -rf test Dockerfile zimaos
+
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production \
+    ALEXANDRIA_CONFIG=/config \
+    ALEXANDRIA_BIBLIOTECA=/biblioteca \
+    PORT=8484
+WORKDIR /app
+COPY --from=build /src/server ./
+RUN mkdir -p /config /biblioteca
+EXPOSE 8484
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8484)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+LABEL org.opencontainers.image.title="Alexandria (servidor)" \
+      org.opencontainers.image.description="Biblioteca de HQs e livros num HD, com cadastro e leitura pelo navegador." \
+      org.opencontainers.image.source="https://github.com/luiscriativo/alexandria" \
+      org.opencontainers.image.licenses="MIT"
+# Liga como root só para poder assumir o usuário de PUID/PGID (se vierem) antes de gravar qualquer coisa
+CMD ["node", "src/main/index.js"]

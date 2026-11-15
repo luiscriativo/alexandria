@@ -1,0 +1,29 @@
+{
+  "name": "alexandria-server",
+  "private": true,
+  "description": "Alexandria para servidor caseiro (ZimaOS / Docker): a biblioteca de HQs e livros num HD, com cadastro e leitura pelo navegador.",
+  "version": "0.1.8",
+  "main": "src/main/index.js",
+  "author": {
+    "name": "Luis Criativo",
+    "email": "luiscriativo@gmail.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/luiscriativo/alexandria",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/luiscriativo/alexandria.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "sync": "node ../scripts/sync-shared.js server",
+    "prestart": "npm run sync",
+    "start": "node src/main/index.js",
+    "predev": "npm run sync",
+    "dev": "node -e \"for (const d of ['config','biblioteca']) require('fs').mkdirSync('../demo-data/server/'+d,{recursive:true})\" && node src/main/index.js --config=../demo-data/server/config --biblioteca=../demo-data/server/biblioteca",
+    "pretest": "npm run sync",
+    "test": "node --test \"test/*.test.js\""
+  }
+}

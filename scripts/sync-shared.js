@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Copia a pasta shared/ para dentro de cada app (reader/ e admin/), junto com o script
-// de assinatura do Mac, a licença e o trecho extra do instalador (em <app>/build/).
+// Copia a pasta shared/ para dentro de cada app (reader/, admin/ e server/). Nos dois apps de
+// desktop vão junto o script de assinatura do Mac, a licença e o trecho extra do instalador
+// (em <app>/build/); o servidor (Docker) não tem instalador.
 //
 // Cada app é empacotado sozinho, sem acesso a pastas de fora dele; por isso o código comum
 // é copiado para src/main/shared e src/renderer/shared antes de rodar, testar ou empacotar.
@@ -9,7 +10,7 @@
 // Os módulos sem require() listados em ESM_FROM_MAIN também ganham uma versão em módulo ES
 // para a interface (que não usa require).
 //
-// Uso: node scripts/sync-shared.js [reader|admin]   (sem argumento: os dois)
+// Uso: node scripts/sync-shared.js [reader|admin|server]   (sem argumento: todos)
 'use strict';
 
 const fs = require('fs');
@@ -38,15 +39,24 @@ function toEsm(src, name) {
   return `// Gerado a partir de shared/main/${name} — não edite.\n${src.slice(0, m.index).replace(/^'use strict';\n/m, '')}export {${m[1]}};\n`;
 }
 
+/** Onde fica a interface de cada app e se ele é empacotado pelo electron-builder. */
+const APPS = {
+  reader: { ui: 'renderer', desktop: true },
+  admin: { ui: 'renderer', desktop: true },
+  server: { ui: 'web', desktop: false },
+};
+
 function sync(appName) {
+  const app = APPS[appName];
   const appDir = path.join(root, appName);
-  if (!fs.existsSync(appDir)) throw new Error(`Pasta ${appName}/ não encontrada`);
+  if (!app || !fs.existsSync(appDir)) throw new Error(`Pasta ${appName}/ não encontrada`);
   copyDir(path.join(shared, 'main'), path.join(appDir, 'src', 'main', 'shared'));
-  const rDir = path.join(appDir, 'src', 'renderer', 'shared');
+  const rDir = path.join(appDir, 'src', app.ui, 'shared');
   copyDir(path.join(shared, 'renderer'), rDir);
   for (const f of ESM_FROM_MAIN) {
     fs.writeFileSync(path.join(rDir, f), toEsm(fs.readFileSync(path.join(shared, 'main', f), 'utf8'), f));
   }
+  if (!app.desktop) return;
   // O electron-builder só aceita arquivos de dentro da pasta do app
   fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });
   fs.copyFileSync(path.join(root, 'scripts', 'adhoc-sign.js'), path.join(appDir, 'build', 'adhoc-sign.js'));
@@ -56,9 +66,9 @@ function sync(appName) {
 
 if (require.main === module) {
   const which = process.argv[2];
-  const apps = which ? [which] : ['reader', 'admin'];
+  const apps = which ? [which] : Object.keys(APPS);
   for (const a of apps) sync(a);
-  console.log(`✓ shared/ copiado para ${apps.join(' e ')}`);
+  console.log(`✓ shared/ copiado para ${apps.join(', ')}`);
 }
 
 module.exports = { toEsm };

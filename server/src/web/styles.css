@@ -1,0 +1,76 @@
+/* Alexandria no servidor — só o que é próprio desta interface. Cores, botões, campos, avisos
+   e o cartão de boas-vindas vêm de shared/base.css e shared/archive.css (os mesmos dos apps). */
+
+html, body { height: 100%; }
+body { margin: 0; }
+#app { height: 100%; }
+
+/* ── Estrutura: barra no topo + conteúdo que rola ── */
+.srv { height: 100%; display: flex; flex-direction: column; }
+.srv-top { display: flex; align-items: center; gap: 18px; padding: 0 28px; height: 58px; border-bottom: 1px solid var(--border-strong); background: var(--surface); flex: none; }
+.srv-brand { display: flex; align-items: center; gap: 11px; }
+.srv-brand .app-mark { width: 30px; height: 30px; }
+.srv-brand .name { font-family: var(--font-mono); letter-spacing: .2em; font-size: 14px; }
+.srv-nav { display: flex; align-self: stretch; gap: 2px; margin-left: 10px; }
+.srv-nav button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.srv-nav button:hover { color: var(--text); }
+.srv-nav button.on { color: var(--text); border-bottom-color: var(--text); }
+.srv-nav button:focus-visible { outline: 2px solid var(--rule); outline-offset: -4px; }
+.srv-nav .icon { width: 15px; height: 15px; }
+.srv-hd { all: unset; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); padding: 6px 8px; border-radius: var(--radius-s); }
+.srv-hd:hover { background: var(--accent-soft); }
+.srv-hd:focus-visible { outline: 2px solid var(--rule); }
+.srv-main { flex: 1; overflow: auto; padding: 26px 28px 60px; }
+.srv-page { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+.srv-page > header h1 { font-size: 20px; }
+.srv-page > header p { margin: 6px 0 0; color: var(--text-2); max-width: 68ch; line-height: 1.55; }
+.srv .banners { padding: 0 28px; }
+
+/* ── Cartão da biblioteca (o HD) ── */
+.hd-card { display: flex; flex-direction: column; }
+.hd-head { display: flex; gap: 16px; align-items: flex-start; padding: 20px 22px; }
+.hd-icon { width: 46px; height: 46px; border: 1px solid var(--border-strong); border-radius: var(--radius-s); display: grid; place-items: center; flex: none; }
+.hd-icon .icon { width: 22px; height: 22px; }
+.hd-card.ok .hd-icon { border-color: var(--ok); color: var(--ok); }
+.hd-card.warn .hd-icon { border-color: var(--warn); color: var(--warn); }
+.hd-card.error .hd-icon { border-color: var(--err); color: var(--err); }
+.hd-title { font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hd-text { color: var(--text-2); margin-top: 5px; line-height: 1.55; max-width: 66ch; }
+.hd-note { margin: 0 22px 16px; }
+.hd-facts { padding: 16px 22px; border-top: 1px dashed var(--border-strong); display: flex; flex-direction: column; gap: 14px; }
+.hd-facts .kv { grid-template-columns: 150px 1fr; }
+.hd-space { display: flex; flex-direction: column; gap: 6px; }
+.hd-space .meter { height: 12px; max-width: 420px; }
+.hd-space .meter.low > i.on { background: var(--warn); }
+.hd-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 14px 22px; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
+.mono { font-family: var(--font-mono); font-size: 12.5px; }
+
+/* ── Próximas etapas ── */
+.steps { display: flex; flex-direction: column; }
+.steps .check-line { padding: 12px 18px; }
+.steps .check-line .t { font-weight: 600; }
+.steps .check-line .d { color: var(--text-2); font-size: .93em; margin-top: 2px; }
+.check-box.on { background: var(--ok); border-color: var(--ok); color: #fff; }
+.check-box .icon { width: 12px; height: 12px; }
+
+/* ── Entrada e primeiro acesso ── */
+.wl-card.narrow { width: min(520px, 100%); }
+.form { display: flex; flex-direction: column; gap: 14px; }
+.form-error { color: var(--err); font-size: .93em; min-height: 1.3em; }
+.reset-help { font-size: .92em; color: var(--text-2); line-height: 1.55; }
+.reset-help summary { cursor: pointer; color: var(--text-3); }
+.reset-help code, .hd-text code, .srv-page code { font-family: var(--font-mono); font-size: .92em; background: var(--surface-2); border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; }
+
+/* ── Configurações ── */
+.set-card { padding: 20px 22px; display: flex; flex-direction: column; gap: 14px; }
+.set-card h2 { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-2); }
+.set-card .form { max-width: 380px; }
+.set-card p { margin: 0; color: var(--text-2); line-height: 1.55; max-width: 66ch; }
+
+@media (max-width: 760px) {
+  .srv-top { padding: 0 14px; gap: 10px; }
+  .srv-brand .name, .srv-nav button span, .srv-hd span.label { display: none; }
+  .srv-main { padding: 18px 14px 40px; }
+  .srv .banners { padding: 0 14px; }
+  .hd-facts .kv { grid-template-columns: 110px 1fr; }
+}

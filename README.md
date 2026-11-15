@@ -120,6 +120,32 @@ flowchart LR
 - **macOS:** os apps não são notarizados → clique com o botão direito → **Abrir**.
 - No Admin: credenciais → login (QR code pelo celular) → canal. Em **Configurações › Telegram**, gere o arquivo `configuracao.alexandria`; no Alexandria, use **Usar arquivo de configuração** e entre com uma conta que participa do canal.
 
+## 🖥️ Alexandria no servidor (ZimaOS) — em construção
+
+Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
+
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD e o diagnóstico. O cadastro, a leitura, o Claude e o Telegram chegam nas próximas versões.
+
+**Como a biblioteca fica protegida.** Se o HD estiver desligado, a pasta que o Docker liga ao app continua existindo — vazia, no disco do sistema. Para nunca gravar nela por engano, a biblioteca tem uma **marca** (o arquivo `.alexandria-volume`, com um código que também fica nas configurações): o app só grava quando encontra a marca certa. Sem ela, espera e avisa.
+
+| Pasta no container | O que guarda | Onde ligar no Zima |
+|---|---|---|
+| `/config` | senha, logins, configurações e filas (pequena) | `/DATA/AppData/alexandria/config` |
+| `/biblioteca` | obras, capas e fichas: `acervo/`, `entrada/`, `lixeira/` | uma pasta do **HD externo** |
+
+**Instalar no ZimaOS**
+1. Publique a imagem: **Actions → Imagem do servidor → Run workflow** (etiqueta `teste`). Na primeira vez, confira em *Packages* do GitHub se a imagem `alexandria-server` está pública (ou entre com a sua conta do GitHub no Docker do Zima).
+2. No ZimaOS, instale um app personalizado importando [`server/zimaos/docker-compose.yml`](server/zimaos/docker-compose.yml) e troque a pasta de `/biblioteca` pela pasta do seu HD.
+3. Abra o app (porta `8484`), crie a senha e, no **Painel**, confira se o disco e o tamanho mostrados são os do HD antes de clicar em **Preparar esta pasta**.
+4. Abra **Diagnóstico**: tudo deve estar verde.
+
+| Situação | O que fazer |
+|---|---|
+| Esqueci a senha | Nas configurações do app no ZimaOS, adicione a variável `ALEXANDRIA_REDEFINIR_SENHA` = `1`, salve, crie a senha nova pelo navegador e apague a variável. |
+| "O HD da biblioteca não foi encontrado" | O HD está desligado ou desmontado. Ao religar, o app percebe sozinho; se não perceber em um minuto, reinicie o app no ZimaOS. |
+| "O HD não aceita gravação" | Disco montado só para leitura, ou o usuário do app sem permissão na pasta: ajuste `PUID`/`PGID` nas variáveis do app (sem elas, roda como root). |
+| "Nenhuma pasta do Zima está ligada" | O app foi instalado sem ligar `/config` ou `/biblioteca` a uma pasta: corrija nas configurações do app. |
+
 ## 🔄 Atualizações
 
 | Instalação | Como atualiza |
@@ -158,9 +184,10 @@ npm run admin        # ou: npm run reader
 
 | Script | O que faz |
 |---|---|
-| `npm run setup` | Instala as dependências dos três pacotes |
+| `npm run setup` | Instala as dependências de todos os pacotes |
 | `npm run admin` / `npm run reader` | Abre o app (copia `shared/` antes) |
-| `npm test` | Testes de `shared/`, do leitor e do Admin (`node --test`) |
+| `npm run server` | Liga o servidor em `http://localhost:8484`, com as pastas de teste em `demo-data/server/` |
+| `npm test` | Testes de `shared/`, do leitor, do Admin e do servidor (`node --test`) |
 | `npm run check` | Sintaxe de todo o JavaScript e JSON |
 | `npm run demo:data` | Gera `demo-data/`: um canal falso com ~40 obras (HQs, mangás, revistas e livros inventados ou em domínio público, com capas desenhadas) e 5 itens para testar a importação |
 | `npm run demo:admin` / `npm run demo:reader` | Abre o app com o canal falso (sem Telegram) |
@@ -175,6 +202,8 @@ alexandria/
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
+├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), ponte com a interface, diagnóstico
+├── server/src/web/       interface no navegador (primeiro acesso, painel do HD, diagnóstico, configurações)
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release
 ```

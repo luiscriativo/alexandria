@@ -59,5 +59,7 @@ reader/src/main/shared/
 reader/src/renderer/shared/
 admin/src/main/shared/
 admin/src/renderer/shared/
+server/src/main/shared/
+server/src/web/shared/
 reader/build/
 admin/build/

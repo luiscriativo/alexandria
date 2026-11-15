@@ -1,4 +1,4 @@
-# Checagem a cada push/pull request: sintaxe e testes dos dois apps e do shared/.
+# Checagem a cada push/pull request: sintaxe e testes dos dois apps, do servidor e do shared/.
 # Os instaladores são gerados só pelo workflow Release.
 
 name: CI
@@ -28,6 +28,6 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: '**/package-lock.json'
-      - run: npm ci && npm ci --prefix reader && npm ci --prefix admin
+      - run: npm ci && npm ci --prefix reader && npm ci --prefix admin && npm ci --prefix server
       - run: npm run check
       - run: npm test

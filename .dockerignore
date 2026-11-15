@@ -1,0 +1,14 @@
+# A imagem do servidor só precisa de shared/, scripts/sync-shared.js e server/ (ver server/Dockerfile)
+.git
+.github
+.claude
+**/node_modules
+**/dist
+admin
+reader
+docs
+demo-data
+*.md
+# Cópias geradas (são refeitas dentro da imagem)
+server/src/main/shared
+server/src/web/shared

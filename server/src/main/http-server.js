@@ -1,0 +1,257 @@
+// Servidor web: entrega a interface, cuida da entrada com senha e liga a interface ao núcleo.
+//
+//  GET  /                      a interface (arquivos de src/web)
+//  GET  /api/health            "estou no ar" (para o Docker; não revela nada)
+//  GET  /api/auth/state        precisa criar a senha? este navegador já entrou?
+//  POST /api/auth/setup|login|logout|logout-all|change
+//  POST /api/rpc/<canal>       chama uma função do núcleo: { args: [...] } → o que ela devolve
+//  GET  /api/events            avisos do servidor para a aba aberta (Server-Sent Events)
+//
+// Segurança: tudo em /api/rpc e /api/events exige a sessão (cookie HttpOnly, SameSite=Strict).
+// Toda chamada que altera algo precisa do cabeçalho X-Alexandria e, se o navegador mandar a
+// origem, ela tem de ser o próprio servidor — uma página de outro site não consegue comandar
+// o Alexandria pelo seu navegador. Os arquivos da interface são públicos (a tela de entrada
+// precisa deles); os dados, não.
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const { friendlyError } = require('./shared/errors');
+
+const COOKIE = 'alx_sessao';
+const MAX_BODY = 1024 * 1024;
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
+};
+const CSP = "default-src 'self'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+class WebServer {
+  /**
+   * @param {object} o
+   * @param {import('./server-core').ServerCore} o.core
+   * @param {import('./auth').Auth} o.auth
+   * @param {string} o.webDir
+   * @param {number} [o.port]
+   * @param {string} [o.host]
+   * @param {(msg: string) => void} [o.log]
+   */
+  constructor({ core, auth, webDir, port = 8484, host = '0.0.0.0', log = () => {} }) {
+    this.core = core;
+    this.auth = auth;
+    this.webDir = path.resolve(webDir);
+    this.port = port;
+    this.host = host;
+    this.log = log;
+    this.clients = new Map(); // resposta aberta de /api/events → código de sessão
+    this.server = http.createServer((req, res) => {
+      this._route(req, res).catch((err) => {
+        this.log(`erro em ${req.method} ${req.url}: ${err?.stack || err}`);
+        if (!res.headersSent) this._json(res, 500, { ok: false, error: 'O servidor encontrou um erro inesperado.' });
+        else res.end();
+      });
+    });
+    this.server.on('clientError', (_e, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { /* já fechou */ } });
+    this.onEvent = (channel, data) => this._broadcast(channel, data);
+    this.onAuth = () => this._dropInvalidClients();
+    this.keepAlive = null;
+  }
+
+  start() {
+    this.core.on('event', this.onEvent);
+    this.auth.on('changed', this.onAuth);
+    // Uma linha de comentário de tempos em tempos mantém a conexão de eventos aberta
+    this.keepAlive = setInterval(() => { for (const res of this.clients.keys()) { try { res.write(': ok\n\n'); } catch { /* cai no close */ } } }, 25000);
+    this.keepAlive.unref?.();
+    return new Promise((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(this.port, this.host, () => {
+        this.server.off('error', reject);
+        this.port = this.server.address().port;
+        resolve(this.port);
+      });
+    });
+  }
+
+  stop() {
+    clearInterval(this.keepAlive);
+    this.core.off('event', this.onEvent);
+    this.auth.off('changed', this.onAuth);
+    for (const res of this.clients.keys()) { try { res.end(); } catch { /* já fechou */ } }
+    this.clients.clear();
+    return new Promise((resolve) => {
+      this.server.close(() => resolve());
+      this.server.closeAllConnections?.();
+    });
+  }
+
+  // ── Respostas ────────────────────────────────────────────────────────────
+
+  _headers(extra = {}) {
+    return { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Resource-Policy': 'same-origin', ...extra };
+  }
+
+  _json(res, status, body, extra = {}) {
+    const data = JSON.stringify(body === undefined ? null : body);
+    res.writeHead(status, this._headers({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(data), ...extra }));
+    res.end(data);
+  }
+
+  _sessionCookie(token) {
+    const days = Math.round(this.auth.sessionMs / 86400000);
+    return token
+      ? `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${days * 86400}`
+      : `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+  }
+
+  _token(req) { return parseCookies(req.headers.cookie)[COOKIE] || ''; }
+
+  /** Uma chamada que altera algo veio mesmo da interface deste servidor? */
+  _sameSite(req) {
+    if (req.headers['x-alexandria'] !== '1') return false;
+    const origin = req.headers.origin;
+    if (!origin) return true; // chamadas da mesma origem em alguns navegadores não mandam Origin
+    try { return new URL(origin).host === req.headers.host; } catch { return false; }
+  }
+
+  async _body(req) {
+    if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return {};
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_BODY) throw Object.assign(new Error('Pedido grande demais.'), { friendly: true, status: 413 });
+      chunks.push(c);
+    }
+    if (!size) return {};
+    try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8')); return v && typeof v === 'object' ? v : {}; } catch {
+      throw Object.assign(new Error('Pedido em formato inválido.'), { friendly: true, status: 400 });
+    }
+  }
+
+  // ── Rotas ────────────────────────────────────────────────────────────────
+
+  async _route(req, res) {
+    let url;
+    try { url = new URL(req.url, 'http://alexandria'); } catch { res.writeHead(400); res.end(); return; }
+    const p = url.pathname;
+    if (!p.startsWith('/api/')) return this._static(req, res, p);
+    if (p === '/api/health') return this._json(res, 200, { ok: true });
+
+    const token = this._token(req);
+    const authed = this.auth.check(token);
+    const meta = { ip: req.socket.remoteAddress || '', ua: req.headers['user-agent'] || '' };
+
+    if (req.method === 'GET' && p === '/api/auth/state') {
+      return this._json(res, 200, { needsSetup: this.auth.needsSetup(), authenticated: authed, app: { name: this.core.appName, version: this.core.version } });
+    }
+    if (req.method === 'GET' && p === '/api/events') {
+      if (!authed) return this._json(res, 401, { ok: false, error: 'Entre com a senha.' });
+      return this._events(req, res, token);
+    }
+    if (req.method !== 'POST') return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
+    if (!this._sameSite(req)) return this._json(res, 403, { ok: false, error: 'Pedido recusado: ele não veio da interface do Alexandria.' });
+
+    let body;
+    try { body = await this._body(req); } catch (err) { return this._json(res, err.status || 400, { ok: false, error: err.message }); }
+
+    if (p.startsWith('/api/auth/')) return this._auth(res, p.slice('/api/auth/'.length), body, { token, authed, meta });
+    if (p.startsWith('/api/rpc/')) {
+      if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
+      let channel;
+      try { channel = decodeURIComponent(p.slice('/api/rpc/'.length)); } catch { return this._json(res, 400, { ok: false, error: 'Pedido inválido.' }); }
+      return this._json(res, 200, await this.core.invoke(channel, body.args));
+    }
+    return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
+  }
+
+  async _auth(res, action, body, { token, authed, meta }) {
+    try {
+      if (action === 'setup') {
+        const t = await this.auth.setup(body.password, meta);
+        this.log('senha da interface criada');
+        return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie(t) });
+      }
+      if (action === 'login') {
+        const t = await this.auth.login(body.password, meta);
+        return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie(t) });
+      }
+      if (action === 'logout') {
+        this.auth.logout(token);
+        return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie('') });
+      }
+      if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
+      if (action === 'logout-all') {
+        this.auth.logoutAll(token);
+        return this._json(res, 200, { ok: true, sessions: this.auth.sessionCount() });
+      }
+      if (action === 'change') {
+        await this.auth.change(body.current, body.next, { keepToken: token, ip: meta.ip });
+        this.log('senha da interface trocada');
+        return this._json(res, 200, { ok: true });
+      }
+      if (action === 'sessions') return this._json(res, 200, { ok: true, sessions: this.auth.sessionCount() });
+      return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
+    } catch (err) {
+      if (err?.code === 'WRONG_PASSWORD' || err?.code === 'TOO_MANY') this.log(`entrada recusada (${err.code}) de ${meta.ip}`);
+      return this._json(res, 200, { ok: false, error: friendlyError(err), code: err?.code });
+    }
+  }
+
+  // ── Avisos (Server-Sent Events) ──────────────────────────────────────────
+
+  _events(req, res, token) {
+    res.writeHead(200, this._headers({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
+    res.write('retry: 3000\n\n');
+    this.clients.set(res, token);
+    req.on('close', () => this.clients.delete(res));
+  }
+
+  _broadcast(channel, data) {
+    if (!this.clients.size) return;
+    const line = `data: ${JSON.stringify({ channel, data: data === undefined ? null : data })}\n\n`;
+    for (const res of this.clients.keys()) { try { res.write(line); } catch { this.clients.delete(res); } }
+  }
+
+  /** Sessão encerrada (saiu, trocou a senha): fecha os avisos dessas abas. */
+  _dropInvalidClients() {
+    for (const [res, token] of this.clients) {
+      if (!this.auth.check(token)) { try { res.end(); } catch { /* já fechou */ } this.clients.delete(res); }
+    }
+  }
+
+  // ── Arquivos da interface ────────────────────────────────────────────────
+
+  _static(req, res, pathname) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
+    let rel;
+    try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400, this._headers()); res.end(); return; }
+    if (rel === '/' || rel === '') rel = '/index.html';
+    const file = path.join(this.webDir, rel);
+    // Nada de sair da pasta da interface ("..", caminhos absolutos)
+    if (file !== this.webDir && !file.startsWith(this.webDir + path.sep)) { res.writeHead(404, this._headers()); res.end(); return; }
+    let stat;
+    try { stat = fs.statSync(file); } catch { stat = null; }
+    if (!stat || !stat.isFile()) { res.writeHead(404, this._headers({ 'Content-Type': 'text/plain; charset=utf-8' })); res.end('Não encontrado'); return; }
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
+    const headers = this._headers({ 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, ...(type.startsWith('text/html') ? { 'Content-Security-Policy': CSP } : {}) });
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+  }
+}
+
+module.exports = { WebServer, COOKIE, parseCookies };
