@@ -64,6 +64,5 @@ export const isPremium = () => !!S.tg?.user?.premium;
 export const fileLimit = () => (isPremium() ? 4000 : 2000) * 1024 * 1024;
 export const limitLabel = () => (isPremium() ? '4 GB por arquivo (Premium)' : '2 GB por arquivo');
 
-export const LANGS = [['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol'], ['fr', 'Francês'], ['it', 'Italiano'], ['de', 'Alemão'], ['ja', 'Japonês']];
 export const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
-export const SOURCE_LABEL = { file: 'do arquivo', filename: 'do nome do arquivo', comicinfo: 'do ComicInfo.xml', googlebooks: 'do Google Books', openlibrary: 'da Open Library', claude: 'do Claude', manual: 'editado por você', catalog: 'das outras edições da série' };
+export { LANGS, SOURCE_LABEL } from './shared/meta-form.js';

@@ -1,0 +1,113 @@
+// Dados das obras, sem Electron e sem Telegram: limpar o que vem da ficha, usar as grafias que
+// já existem no acervo (série, editora, gênero, tags), encaixar uma obra recém-analisada no
+// acervo e transformar o rascunho da importação numa obra do catálogo.
+//
+// `works` é sempre a lista de obras do acervo de quem chama (o Admin passa a do canal; o
+// servidor, a do HD).
+'use strict';
+
+const md = require('./metadata');
+const { categories, tagsOf, publishers, seriesList, normalize, sortKey } = require('./catalog-view');
+const { KINDS } = require('./schema');
+
+const TEXT_FIELDS = { title: 300, originalTitle: 300, series: 200, number: 24, publisher: 160, language: 8, isbn: 20, category: 80, description: 5000 };
+const LIST_FIELDS = { authors: 40, artists: 40, translators: 40 };
+
+/** Patch vindo da interface → campos válidos (o resto é ignorado). */
+function cleanMeta(patch, works = []) {
+  const out = {};
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (k in TEXT_FIELDS) {
+      let t = String(v ?? '').trim().slice(0, TEXT_FIELDS[k]);
+      if (k === 'description') t = t.replace(/\r\n/g, '\n');
+      else t = t.replace(/\s+/g, ' ');
+      if (k === 'language') t = t.toLowerCase().slice(0, 2);
+      if (k === 'isbn') t = md.cleanIsbn(t) || t.replace(/[^0-9Xx-]/g, '');
+      if (k === 'number') t = t.replace(/^(n[º°o]?\.?|#)\s*/i, '').replace(/^0+(?=\d)/, '');
+      out[k] = t;
+    } else if (k in LIST_FIELDS) {
+      const list = Array.isArray(v) ? v : String(v || '').split(/[,;\n]/);
+      out[k] = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))].slice(0, LIST_FIELDS[k]);
+    } else if (k === 'tags') {
+      // "#Faroeste, faroeste , bonelli" → ['Faroeste', 'bonelli']: sem # e sem repetir a mesma tag com outra grafia
+      const seen = new Set();
+      out.tags = (Array.isArray(v) ? v : String(v || '').split(/[,;\n]/)).map((t) => String(t).trim().replace(/^#+/, '').trim()).filter((t) => {
+        const key = t.toLocaleLowerCase('pt-BR');
+        if (!t || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).slice(0, 20);
+    } else if (k === 'year') {
+      const n = Number(v);
+      out.year = v === '' || v == null ? null : (Number.isInteger(n) && n >= 1450 && n <= 2100 ? n : null);
+    } else if (k === 'month') {
+      const n = Number(v);
+      out.month = v === '' || v == null ? null : (Number.isInteger(n) && n >= 1 && n <= 12 ? n : null);
+    } else if (k === 'volume') {
+      const n = Number(v);
+      out.volume = v === '' || v == null ? null : (Number.isInteger(n) && n >= 0 && n <= 9999 ? n : null);
+    } else if (k === 'kind') {
+      if (KINDS.includes(v)) out.kind = v;
+    } else if (k === 'rtl') {
+      out.rtl = !!v;
+    } else if (k === 'links') {
+      out.links = (Array.isArray(v) ? v : String(v || '').split(/\s+/)).map((u) => String(u).trim()).filter((u) => /^https?:\/\/\S+$/i.test(u) && u.length <= 500).slice(0, 8);
+    }
+  }
+  return canonicalMeta(out, works);
+}
+
+/** Série do acervo com o mesmo nome (sem ligar para acentos, maiúsculas e artigo: "Cavaleiro de Prata" = "O Cavaleiro de Prata"). */
+function knownSeries(name, list = []) {
+  if (!name) return null;
+  return seriesList(list).find((s) => s.key === normalize(name) || sortKey(s.name) === sortKey(name))?.name || null;
+}
+
+/** Série, editora, gênero e tags com a grafia que já existe no acervo ("bonelli" vira "Bonelli"). */
+function canonicalMeta(meta, list = []) {
+  const pick = (facetList, value) => facetList.find((x) => normalize(x.name) === normalize(value))?.name || value;
+  if (meta.category) meta.category = pick(categories(list), meta.category);
+  if (meta.publisher) meta.publisher = pick(publishers(list), meta.publisher);
+  if (meta.series) meta.series = knownSeries(meta.series, list) || meta.series;
+  if (Array.isArray(meta.tags) && meta.tags.length) {
+    const known = new Map(tagsOf(list).map((t) => [normalize(t.name), t.name]));
+    meta.tags = meta.tags.map((t) => known.get(normalize(t)) || t);
+  }
+  return meta;
+}
+
+/**
+ * Acerta a obra recém-analisada com o que já existe no acervo: série e editora com a mesma
+ * grafia; "Almanaque do Riso 1983" sem série, mas com o nome de uma série do acervo, entra nela
+ * (com a editora e o tipo das outras edições, se faltarem).
+ */
+function fitToCatalog(d, works = []) {
+  const m = d.meta;
+  if (!m.series && m.title) {
+    const s = knownSeries(m.title, works);
+    if (s) { m.series = s; d.sources.series = d.sources.title || 'filename'; }
+  }
+  const before = m.series;
+  canonicalMeta(m, works);
+  const series = m.series && seriesList(works).find((x) => x.name === m.series);
+  if (series) {
+    if (!m.publisher && series.publisher) { m.publisher = series.publisher; d.sources.publisher = 'catalog'; }
+    if (!d.sources.kind && series.kind && d.format && !['epub', 'mobi', 'azw3', 'fb2'].includes(d.format)) m.kind = series.kind;
+    if (before !== m.series) d.notes.push(`Entrou na série "${m.series}", que já está no acervo.`);
+    // Título igual à série: "Série nº X" já basta
+    if (normalize(m.title) === normalize(before) || sortKey(m.title) === sortKey(m.series)) m.title = m.series;
+  }
+}
+
+/** Obra pronta para o catálogo a partir do rascunho. */
+function workFromDraft(d) {
+  const m = d.meta;
+  return {
+    kind: m.kind, format: d.format, title: (m.title || m.series || d.name).trim(), originalTitle: m.originalTitle || '', series: m.series || '', number: m.number || '',
+    volume: m.volume ?? null, authors: m.authors || [], artists: m.artists || [], translators: m.translators || [], publisher: m.publisher || '', year: m.year ?? null,
+    month: m.month ?? null, language: m.language || '', isbn: m.isbn || '', category: m.category || '', tags: m.tags || [], description: m.description || '',
+    rtl: !!m.rtl, pages: d.pages || 0, cover: null, file: null, links: m.links || [], sources: { ...d.sources }, sourceName: d.name, fingerprint: d.fingerprint || '',
+  };
+}
+
+module.exports = { cleanMeta, knownSeries, canonicalMeta, fitToCatalog, workFromDraft, TEXT_FIELDS, LIST_FIELDS };

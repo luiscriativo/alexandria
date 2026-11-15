@@ -1,0 +1,76 @@
+/* Alexandria — peças de cadastro comuns ao Admin e ao servidor: a ficha da obra ao lado da
+   lista, as caixas de marcar, a lista da importação, a grade de capas do acervo, o formulário
+   de metadados e a busca online. Tokens e componentes básicos vêm de base.css. */
+
+/* ── Ficha (painel à direita) ── */
+.panel-body { padding: 20px 22px 30px; display: flex; flex-direction: column; gap: 16px; }
+.panel-hero { display: flex; gap: 16px; align-items: flex-start; }
+.panel-cover { width: 118px; flex: none; }
+.panel-title { font-family: var(--font-serif); font-size: 24px; line-height: 1.1; }
+.panel-body .insp-section { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px dashed var(--border-strong); }
+.empty-insp { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 30px 10px 10px; color: var(--text-3); }
+.empty-insp .icon { width: 30px; height: 30px; }
+.kv-lines { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.kv-lines .icon { width: 15px; height: 15px; color: var(--text-3); }
+
+/* ── Marcar ── */
+.ck { width: 18px; height: 18px; border-radius: 2px; border: 1.5px solid var(--border-strong); background: transparent; flex: none; display: grid; place-items: center; cursor: pointer; padding: 0; color: var(--accent-ink); }
+.ck.on { background: var(--accent); border-color: var(--accent); }
+.ck .icon { width: 12px; height: 12px; stroke-width: 3; }
+
+/* ── Importar ── */
+.import-empty { display: grid; grid-template-columns: 1fr 380px; gap: 24px; align-items: start; }
+.dropzone { border: 1.5px dashed var(--border-strong); border-radius: var(--radius); padding: 48px 30px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.dropzone > .icon { width: 44px; height: 44px; color: var(--text-3); }
+.dropzone h2 { font-family: var(--font-serif); font-size: 30px; font-weight: 500; }
+.dropzone p { max-width: 560px; line-height: 1.55; }
+.drop .dropzone, .import-list.drop { outline: 2px dashed var(--signal); outline-offset: 4px; }
+.import-list { display: flex; flex-direction: column; gap: 14px; }
+.list-tools { gap: 10px; }
+.items { display: flex; flex-direction: column; gap: 8px; }
+.item { display: flex; align-items: center; gap: 14px; padding: 9px 14px 9px 12px; border-radius: 3px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; }
+.item:hover { border-color: var(--border-strong); }
+.item.sel { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 6%, var(--surface)); }
+.item.failed { opacity: .75; }
+.item-cover { width: 44px; flex: none; }
+.item-cover .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.item-title { font-family: var(--font-serif); font-size: 16px; }
+.fmt { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-2); border: 1px solid var(--border-strong); border-radius: 2px; padding: 2px 6px; }
+.steps-card .check-line { font-size: 13.5px; }
+.notes { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); display: flex; flex-direction: column; gap: 3px; }
+.btn.signal-line { color: var(--signal); border-color: color-mix(in srgb, var(--signal) 55%, transparent); }
+
+/* ── Acervo em capas ── */
+.book-grid.tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 22px 18px; }
+.tile .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.tile.sel .cover { box-shadow: 0 0 0 2px var(--signal); }
+.tile-ck { position: absolute; right: 8px; top: 8px; z-index: 3; background: rgba(10, 10, 9, .7); opacity: 0; }
+.tile:hover .tile-ck, .tile-ck.on { opacity: 1; }
+.tile-status { position: absolute; left: 8px; bottom: 10px; z-index: 2; }
+.tile-status .badge { background: rgba(14, 13, 11, .88); }
+.tile-status .badge.ok { display: none; }
+.toolbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toolbar-row.selection { padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--surface); }
+.works-table.fixed { table-layout: fixed; width: 100%; }
+.works-table.fixed td { max-width: none; }
+
+/* ── Ficha de metadados ── */
+.meta-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.meta-form .field.wide { grid-column: 1 / -1; }
+.meta-form .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.meta-form .label-row { display: flex; align-items: baseline; gap: 6px; justify-content: space-between; }
+.meta-form .src { font-size: 10.5px; color: var(--signal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta-form .input { height: 32px; background: var(--bg); }
+.meta-form textarea.input { height: auto; min-height: 60px; line-height: 1.45; font-family: var(--font); }
+.meta-form .segmented { align-self: flex-start; }
+.meta-form details.more { border-top: 1px dashed var(--border-strong); padding-top: 8px; }
+.meta-form details.more > summary { cursor: pointer; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; }
+.check-row { flex-direction: row; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; grid-column: 1 / -1; }
+
+/* ── Busca online ── */
+.lookup { display: flex; flex-direction: column; gap: 10px; }
+.lookup-results { display: flex; flex-direction: column; gap: 8px; }
+.lookup-item { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.lk-cover { width: 46px; flex: none; aspect-ratio: 2 / 3; background: var(--surface-2); display: grid; place-items: center; overflow: hidden; border: 1px solid var(--border); }
+.lk-cover img { width: 100%; height: 100%; object-fit: cover; }
+.lk-title { font-family: var(--font-serif); font-size: 15px; line-height: 1.2; }
