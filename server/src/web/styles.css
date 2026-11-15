@@ -54,6 +54,8 @@ body { margin: 0; }
 .steps .check-line { padding: 12px 18px; }
 .steps .check-line .t { font-weight: 600; }
 .steps .check-line .d { color: var(--text-2); font-size: .93em; margin-top: 2px; }
+.steps a.btn { text-decoration: none; flex: none; }
+.steps .btn { flex: none; }
 .check-box.on { background: var(--ok); border-color: var(--ok); color: #fff; }
 .check-box .icon { width: 12px; height: 12px; }
 

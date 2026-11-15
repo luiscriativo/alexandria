@@ -6,13 +6,16 @@
 #   /config      configurações, senha, logins e filas  → disco do Zima (pequeno)
 #   /biblioteca  obras, capas e fichas                 → HD externo (grande)
 #
+# A imagem "latest" é a última versão publicada (junto com os apps de desktop). Para atualizar,
+# use "Atualizar" nas configurações do app no ZimaOS.
+#
 # Opcional, em "environment":
 #   PUID / PGID                     usuário dono dos arquivos criados (sem eles, root)
 #   ALEXANDRIA_REDEFINIR_SENHA: 1   apaga a senha da interface (tire depois de criar a nova)
 name: alexandria
 services:
   alexandria:
-    image: ghcr.io/luiscriativo/alexandria-server:teste
+    image: ghcr.io/luiscriativo/alexandria-server:latest
     container_name: alexandria
     restart: unless-stopped
     init: true
@@ -66,8 +69,8 @@ x-casaos:
     en_US: Your comics and books library on your own drive
     pt_BR: Sua biblioteca de HQs e livros no seu HD
   description:
-    en_US: Catalogue and read comics, magazines and books stored on an external drive, from the browser. Optionally sends works to a private Telegram channel.
-    pt_BR: Cadastre e leia HQs, revistas e livros guardados num HD externo, pelo navegador. Envia ao canal privado do Telegram só quando você pedir.
+    en_US: Catalogue and read comics, magazines and books stored on an external drive, from the browser. Looks up metadata with your Claude account and, optionally, sends works to a private Telegram channel — only when you ask.
+    pt_BR: Cadastre e leia HQs, revistas e livros guardados num HD externo, pelo navegador. Pesquisa os dados das obras com a sua conta do Claude e, se quiser, envia ao seu canal privado do Telegram — só quando você pedir.
   icon: https://raw.githubusercontent.com/luiscriativo/alexandria/main/docs/icon-256.png
   index: /
   port_map: "8484"

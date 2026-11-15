@@ -8,8 +8,8 @@ import { readerMark } from './shared/logos.js';
 import { meter, kvTable } from './shared/widgets.js';
 import { formatBytes, plural } from './shared/format.js';
 import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector, workById, coverUrl, putWork } from './catalog-views.js';
-import { setClaudeHost, wireClaudeEvents, loadClaude, jobBar, claudeCard } from './claude-views.js';
-import { setTelegramHost, wireTelegramEvents, loadChannel, telegramCard } from './telegram-views.js';
+import { K, setClaudeHost, wireClaudeEvents, loadClaude, jobBar, claudeCard } from './claude-views.js';
+import { T, setTelegramHost, wireTelegramEvents, loadChannel, telegramCard } from './telegram-views.js';
 
 const root = document.getElementById('app');
 const MIN_PASSWORD = 8;
@@ -311,24 +311,45 @@ function libraryCard(st) {
     h('div.hd-actions', V.actions));
 }
 
-const STEPS = [
-  ['Instalação, senha e HD', 'O servidor roda no seu Zima e a biblioteca fica mesmo no HD.', true],
-  ['Catalogar no HD', 'Arrastar arquivos para a página (ou usar a pasta entrada), conferir a ficha e a capa de cada obra, tratar as repetidas e guardar no acervo, em pastas legíveis.', true],
-  ['Ler no navegador', 'A Biblioteca (no topo): capas, séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.', true],
-  ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor: na importação, numa obra ou revisando o acervo em lotes. O login se faz em Configurações.', true],
-  ['Telegram', 'Opcional: enviar obras ao seu canal só quando você pedir, ver o que já está lá e trazer para o HD. A conta se liga em Configurações.', true],
-];
+/**
+ * Primeiros passos: o que já está pronto NESTA instalação e o que falta, com o atalho para
+ * cada coisa. Os dois últimos são opcionais.
+ */
+function firstSteps() {
+  const ok = S.library?.state === 'ok';
+  const works = C.works.length;
+  const waiting = importCount();
+  const cl = K.status;
+  const claudeOk = !!(cl?.installed && cl.hasToken && cl.test?.ok);
+  const tg = T.st?.tg;
+  const tgOk = !!T.st?.ready;
+  const link = (label, view) => button(label, { size: 'small', onClick: () => go(view) });
+  return [
+    { t: 'Biblioteca no HD', done: ok, d: ok ? 'A pasta do HD está ligada e preparada. É nela que o acervo fica.' : 'Ligue a pasta do HD ao app e prepare-a no cartão acima.' },
+    { t: 'Cadastrar as obras', done: works > 0,
+      d: works ? `${plural(works, 'obra', 'obras')} no acervo${waiting ? ` e ${plural(waiting, 'esperando', 'esperando')} na lista de importação` : ''}.` : 'Arraste arquivos ou pastas para a tela Importar (ou coloque-os na pasta entrada do HD), confira as fichas e guarde no acervo.',
+      action: ok ? link(works ? 'Importar mais' : 'Ir para Importar', 'import') : null },
+    { t: 'Ler no navegador', done: works > 0, d: 'A Biblioteca tem as capas, as séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.',
+      action: works ? h('a.btn.small', { href: '/ler/' }, icon('book-open'), 'Abrir a Biblioteca') : null },
+    { t: 'Pesquisar com o Claude', optional: true, done: claudeOk,
+      d: claudeOk ? 'A sua conta está ligada: o Claude pesquisa os dados das obras na importação, numa obra ou em lotes.' : !cl ? 'Conferindo…' : !cl.installed ? 'O Claude Code não está nesta instalação: atualize o app no ZimaOS.' : cl.hasToken ? 'Há um código de login guardado, mas ele ainda não foi aceito num teste.' : 'Com a sua conta do Claude, o servidor preenche série, autores, editora, ano e sinopse.',
+      action: claudeOk ? null : link(cl?.hasToken ? 'Testar o login' : 'Ligar a conta', 'settings') },
+    { t: 'Telegram', optional: true, done: tgOk,
+      d: tgOk ? `Ligado ao canal "${tg.channel?.title || tg.channelTitle}". Nada é enviado sem você pedir.` : !T.st ? 'Conferindo…' : !tg?.hasCredentials ? 'Para enviar obras ao seu canal quando quiser, ver o que já está lá e trazer para o HD.' : tg.channelError || 'A conta está configurada, mas não conectada agora.',
+      action: tgOk ? null : link(tg?.hasCredentials ? 'Ver a conexão' : 'Ligar a conta', 'settings') },
+  ];
+}
 
 function homeView() {
   return h('div.srv-page',
     h('header', h('h1', 'Painel'), h('p', 'A biblioteca fica numa pasta do seu HD. O Alexandria só grava nela quando encontra a marca da biblioteca — se o HD estiver desligado, ele espera em vez de gravar no disco do Zima.')),
     libraryCard(S.library),
     h('section.col', { style: { gap: '10px' } },
-      h('h2', { style: { fontFamily: 'var(--font-mono)', fontSize: '11.5px', letterSpacing: '.12em', textTransform: 'uppercase', color: 'var(--text-2)' } }, 'O que já funciona e o que vem a seguir'),
-      h('div.card.steps', STEPS.map(([t, d, done]) => h('div.check-line',
-        h(`span.check-box${done ? '.on' : ''}`, done ? icon('check') : null),
-        h('div.grow', h('div.t', t), h('div.d', d)),
-        h(`span.badge.${done ? 'ok' : 'outline'}`, done ? 'pronto' : 'a seguir'))))));
+      h('h2', { style: { fontFamily: 'var(--font-mono)', fontSize: '11.5px', letterSpacing: '.12em', textTransform: 'uppercase', color: 'var(--text-2)' } }, 'Primeiros passos'),
+      h('div.card.steps', firstSteps().map((x) => h('div.check-line',
+        h(`span.check-box${x.done ? '.on' : ''}`, x.done ? icon('check') : null),
+        h('div.grow', h('div.t', x.t, x.optional ? h('span.small.faint', { style: { fontWeight: 400, marginLeft: '8px' } }, 'opcional') : null), h('div.d', x.d)),
+        x.action || (x.done ? h('span.badge.ok', 'pronto') : null))))));
 }
 
 // ── Diagnóstico ──────────────────────────────────────────────────────────

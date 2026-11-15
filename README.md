@@ -124,7 +124,7 @@ flowchart LR
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo**, a **biblioteca com o leitor**, a **pesquisa com o Claude** e o **Telegram opcional**.
+**O que ele faz:** guarda da biblioteca no HD, senha da interface, **cadastro completo**, **biblioteca com o leitor**, **pesquisa com o Claude**, **Telegram opcional** e um diagnóstico de cada peça.
 
 - **Trazer os arquivos:** arraste arquivos ou pastas para a tela **Importar** (são enviados para a pasta `entrada/` da biblioteca) ou, se já estão no HD do servidor, mova-os para `entrada/` — instantâneo e sem gastar espaço.
 - **Conferir:** o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin). Dá para editar campo a campo ou várias de uma vez, buscar no Google Books e na Open Library e trocar a capa por uma imagem sua.
@@ -169,10 +169,13 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 | `/biblioteca` | obras, capas e fichas: `acervo/`, `entrada/`, `lixeira/` | uma pasta do **HD externo** |
 
 **Instalar no ZimaOS**
-1. Publique a imagem: **Actions → Imagem do servidor → Run workflow** (etiqueta `teste`). Na primeira vez, confira em *Packages* do GitHub se a imagem `alexandria-server` está pública (ou entre com a sua conta do GitHub no Docker do Zima).
-2. No ZimaOS, instale um app personalizado importando [`server/zimaos/docker-compose.yml`](server/zimaos/docker-compose.yml) e troque a pasta de `/biblioteca` pela pasta do seu HD.
-3. Abra o app (porta `8484`), crie a senha e, no **Painel**, confira se o disco e o tamanho mostrados são os do HD antes de clicar em **Preparar esta pasta**.
-4. Abra **Diagnóstico**: tudo deve estar verde.
+1. No ZimaOS, instale um app personalizado importando [`server/zimaos/docker-compose.yml`](server/zimaos/docker-compose.yml) e troque a pasta de `/biblioteca` pela pasta do seu HD. Ele usa a imagem `ghcr.io/luiscriativo/alexandria-server:latest`, publicada a cada versão junto com os apps de desktop.
+2. Abra o app (porta `8484`), crie a senha e, no **Painel**, confira se o disco e o tamanho mostrados são os do HD antes de clicar em **Preparar esta pasta**.
+3. O Painel mostra os **primeiros passos**: cadastrar, ler e, se quiser, ligar o Claude e o Telegram. Em **Diagnóstico**, tudo deve estar verde.
+
+Para **atualizar**, use "Atualizar" nas configurações do app no ZimaOS: a pasta `/config` e o HD não mudam. Fora do ZimaOS, o mesmo arquivo serve para o `docker compose` (troque `$AppID` e `$TZ` pelos seus valores).
+
+O servidor é aberto pela rede de casa em `http://`; não o exponha direto à internet.
 
 | Situação | O que fazer |
 |---|---|
@@ -189,8 +192,9 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 |---|---|
 | Windows (instalador) e Linux AppImage | O app baixa e instala sozinho; avisa quando está pronta (instala ao reiniciar). |
 | macOS, Windows portátil, `.deb` e `.rpm` | O app avisa da versão nova e abre a página da release. |
+| Servidor (ZimaOS / Docker) | "Atualizar" nas configurações do app no ZimaOS (imagem `latest`), ou `docker compose pull && docker compose up -d`. |
 
-Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (`latest*.yml` e `admin*.yml`).
+Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (`latest*.yml` e `admin*.yml`), e a imagem do servidor é publicada logo depois, com a mesma versão.
 
 ## 🔒 Seus dados
 
@@ -223,7 +227,7 @@ npm run admin        # ou: npm run reader
 |---|---|
 | `npm run setup` | Instala as dependências de todos os pacotes |
 | `npm run admin` / `npm run reader` | Abre o app (copia `shared/` antes) |
-| `npm run server` | Liga o servidor em `http://localhost:8484`, com as pastas de teste em `demo-data/server/` |
+| `npm run server` | Liga o servidor em `http://localhost:8484`, com as pastas de teste em `demo-data/server/` (com `ALEXANDRIA_TELEGRAM_FALSO=<pasta>`, usa um canal do Telegram de mentira) |
 | `npm test` | Testes de `shared/`, do leitor, do Admin e do servidor (`node --test`) |
 | `npm run check` | Sintaxe de todo o JavaScript e JSON |
 | `npm run demo:data` | Gera `demo-data/`: um canal falso com ~40 obras (HQs, mangás, revistas e livros inventados ou em domínio público, com capas desenhadas) e 5 itens para testar a importação |
@@ -243,7 +247,7 @@ alexandria/
 ├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, Telegram, painel do HD, diagnóstico, configurações)
 ├── server/src/web/ler/   biblioteca e leitor no navegador: a ponte com o servidor; as telas são as de reader/src/renderer, copiadas pelo sync
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
-└── .github/workflows/    CI e Release
+└── .github/workflows/    CI, Release (apps + imagem do servidor) e imagem de teste do servidor
 ```
 
 Os ganchos de desenvolvimento (`--user-data=<pasta>`, `--demo=<pasta>`, `dev:capture`, `dev:exec`) só existem fora do app instalado.
@@ -259,7 +263,7 @@ Os ganchos de desenvolvimento (`--user-data=<pasta>`, `--demo=<pasta>`, `dev:cap
 | `major` | 0.1.0 → 1.0.0 | mudança grande |
 | `teste` | — | só confere que tudo compila e empacota |
 
-O workflow roda os testes, gera os instaladores dos dois apps em Windows, macOS e Linux e **envia direto para a release** (nada passa pela cota de artefatos do Actions). Só se tudo der certo ele grava a versão nos `package.json`, cria a tag e publica. Escreva as novidades em `.github/NOVIDADES.md` (a primeira linha precisa citar a versão). Depois, faça Pull para trazer o commit da versão.
+O workflow roda os testes, gera os instaladores dos dois apps em Windows, macOS e Linux e **envia direto para a release** (nada passa pela cota de artefatos do Actions). Só se tudo der certo ele grava a versão nos `package.json` (e na ficha do app no ZimaOS), cria a tag e publica; em seguida constrói a imagem do servidor (`:<versão>` e `:latest`). Para experimentar o que está na `main` sem lançar versão, **Actions → Imagem do servidor** publica uma imagem com etiqueta de teste. Escreva as novidades em `.github/NOVIDADES.md` (a primeira linha precisa citar a versão). Depois, faça Pull para trazer o commit da versão.
 
 Arquivos: `Alexandria-<versão>-<sistema>-<arquitetura>` e `AlexandriaAdmin-<versão>-<sistema>-<arquitetura>`.
 
