@@ -16,29 +16,10 @@ const crypto = require('crypto');
 const { EventEmitter } = require('events');
 const { readRange } = require('./shared/range-reader');
 const { friendlyError, isCancel } = require('./shared/errors');
-const { numberLabel, displayTitle } = require('./shared/catalog-view');
+const { safeName, downloadName, asFormat } = require('./shared/work-names');
+const { displayTitle } = require('./shared/catalog-view');
 
 const abortError = () => Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
-const safeName = (n) => String(n || 'arquivo').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').replace(/[. ]+$/, '').trim().slice(0, 160) || 'arquivo';
-
-/** Nome legível para a obra baixada: "Série nº 012 - Título (1975).cbz". */
-function downloadName(work) {
-  const num = work.number && /^\d+$/.test(work.number) ? `nº ${work.number.padStart(3, '0')}` : numberLabel(work);
-  const title = displayTitle(work);
-  let base = title;
-  if (work.series && !title.toLowerCase().startsWith(work.series.toLowerCase())) base = `${work.series}${num ? ` ${num}` : ''} - ${title}`;
-  else if (num && work.number && !title.includes(work.number)) base = `${title} ${num}`;
-  if (work.year) base += ` (${work.year})`;
-  return `${safeName(base)}.${work.format}`;
-}
-
-/** A obra como se o arquivo fosse o de outro formato dela (para baixar). null se ela não tem esse formato. */
-function asFormat(work, format) {
-  if (!work || !format || format === work.format) return work;
-  const a = (work.alternates || []).find((x) => x.format === format);
-  return a ? { ...work, format: a.format, pages: a.pages || work.pages, file: { messageId: a.messageId, size: a.size, mimeType: a.mimeType, name: a.name } } : null;
-}
-
 /** Caminho livre na pasta (acrescenta " (2)" se já existir um arquivo diferente com o nome). */
 function freePath(dir, name, size) {
   const ext = path.extname(name);

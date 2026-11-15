@@ -25,6 +25,7 @@ const { LibraryVolume } = require('./library-volume');
 const { LibraryStore } = require('./library-store');
 const { Inbox } = require('./inbox');
 const { Imaging } = require('./imaging');
+const { Reading } = require('./reading');
 
 const GB = 1024 ** 3;
 
@@ -53,7 +54,7 @@ class ServerCore extends EventEmitter {
     fs.mkdirSync(this.configDir, { recursive: true });
     this.secrets = new SecretBox(path.join(this.configDir, 'chave.bin'));
     this.settings = new SettingsStore(path.join(this.configDir, 'settings.json'), {
-      defaults: { theme: 'system', libraryId: null },
+      defaults: { theme: 'system', libraryId: null, timezone: '' },
       secretKeys: ['apiHash', 'session', 'claudeToken'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
     });
@@ -63,9 +64,14 @@ class ServerCore extends EventEmitter {
       setId: (id) => this.settings.set({ libraryId: id || null }),
       ...(this.o.volume || {}),
     });
+    // Fuso: vale o que o Zima informou (TZ); sem ele, o que o navegador mandou da última vez
+    this.hostTz = process.env.TZ || '';
+    if (!this.hostTz && this.settings.get('timezone') && this.o.manageTz !== false) process.env.TZ = this.settings.get('timezone');
     this.imaging = this.o.imaging || new Imaging();
     this.store = new LibraryStore({ library: this.library, configDir: this.configDir, imaging: this.imaging, log: (m) => this.log(m), ...(this.o.store || {}) });
     this.inbox = new Inbox({ library: this.library, store: this.store, imaging: this.imaging, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.inbox || {}) });
+    this.reading = new Reading({ store: this.store, configDir: this.configDir, log: (m) => this.log(m) });
+    this.reading.on('pages', (p) => this.send('book:pages', p));
     this.library.on('status', (st) => { this._useLibraryTmp(st); this._onLibrary(st); this.send('library:status', st); });
     // Avisos pequenos: a interface guarda a lista e recebe só o que mudou (o acervo pode ter milhares de obras)
     this.store.on('reconciled', (r) => { this.send('catalog:reconciled', r); if (r.adopted || r.moved || r.missing) this.send('catalog:reload', null); });
@@ -108,6 +114,7 @@ class ServerCore extends EventEmitter {
     this.inbox?.stop();
     this.inbox?.flush();
     this.store?.flush();
+    this.reading?.shutdown();
   }
 
   /**
@@ -146,6 +153,8 @@ class ServerCore extends EventEmitter {
     return {
       name: this.appName, version: this.version, platform: process.platform, arch: process.arch, node: process.versions.node,
       server: true, hostname: os.hostname(), startedAt: this.startedAt,
+      // As telas do leitor montam o endereço da capa com este começo + o identificador da obra
+      imageBase: '/media/capa/',
     };
   }
 
@@ -162,7 +171,16 @@ class ServerCore extends EventEmitter {
       this.settings.set(clean);
       return { ok: true, settings: this.settings.publicView() };
     });
-    this.handle('diag:run', () => this.diagnostics());
+    this.handle('diag:run', (opts) => this.diagnostics(opts || {}));
+    // O navegador informa o fuso de quem está usando: sem TZ vindo do Zima, o servidor passa a usá-lo
+    this.handle('app:timezone', (tz) => {
+      const name = String(tz || '');
+      try { new Intl.DateTimeFormat('pt-BR', { timeZone: name }); } catch { throw userError('Fuso horário desconhecido.', 'INVALID'); }
+      if (!name || this.hostTz || this.o.manageTz === false) return { ok: true, applied: false, timezone: this.hostTz || this.settings.get('timezone') || '' };
+      if (this.settings.get('timezone') !== name) this.settings.set({ timezone: name });
+      process.env.TZ = name;
+      return { ok: true, applied: true, timezone: name };
+    });
     this.handle('library:status', () => lib.inspect());
     this.handle('library:init', (opts) => ({ ok: true, status: this._afterLibraryChange(lib.init(opts || {})) }));
     this.handle('library:adopt', (opts) => ({ ok: true, status: this._afterLibraryChange(lib.adopt(opts || {})) }));
@@ -225,6 +243,16 @@ class ServerCore extends EventEmitter {
       return { ok: true, results: r.results, errors: r.errors };
     });
 
+    // Ler no navegador (as telas do leitor de desktop, servidas pelo acervo do HD)
+    const reading = this.reading;
+    this.handle('reader:catalog', () => reading.catalogState());
+    this.handle('reader:progress:all', () => reading.progressAll());
+    this.handle('reader:progress:update', (id, pos) => reading.progressUpdate(id, pos));
+    this.handle('reader:progress:finished', (id, finished) => reading.progressFinished(id, finished));
+    this.handle('reader:book:open', async (id) => ({ ok: true, book: await reading.open(id) }));
+    this.handle('reader:book:close', (key) => { reading.close(key); return { ok: true }; });
+    this.handle('reader:book:assets', () => reading.assets());
+
     // Importação pela pasta entrada
     const inbox = this.inbox;
     this.handle('import:state', () => inbox.publicState());
@@ -254,6 +282,7 @@ class ServerCore extends EventEmitter {
    * grade) ou /media/rascunho/<id>/capa. Devolve o caminho no disco ou null.
    */
   mediaFile(kind, id, { mini = false } = {}) {
+    if (kind === 'capa') return this.mediaFile('obra', id, { mini: true });
     if (kind === 'obra') {
       const w = this.store.getWork(id);
       if (!w?.local?.cover) return null;
@@ -272,7 +301,7 @@ class ServerCore extends EventEmitter {
 
   // ── Diagnóstico ──────────────────────────────────────────────────────────
 
-  async diagnostics() {
+  async diagnostics({ clientTz = '' } = {}) {
     const checks = [];
     const add = (group, id, label, state, detail, fix) => checks.push({ group, id, label, state, detail, fix: fix || null });
     const lib = this.library.inspect();
@@ -330,7 +359,14 @@ class ServerCore extends EventEmitter {
     add('Servidor', 'memory', 'Memória', mem < 2 * GB ? 'warn' : 'ok', `${formatBytes(os.freemem())} livres de ${formatBytes(mem)}.${mem < 2 * GB ? ' Com menos de 2 GB, abrir HQs grandes pode ficar lento.' : ''}`);
     const uid = typeof process.getuid === 'function' ? `${process.getuid()}:${process.getgid()}` : '';
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    add('Servidor', 'clock', 'Data e hora', 'ok', `${new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${tz ? ` (${tz})` : ''}${uid ? ` · rodando como ${uid}` : ''}. Se a hora estiver errada, ajuste o fuso (TZ) nas configurações do app no ZimaOS.`);
+    const nowText = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+    const isUtc = (z) => !z || /^(UTC|GMT|Etc\/)/i.test(z);
+    const adopted = !this.hostTz && this.settings.get('timezone') === tz && !isUtc(tz);
+    // Servidor em UTC e você em outro fuso: as datas (lixeira, cópias do catálogo) sairiam erradas
+    const clockOff = isUtc(tz) && clientTz && !isUtc(clientTz);
+    add('Servidor', 'clock', 'Data e hora', clockOff ? 'warn' : 'ok', clockOff
+      ? `O servidor está com o relógio em UTC (${nowText}), e o seu navegador em ${clientTz}. Nas configurações do app no ZimaOS, adicione a variável TZ com o valor ${clientTz}.`
+      : `${nowText}${tz ? ` (${tz}${adopted ? ', o fuso do seu navegador' : ''})` : ''}${uid ? ` · rodando como ${uid}` : ''}.${adopted ? ' Para fixar outro fuso, defina a variável TZ nas configurações do app no ZimaOS.' : ''}`);
 
     // Rede: o que as próximas etapas vão precisar
     const reach = (host) => new Promise((resolve) => {

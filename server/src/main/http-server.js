@@ -8,6 +8,9 @@
 //  PUT  /api/upload?path=…     um arquivo arrastado para a página, gravado na pasta entrada
 //  POST /api/cover?kind=…&id=… uma imagem para ser a capa de uma obra
 //  GET  /api/events            avisos do servidor para a aba aberta (Server-Sent Events)
+//  GET  /ler/                  a biblioteca e o leitor (as telas do Alexandria de desktop)
+//  GET  /stream/…              páginas, PDFs por trechos e livros da obra aberta para ler
+//  GET  /baixar/<obra>         o arquivo da obra, para guardar no computador
 //
 // Segurança: tudo em /api/rpc e /api/events exige a sessão (cookie HttpOnly, SameSite=Strict).
 // Toda chamada que altera algo precisa do cabeçalho X-Alexandria e, se o navegador mandar a
@@ -30,6 +33,9 @@ const MIME = {
   '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
 };
 const CSP = "default-src 'self'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+// O leitor abre os capítulos dos livros em quadros blob: (que herdam esta política: um EPUB
+// não consegue rodar scripts próprios) e o PDF.js usa decodificadores em WebAssembly
+const CSP_READER = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 
 function parseCookies(header) {
   const out = {};
@@ -69,6 +75,9 @@ class WebServer {
     this.onEvent = (channel, data) => this._broadcast(channel, data);
     this.onAuth = () => this._dropInvalidClients();
     this.keepAlive = null;
+    // O PDF.js do leitor é carregado do pacote instalado (o leitor de desktop o busca em node_modules)
+    this.pdfjsDir = null;
+    try { this.pdfjsDir = path.dirname(require.resolve('pdfjs-dist/package.json')); } catch { /* sem o pacote: o leitor de PDF não abre */ }
   }
 
   start() {
@@ -150,6 +159,8 @@ class WebServer {
     try { url = new URL(req.url, 'http://alexandria'); } catch { res.writeHead(400); res.end(); return; }
     const p = url.pathname;
     if (p.startsWith('/media/')) return this._media(req, res, url);
+    if (p.startsWith('/stream/')) return this._stream(req, res);
+    if (p.startsWith('/baixar/')) return this._download(req, res, url);
     if (!p.startsWith('/api/')) return this._static(req, res, p);
     if (p === '/api/health') return this._json(res, 200, { ok: true });
 
@@ -299,6 +310,48 @@ class WebServer {
     }
   }
 
+  // ── Ler e baixar ─────────────────────────────────────────────────────────
+
+  /** Páginas, PDF por trechos e livros da obra aberta: o mesmo servidor de arquivos do leitor, atrás da sessão. */
+  async _stream(req, res) {
+    if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
+    req.url = req.url.slice('/stream'.length);
+    for (const [k, v] of Object.entries(this._headers())) res.setHeader(k, v);
+    // Página de HQ pedida: a obra está em uso (as menos usadas fecham sozinhas)
+    const page = /^\/pg\/[^/]+\/([^/]+)\//.exec(req.url);
+    if (page) { try { this.core.reading.touch(decodeURIComponent(page[1])); } catch { /* endereço torto: o servidor de arquivos responde 404 */ } }
+    try { await this.core.reading.stream._handle(req, res); } catch (err) {
+      if (!res.headersSent) { res.writeHead(502, this._headers({ 'Content-Type': 'text/plain; charset=utf-8' })); res.end(friendlyError(err)); } else res.destroy();
+    }
+  }
+
+  /** /baixar/<obra>[?formato=pdf] — o arquivo como anexo, com um nome legível; aceita retomar (Range). */
+  _download(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
+    if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
+    let d;
+    try { d = this.core.reading.download(decodeURIComponent(url.pathname.split('/')[2] || ''), url.searchParams.get('formato') || null); } catch (err) {
+      res.writeHead(404, this._headers({ 'Content-Type': 'text/plain; charset=utf-8' }));
+      res.end(friendlyError(err));
+      return;
+    }
+    const ascii = d.name.normalize('NFD').replace(/[^\x20-\x7e]/g, '').replace(/["\\]/g, '').trim() || 'obra';
+    const headers = this._headers({
+      'Content-Type': d.mimeType, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store',
+      'Content-Disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(d.name)}`,
+    });
+    let start = 0;
+    let end = d.size - 1;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (m && (m[1] || m[2])) {
+      if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); } else start = Math.max(0, d.size - Number(m[2]));
+      if (start > end || start >= d.size) { res.writeHead(416, { ...headers, 'Content-Range': `bytes */${d.size}` }); res.end(); return; }
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${d.size}`, 'Content-Length': end - start + 1 });
+    } else res.writeHead(200, { ...headers, 'Content-Length': d.size });
+    if (req.method === 'HEAD') { res.end(); return; }
+    fs.createReadStream(d.file, { start, end }).on('error', () => res.destroy()).pipe(res);
+  }
+
   // ── Imagens do acervo (capas) ────────────────────────────────────────────
 
   /** /media/<obra|rascunho>/<id>/capa[?p=1] — só com a sessão; o núcleo diz qual arquivo é. */
@@ -307,7 +360,8 @@ class WebServer {
     if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
     const [, , kind, rawId, what] = url.pathname.split('/');
     let file = null;
-    try { if (what === 'capa') file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' }); } catch { file = null; }
+    // /media/capa/<obra> é o endereço que as telas do leitor montam (sempre a miniatura)
+    try { if (what === 'capa' || (kind === 'capa' && !what)) file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' }); } catch { file = null; }
     let stat = null;
     try { stat = file ? fs.statSync(file) : null; } catch { stat = null; }
     if (!stat || !stat.isFile()) { res.writeHead(404, this._headers()); res.end(); return; }
@@ -326,16 +380,22 @@ class WebServer {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
     let rel;
     try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400, this._headers()); res.end(); return; }
-    if (rel === '/' || rel === '') rel = '/index.html';
-    const file = path.join(this.webDir, rel);
-    // Nada de sair da pasta da interface ("..", caminhos absolutos)
-    if (file !== this.webDir && !file.startsWith(this.webDir + path.sep)) { res.writeHead(404, this._headers()); res.end(); return; }
+    if (rel === '/ler') { res.writeHead(302, this._headers({ Location: '/ler/' })); res.end(); return; }
+    if (rel === '' || rel.endsWith('/')) rel += 'index.html';
+    // As telas do leitor pedem "shared/…" ao lado delas: é a mesma pasta comum da interface
+    if (rel.startsWith('/ler/shared/')) rel = rel.slice('/ler'.length);
+    // O PDF.js do leitor vem do pacote instalado; o resto, da pasta da interface
+    const lib = '/node_modules/pdfjs-dist/';
+    const base = rel.startsWith(lib) && this.pdfjsDir ? this.pdfjsDir : this.webDir;
+    const file = path.join(base, rel.startsWith(lib) && this.pdfjsDir ? rel.slice(lib.length) : rel);
+    // Nada de sair da pasta combinada ("..", caminhos absolutos)
+    if (file !== base && !file.startsWith(base + path.sep)) { res.writeHead(404, this._headers()); res.end(); return; }
     let stat;
     try { stat = fs.statSync(file); } catch { stat = null; }
     if (!stat || !stat.isFile()) { res.writeHead(404, this._headers({ 'Content-Type': 'text/plain; charset=utf-8' })); res.end('Não encontrado'); return; }
     const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
     const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
-    const headers = this._headers({ 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, ...(type.startsWith('text/html') ? { 'Content-Security-Policy': CSP } : {}) });
+    const headers = this._headers({ 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, ...(type.startsWith('text/html') ? { 'Content-Security-Policy': pathname.startsWith('/ler') ? CSP_READER : CSP } : {}) });
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
     res.writeHead(200, { ...headers, 'Content-Length': stat.size });
     if (req.method === 'HEAD') { res.end(); return; }

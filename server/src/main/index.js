@@ -48,6 +48,8 @@ function dropPrivileges(configDir) {
 }
 
 async function main() {
+  // O ZimaOS pode passar TZ vazio: sem isso o Node mostra o fuso como "Etc/Unknown"
+  if (process.env.TZ === '') delete process.env.TZ;
   const configDir = path.resolve(arg('config') || process.env.ALEXANDRIA_CONFIG || '/config');
   const libraryDir = path.resolve(arg('biblioteca') || process.env.ALEXANDRIA_BIBLIOTECA || '/biblioteca');
   const port = Number(arg('port') || process.env.PORT) || 8484;

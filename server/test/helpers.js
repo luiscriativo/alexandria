@@ -27,6 +27,45 @@ async function makeCbz(file, { pages = 3, comicInfo = '', color } = {}) {
   fs.utimesSync(file, old, old);
 }
 
+const aged = (file) => { const old = new Date(Date.now() - 3600 * 1000); fs.utimesSync(file, old, old); };
+
+/** Um PDF de verdade, pequeno, com `pages` páginas (um retângulo colorido em cada). */
+function makePdf(file, { pages = 3 } = {}) {
+  const objs = [[1, '<< /Type /Catalog /Pages 2 0 R >>'], [2, '']];
+  const kids = [];
+  for (let i = 0; i < pages; i++) {
+    const page = objs.length + 1;
+    const draw = `0.${(i % 8) + 1} 0.3 0.5 rg 20 20 160 260 re f`;
+    kids.push(`${page} 0 R`);
+    objs.push([page, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${page + 1} 0 R >>`]);
+    objs.push([page + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`]);
+  }
+  objs[1][1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>`;
+  let out = '%PDF-1.4\n';
+  const offsets = [];
+  for (const [id, body] of objs) { offsets[id] = out.length; out += `${id} 0 obj\n${body}\nendobj\n`; }
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= objs.length; id++) out += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from(out, 'latin1'));
+  aged(file);
+}
+
+/** Um livro em EPUB com um capítulo. */
+async function makeEpub(file, { title = 'Livro de Teste', author = 'Autora de Teste', chapter = '<p>Era uma vez um teste.</p>' } = {}) {
+  const src = tmpDir('alexandria-epub-');
+  fs.writeFileSync(path.join(src, 'mimetype'), 'application/epub+zip');
+  fs.mkdirSync(path.join(src, 'META-INF'));
+  fs.writeFileSync(path.join(src, 'META-INF', 'container.xml'), '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  fs.writeFileSync(path.join(src, 'content.opf'), `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:teste</dc:identifier><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator><dc:language>pt</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`);
+  fs.writeFileSync(path.join(src, 'c1.xhtml'), `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title></head><body><h1>Capítulo 1</h1>${chapter}</body></html>`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  await zipFolder(src, file, { withRoot: false });
+  aged(file);
+}
+
 /** Servidor com uma biblioteca já preparada, em pastas temporárias. */
 function boot({ settleMs = 0 } = {}) {
   const configDir = tmpDir('alexandria-cat-cfg-');
@@ -51,4 +90,4 @@ const tree = (dir, base = dir, out = []) => {
   return out.sort();
 };
 
-module.exports = { wait, jpeg, makeCbz, boot, tree };
+module.exports = { wait, jpeg, makeCbz, makePdf, makeEpub, boot, tree };

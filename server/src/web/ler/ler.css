@@ -1,0 +1,12 @@
+/* Ajustes das telas do leitor quando rodam no navegador (o resto vem de styles.css, o mesmo do
+   app de desktop). */
+
+html, body { height: 100%; margin: 0; }
+
+/* No desktop o topo arrasta a janela e deixa espaço para os botões dela; no navegador, não */
+.top, .top * { -webkit-app-region: no-drag; }
+
+/* O atalho para o cadastro, no lugar do indicador de conexão */
+a.conn { text-decoration: none; color: inherit; gap: 7px; }
+a.conn .icon { width: 14px; height: 14px; }
+a.btn { text-decoration: none; }

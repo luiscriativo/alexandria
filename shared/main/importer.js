@@ -117,6 +117,8 @@ function folderFingerprint(images) {
 // ── Tipo da obra ─────────────────────────────────────────────────────────
 
 const MAGAZINE = /\b(revista|magazine|almanaque|almanac|anu[áa]rio|fanzine)\b/i;
+// "Ed. 02", "Edição 5", "nº 12", "#7" no nome do arquivo: é uma publicação com edições
+const EDITION = /(?:^|[\s._-])(?:ed(?:i[çc][ãa]o)?\.?|n[º°]\.?|#)\s*0*\d{1,4}(?![\dªº])/i;
 
 /** HQ, mangá, livro ou revista, pelo formato e pelo que se sabe. */
 function guessKind({ format, meta = {}, textPerPage = null, name = '' }) {
@@ -126,6 +128,8 @@ function guessKind({ format, meta = {}, textPerPage = null, name = '' }) {
   if (formats.REFLOW_FORMATS.has(format)) return 'book';
   // PDF: muito texto por página = livro; pouco = escaneado (HQ/revista)
   if (textPerPage != null && textPerPage < 250) return MAGAZINE.test(hay) ? 'magazine' : 'comic';
+  // PDF com texto e número de edição no nome ("Guia de Desenho Ed. 02"): revista, não livro
+  if (format === 'pdf' && EDITION.test(name)) return 'magazine';
   return MAGAZINE.test(hay) ? 'magazine' : 'book';
 }
 

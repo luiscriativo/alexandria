@@ -1,6 +1,7 @@
 # Alexandria no servidor (ZimaOS / Docker).
 #
-# Construir a partir da RAIZ do repositório (o servidor usa o código comum de shared/):
+# Construir a partir da RAIZ do repositório (o servidor usa o código comum de shared/ e as
+# telas do leitor de reader/src/renderer):
 #   docker build -f server/Dockerfile -t alexandria-server .
 #
 # De propósito NÃO há "VOLUME" para /config nem /biblioteca: sem uma pasta do Zima ligada, o
@@ -11,6 +12,7 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /src
 COPY shared ./shared
 COPY scripts/sync-shared.js ./scripts/sync-shared.js
+COPY reader/src/renderer ./reader/src/renderer
 COPY server ./server
 RUN node scripts/sync-shared.js server \
  && cd server \

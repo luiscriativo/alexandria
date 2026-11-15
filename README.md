@@ -124,13 +124,15 @@ flowchart LR
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico e o **cadastro completo**. A leitura, o Claude e o Telegram chegam nas próximas versões.
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico, o **cadastro completo** e a **biblioteca com o leitor**. O Claude e o Telegram chegam nas próximas versões.
 
 - **Trazer os arquivos:** arraste arquivos ou pastas para a tela **Importar** (são enviados para a pasta `entrada/` da biblioteca) ou, se já estão no HD do servidor, mova-os para `entrada/` — instantâneo e sem gastar espaço.
 - **Conferir:** o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin). Dá para editar campo a campo ou várias de uma vez, buscar no Google Books e na Open Library e trocar a capa por uma imagem sua.
 - **Obras repetidas:** o mesmo arquivo não entra de novo; outra versão no mesmo formato pede a sua escolha (manter, trocar ou guardar as duas); outro formato entra na mesma obra, como mais um arquivo.
 - **Guardar no acervo:** o arquivo é movido para a pasta da obra. No Acervo você edita as fichas, descreve as séries, troca o arquivo principal entre os formatos e manda obras para a lixeira.
 - **Arrumar pastas:** se a série ou o título mudar depois, as pastas não se movem sozinhas; o botão mostra o que mudaria de lugar e só move quando você confirma.
+
+**Ler no navegador.** O botão **Biblioteca**, no topo do cadastro, abre as mesmas telas do leitor de desktop (início, HQs, livros, séries, estante e o leitor de páginas, PDF e e-books), lendo direto do HD — sem baixar nada antes. O progresso de leitura fica guardado no servidor: você continua de onde parou em qualquer navegador. **Baixar** entrega o arquivo com um nome legível; tema, tamanho das letras e o jeito de ler valem para cada navegador.
 
 **Como o acervo fica no HD.** Cada obra ganha uma pasta legível, navegável sem o app:
 
@@ -147,7 +149,7 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 
 | Pasta no container | O que guarda | Onde ligar no Zima |
 |---|---|---|
-| `/config` | senha, logins, configurações e filas (pequena) | `/DATA/AppData/alexandria/config` |
+| `/config` | senha, logins, configurações, progresso de leitura e as páginas das últimas HQs abertas (pequena) | `/DATA/AppData/alexandria/config` |
 | `/biblioteca` | obras, capas e fichas: `acervo/`, `entrada/`, `lixeira/` | uma pasta do **HD externo** |
 
 **Instalar no ZimaOS**
@@ -162,6 +164,7 @@ O catálogo de trabalho fica em `/config`; no HD ficam a ficha de cada obra e um
 | "O HD da biblioteca não foi encontrado" | O HD está desligado ou desmontado. Ao religar, o app percebe sozinho; se não perceber em um minuto, reinicie o app no ZimaOS. |
 | "O HD não aceita gravação" | Disco montado só para leitura, ou o usuário do app sem permissão na pasta: ajuste `PUID`/`PGID` nas variáveis do app (sem elas, roda como root). |
 | "Nenhuma pasta do Zima está ligada" | O app foi instalado sem ligar `/config` ou `/biblioteca` a uma pasta: corrija nas configurações do app. |
+| Datas e horas erradas (lixeira, cópias do catálogo) | O servidor adota o fuso do seu navegador na primeira vez que você entra. Para fixar outro, adicione a variável `TZ` (por exemplo `America/Sao_Paulo`) nas configurações do app. |
 
 ## 🔄 Atualizações
 
@@ -219,8 +222,9 @@ alexandria/
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
 ├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
-├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, diagnóstico
+├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), diagnóstico
 ├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, painel do HD, diagnóstico, configurações)
+├── server/src/web/ler/   biblioteca e leitor no navegador: a ponte com o servidor; as telas são as de reader/src/renderer, copiadas pelo sync
 ├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
 └── .github/workflows/    CI e Release
 ```

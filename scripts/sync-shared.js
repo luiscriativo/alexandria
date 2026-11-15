@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Copia a pasta shared/ para dentro de cada app (reader/, admin/ e server/). Nos dois apps de
 // desktop vão junto o script de assinatura do Mac, a licença e o trecho extra do instalador
-// (em <app>/build/); o servidor (Docker) não tem instalador.
+// (em <app>/build/); o servidor (Docker) não tem instalador, mas recebe também as telas do
+// leitor (reader/src/renderer), que ele serve no navegador em /ler/.
 //
 // Cada app é empacotado sozinho, sem acesso a pastas de fora dele; por isso o código comum
 // é copiado para src/main/shared e src/renderer/shared antes de rodar, testar ou empacotar.
@@ -19,6 +20,8 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const shared = path.join(root, 'shared');
 const ESM_FROM_MAIN = ['format.js', 'catalog-view.js'];
+/** Telas do leitor copiadas para o servidor (server/src/web/ler/). */
+const READER_UI = ['app.js', 'viewer.js', 'styles.css'];
 const NOTE = 'Pasta gerada automaticamente por scripts/sync-shared.js a partir de shared/.\nNão edite aqui: as mudanças seriam apagadas. Edite em shared/ na raiz do projeto.\n';
 
 function copyDir(from, to) {
@@ -55,6 +58,12 @@ function sync(appName) {
   copyDir(path.join(shared, 'renderer'), rDir);
   for (const f of ESM_FROM_MAIN) {
     fs.writeFileSync(path.join(rDir, f), toEsm(fs.readFileSync(path.join(shared, 'main', f), 'utf8'), f));
+  }
+  if (appName === 'server') {
+    // As telas do leitor rodam no navegador como estão; a ponte (ler/api.js) e a página são do servidor
+    const ler = path.join(appDir, 'src', 'web', 'ler');
+    fs.mkdirSync(ler, { recursive: true });
+    for (const f of READER_UI) fs.copyFileSync(path.join(root, 'reader', 'src', 'renderer', f), path.join(ler, f));
   }
   if (!app.desktop) return;
   // O electron-builder só aceita arquivos de dentro da pasta do app

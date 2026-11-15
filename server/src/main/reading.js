@@ -1,0 +1,219 @@
+// Ler no navegador: o que as telas do Alexandria (o leitor de desktop) precisam, servido a
+// partir do acervo do HD em vez do canal do Telegram.
+//
+//  - O acervo no formato que o leitor conhece (capa e arquivo com um identificador; aqui o
+//    identificador é o da própria obra).
+//  - Abrir uma obra com o mesmo código do leitor (shared/books.js): HQ extraída página a
+//    página, PDF servido por trechos, livro inteiro. A diferença é que o arquivo já está no
+//    disco — não há o que baixar antes.
+//  - Progresso de leitura guardado no servidor: você continua de onde parou em qualquer
+//    navegador.
+//  - Baixar a obra pelo navegador, com um nome legível.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { EventEmitter } = require('events');
+const { StreamServer } = require('./shared/stream-server');
+const { BookOpener } = require('./shared/books');
+const { ProgressStore } = require('./shared/progress-store');
+const { downloadName } = require('./shared/work-names');
+const { MIME } = require('./shared/formats');
+const { SCHEMA_VERSION } = require('./shared/schema');
+const { userError } = require('./shared/errors');
+
+/** Quantas obras ficam abertas ao mesmo tempo (abas lendo agora + as que foram fechadas sem avisar). */
+const MAX_OPEN = 4;
+
+/** O servidor de arquivos do leitor, montado dentro do servidor web (em /stream) em vez de ter porta própria. */
+class EmbeddedStream extends StreamServer {
+  constructor(prefix = '/stream') {
+    super({ resolveFile: async () => { throw userError('Arquivo não encontrado.', 'NOT_FOUND'); }, resolveImage: async () => null });
+    this.prefix = prefix;
+    // Aqui as telas e os arquivos têm a mesma origem: nenhum outro site precisa (nem deve) ler isto
+    this.cors = false;
+  }
+
+  base() { return this.prefix; }
+}
+
+class Reading extends EventEmitter {
+  /**
+   * @param {object} o
+   * @param {import('./library-store').LibraryStore} o.store
+   * @param {string} o.configDir
+   * @param {(msg: string) => void} [o.log]
+   */
+  constructor({ store, configDir, log = () => {} }) {
+    super();
+    this.store = store;
+    this.configDir = configDir;
+    this.log = log;
+    this.stream = new EmbeddedStream();
+    // Fontes, mapas de caracteres e decodificadores do PDF.js que o leitor busca com fetch()
+    this.pdfjsBase = this.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
+    // Páginas extraídas das últimas HQs abertas: no disco do servidor (o HD pode dormir), poucas de cada vez
+    this.pagesDir = path.join(configDir, 'cache', 'paginas');
+    try { fs.rmSync(this.pagesDir, { recursive: true, force: true, maxRetries: 2 }); } catch { /* sobra de antes: o leitor apaga ao abrir outras */ }
+    const self = this;
+    // O leitor espera um "cache" de cópias para ler; aqui a cópia é o próprio arquivo do acervo
+    this.cache = {
+      inUse: new Set(),
+      key: (w) => `${w.id}-${w.local?.size || 0}`,
+      isCached: () => true,
+      pathFor: (w) => self.filePath(w),
+      ensure: async (w) => self.filePath(w),
+      remove() {},
+    };
+    this.opener = new BookOpener({ cache: this.cache, stream: this.stream, pagesDir: this.pagesDir });
+    // Obras abertas agora: chave → { promise, book, users, last, pages }. No navegador a mesma
+    // obra pode estar aberta em duas abas, e uma aba fechada no X nunca avisa que saiu.
+    this.opened = new Map();
+    this.opener.on('pages', (p) => {
+      const e = this.opened.get(p.key);
+      if (e) e.pages = p;
+      this.emit('pages', p);
+    });
+    this.progress = null;
+    this.progressFor = null;
+  }
+
+  // ── Acervo no formato do leitor ──────────────────────────────────────────
+
+  /** A obra do HD como o leitor a entende. Arquivo sumido vira "sem arquivo" (ele avisa em vez de tentar abrir). */
+  readerWork(w) {
+    const { local, missing, ...rest } = w;
+    const ref = (file, size, format) => ({ messageId: w.id, size: size || 0, mimeType: MIME[format] || 'application/octet-stream', name: file });
+    return {
+      ...rest,
+      cover: local?.cover ? { messageId: w.id, width: local.coverWidth || 0, height: local.coverHeight || 0 } : null,
+      file: missing || !local ? null : ref(local.file, local.size, w.format),
+      alternates: (local?.alternates || []).map((a) => ({ ...ref(a.file, a.size, a.format), format: a.format, pages: a.pages || 0, sourceName: a.sourceName || '', fingerprint: a.fingerprint || '' })),
+    };
+  }
+
+  /** O estado do acervo como o leitor recebe do catálogo do canal. */
+  catalogState() {
+    if (!this.store.loaded) return { status: 'error', catalog: null, warnings: [], error: 'A biblioteca não está ligada. Abra o Painel para conferir o HD.', checkedAt: Date.now(), fromCache: false };
+    const c = this.store.publicCatalog();
+    if (!c.works.length) return { status: 'no-catalog', catalog: null, warnings: [], error: null, checkedAt: Date.now(), fromCache: false };
+    return {
+      status: 'ready', warnings: [], error: null, checkedAt: Date.now(), fromCache: false,
+      catalog: { schemaVersion: SCHEMA_VERSION, revision: 0, updatedAt: c.updatedAt, works: c.works.map((w) => this.readerWork(w)), series: c.series },
+    };
+  }
+
+  _work(id) {
+    const w = this.store.getWork(id);
+    if (!w) throw userError('Esta obra não está mais no acervo.', 'NOT_FOUND');
+    return w;
+  }
+
+  /** Caminho do arquivo da obra no HD (o principal, ou o de outro formato). Confere se ele está lá. */
+  filePath(w, format = null) {
+    const alt = format && format !== w.format ? (w.local?.alternates || []).find((a) => a.format === format) : null;
+    if (format && format !== w.format && !alt) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+    const file = path.join(this.store.dirOf(w), alt ? alt.file : w.local.file);
+    if (!fs.existsSync(file)) throw userError('O arquivo desta obra não foi encontrado no HD. Confira se o HD está ligado; no Acervo, "Conferir com o HD" mostra o que saiu do lugar.', 'MISSING');
+    return file;
+  }
+
+  // ── Abrir para ler ───────────────────────────────────────────────────────
+
+  /**
+   * Abre a obra para ler. Abrir de novo o que já está aberto (outra aba, outro navegador) reusa
+   * o que está pronto em vez de recomeçar a extração das páginas debaixo de quem está lendo.
+   */
+  async open(id) {
+    const w = this._work(id);
+    this.filePath(w); // erro claro antes de o leitor tentar
+    const key = this.cache.key(w);
+    let e = this.opened.get(key);
+    if (e?.pages?.error) { this._drop(key); e = null; } // a extração tinha falhado: tenta de novo
+    const reused = !!e;
+    if (!e) {
+      e = { promise: null, book: null, users: 0, last: 0, pages: null };
+      // O leitor só confere se "file" existe; o resto ele pega do cache local acima
+      e.promise = this.opener.open({ ...w, file: { messageId: w.id, size: w.local.size } }).then((book) => { e.book = book; return book; });
+      this.opened.set(key, e);
+      e.promise.catch(() => { if (this.opened.get(key) === e) this.opened.delete(key); });
+    }
+    e.users++;
+    e.last = Date.now();
+    const book = await e.promise;
+    // Quem chegou depois não viu os avisos de páginas prontas: repete o último
+    if (reused && e.pages) setImmediate(() => { if (this.opened.get(key) === e) this.emit('pages', e.pages); });
+    this._trimOpen(key);
+    return book;
+  }
+
+  /** Quem lia saiu. A obra só fecha de verdade quando ninguém mais está com ela aberta. */
+  close(key) {
+    const e = this.opened.get(key);
+    if (!e) { this.opener.close(key); return; }
+    e.users--;
+    if (e.users <= 0) this._drop(key);
+  }
+
+  /** Uma página desta obra acabou de ser pedida: ela está em uso. */
+  touch(key) {
+    const e = this.opened.get(key);
+    if (e) e.last = Date.now();
+  }
+
+  _drop(key) {
+    this.opened.delete(key);
+    this.opener.close(key);
+  }
+
+  /**
+   * Aba fechada no X não avisa que saiu: sem um limite, as páginas extraídas de cada HQ lida
+   * ficariam para sempre no disco do servidor. Ficam abertas só as usadas mais recentemente.
+   */
+  _trimOpen(keepKey) {
+    if (this.opened.size <= MAX_OPEN) return;
+    const old = [...this.opened.entries()].filter(([k]) => k !== keepKey).sort((a, b) => a[1].last - b[1].last);
+    for (const [k] of old.slice(0, this.opened.size - MAX_OPEN)) this._drop(k);
+  }
+
+  assets() { return { ok: true, pdfjs: this.pdfjsBase }; }
+
+  // ── Progresso de leitura ─────────────────────────────────────────────────
+
+  /** O progresso é de cada biblioteca (HD): trocar de HD não mistura as leituras. */
+  _progress() {
+    const id = this.store.libraryId;
+    if (!id) return null;
+    if (this.progressFor !== id) {
+      this.progress?.flush();
+      this.progress = new ProgressStore(this.configDir, `leitura-${id.slice(0, 8)}.json`);
+      this.progressFor = id;
+    }
+    return this.progress;
+  }
+
+  progressAll() { return this._progress()?.all() || {}; }
+  progressUpdate(id, pos) { return this._progress()?.update(id, pos) || null; }
+  progressFinished(id, finished) { return this._progress()?.setFinished(id, finished) || null; }
+
+  // ── Baixar pelo navegador ────────────────────────────────────────────────
+
+  /** O arquivo de uma obra para baixar: { file, name, size, mimeType }. */
+  download(id, format = null) {
+    const w = this._work(id);
+    const file = this.filePath(w, format);
+    const fmt = format || w.format;
+    return { file, name: downloadName({ ...w, format: fmt }), size: fs.statSync(file).size, mimeType: MIME[fmt] || 'application/octet-stream' };
+  }
+
+  flush() { if (this.progress?.saveTimer) this.progress.flush(); }
+
+  shutdown() {
+    this.opened.clear();
+    this.opener.closeAll();
+    this.flush();
+    try { fs.rmSync(this.pagesDir, { recursive: true, force: true, maxRetries: 2 }); } catch { /* fica para a próxima vez que ligar */ }
+  }
+}
+
+module.exports = { Reading, EmbeddedStream, MAX_OPEN };

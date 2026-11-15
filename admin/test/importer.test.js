@@ -281,6 +281,14 @@ test('tipo da obra e nome do arquivo no canal', () => {
   assert.equal(importer.guessKind({ format: 'epub' }), 'book');
   assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 40 }), 'comic');
   assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 1800 }), 'book');
+  // PDF com texto e número de edição no nome é revista; "2ª edição" de um livro continua livro
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 1800, name: 'Guia.Curso.de.Desenho.para.Tattoo.Ed.02.2014.pdf' }), 'magazine');
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 900, name: 'Mundo Estranho Edição 150.pdf' }), 'magazine');
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 900, name: 'Superinteressante nº 312.pdf' }), 'magazine');
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 1800, name: 'Dom Casmurro - 2ª edição.pdf' }), 'book');
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 1800, name: 'Redes de Computadores 5 ed.pdf' }), 'book');
+  assert.equal(importer.guessKind({ format: 'pdf', textPerPage: 40, name: 'Tex Ed. 12.pdf' }), 'comic', 'escaneado continua HQ');
+  assert.equal(importer.guessKind({ format: 'epub', name: 'Coleção Ed. 3.epub' }), 'book', 'só vale para PDF');
   assert.equal(importer.uploadName({ title: 'O Vale da Morte', series: 'Tex', number: '12', year: 1975, format: 'cbz' }), 'Tex nº 012 - O Vale da Morte (1975).cbz');
   assert.equal(importer.uploadName({ title: 'Tex', series: 'Tex', number: '3', format: 'cbr' }), 'Tex nº 003.cbr');
   assert.equal(importer.uploadName({ title: 'Akira', series: 'Akira', volume: 2, format: 'cbz' }), 'Akira vol. 2.cbz');

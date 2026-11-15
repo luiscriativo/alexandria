@@ -61,5 +61,8 @@ admin/src/main/shared/
 admin/src/renderer/shared/
 server/src/main/shared/
 server/src/web/shared/
+server/src/web/ler/app.js
+server/src/web/ler/viewer.js
+server/src/web/ler/styles.css
 reader/build/
 admin/build/

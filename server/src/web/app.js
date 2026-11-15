@@ -136,6 +136,7 @@ function topBar() {
   const [led, label] = HD_SHORT[S.library?.state] || ['busy', 'Conferindo o HD…'];
   return h('header.srv-top',
     h('div.srv-brand', readerMark('app-mark'), h('span.name', 'ALEXANDRIA'), h('span.badge.outline', 'servidor')),
+    h('a.srv-read', { href: '/ler/', title: 'A biblioteca para ler: capas, séries, leitor e a sua estante' }, icon('book-open'), h('span', 'Biblioteca')),
     h('nav.srv-nav', { 'aria-label': 'Seções' }, NAV.map(([id, text, ic]) => h(`button${S.view === id ? '.on' : ''}`, { type: 'button', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
       icon(ic), h('span', text), id === 'import' && importCount() ? h('b.cnt', importCount() > 999 ? '999+' : String(importCount())) : null))),
     h('span.spacer'),
@@ -310,7 +311,7 @@ function libraryCard(st) {
 const STEPS = [
   ['Instalação, senha e HD', 'O servidor roda no seu Zima e a biblioteca fica mesmo no HD.', true],
   ['Catalogar no HD', 'Arrastar arquivos para a página (ou usar a pasta entrada), conferir a ficha e a capa de cada obra, tratar as repetidas e guardar no acervo, em pastas legíveis.', true],
-  ['Ler no navegador', 'A biblioteca com capas e séries, e o leitor de HQs, PDFs e livros.', false],
+  ['Ler no navegador', 'A Biblioteca (no topo): capas, séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.', true],
   ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor.', false],
   ['Telegram', 'Enviar ao canal só quando você pedir, e ver o que já está lá.', false],
 ];
@@ -408,10 +409,15 @@ async function enter() {
   S.online = true;
   api.events.start();
   renderShell();
+  // Se o Zima não informou o fuso, o servidor passa a usar o deste navegador
+  api.invoke('app:timezone', Intl.DateTimeFormat().resolvedOptions().timeZone || '');
   const [info, library] = await Promise.all([api.info(), api.library.status(), loadCatalog(), loadImport()]);
   if (!S.entered) return;
   if (info && !info.error) S.info = info;
   if (library?.state) S.library = library;
+  // Veio da biblioteca (/ler/) sem estar com a sessão aberta: depois da senha, volta para lá
+  const back = new URLSearchParams(window.location.search).get('voltar');
+  if (back && /^\/ler(\/|$)/.test(back)) { window.location.replace(back); return; }
   // Com a biblioteca pronta, a porta de entrada é o acervo; senão, o Painel (onde se resolve o HD)
   if (S.library?.state === 'ok') S.view = 'library';
   renderShell();

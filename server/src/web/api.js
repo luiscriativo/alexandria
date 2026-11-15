@@ -113,7 +113,8 @@ window.api = {
   info: () => invoke('app:info'),
   openExternal: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); return Promise.resolve({ ok: true }); },
   settings: { get: () => invoke('settings:get'), set: (patch) => invoke('settings:set', patch) },
-  diag: { run: () => invoke('diag:run') },
+  // O fuso do navegador vai junto: o Diagnóstico compara com o relógio do servidor
+  diag: { run: () => invoke('diag:run', { clientTz: Intl.DateTimeFormat().resolvedOptions().timeZone || '' }) },
   catalog: { get: () => invoke('catalog:get'), reconcile: () => invoke('catalog:reconcile'), tidyPlan: () => invoke('catalog:tidyPlan'), tidy: (ids) => invoke('catalog:tidy', ids) },
   work: {
     update: (id, patch) => invoke('work:update', id, patch),

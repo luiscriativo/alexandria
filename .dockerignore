@@ -5,10 +5,18 @@
 **/node_modules
 **/dist
 admin
-reader
+# Do leitor só as telas (o servidor as serve no navegador)
+reader/*
+!reader/src
+reader/src/*
+!reader/src/renderer
+reader/src/renderer/shared
 docs
 demo-data
 *.md
 # Cópias geradas (são refeitas dentro da imagem)
 server/src/main/shared
 server/src/web/shared
+server/src/web/ler/app.js
+server/src/web/ler/viewer.js
+server/src/web/ler/styles.css

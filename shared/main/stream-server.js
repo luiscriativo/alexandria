@@ -185,7 +185,8 @@ class StreamServer extends EventEmitter {
     if (!tokenOk || !rawId) { res.writeHead(404); res.end(); return; }
     const id = decodeURIComponent(rawId);
     // A janela é file:// (origem "null") e o leitor de PDF usa fetch: precisa de CORS. O token já protege.
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    // (No servidor, embutido no mesmo endereço das telas, isso fica desligado: this.cors = false.)
+    if (this.cors !== false) res.setHeader('Access-Control-Allow-Origin', '*');
     if (req.method === 'OPTIONS') {
       res.writeHead(204, { 'Access-Control-Allow-Headers': 'Range', 'Access-Control-Allow-Methods': 'GET, HEAD' });
       res.end();

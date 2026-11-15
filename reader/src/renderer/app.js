@@ -31,6 +31,12 @@ const S = {
   welcomeStep: null,
 };
 
+/**
+ * Estas telas também rodam no navegador, servidas pelo Alexandria de servidor (ZimaOS): o acervo
+ * vem do HD, não do Telegram. Lá não existem a fila de downloads (o navegador baixa), o Kindle,
+ * a conta do Telegram nem a atualização do app.
+ */
+const onServer = () => !!S.info?.server;
 const works = () => S.cat.catalog?.works || [];
 const workById = (id) => works().find((w) => w.id === id) || null;
 const imageUrl = (ref) => (ref ? `${S.info.imageBase}${ref.messageId}` : null);
@@ -78,6 +84,19 @@ async function read(work) {
 
 /** Baixa as obras; format escolhe outro formato da obra (quando ela tem mais de um). */
 async function download(list, format) {
+  if (onServer()) {
+    const items = list.filter((w) => w?.file);
+    if (!items.length) { toast('info', 'Nada para baixar.'); return; }
+    // Um link por obra; várias de uma vez saem com um intervalo (o navegador pode pedir permissão)
+    items.forEach((w, i) => setTimeout(() => {
+      const a = h('a', { href: `/baixar/${encodeURIComponent(w.id)}${format && format !== w.format ? `?formato=${encodeURIComponent(format)}` : ''}`, download: '', style: { display: 'none' } });
+      document.body.append(a);
+      a.click();
+      a.remove();
+    }, i * 700));
+    toast('success', items.length === 1 ? 'O navegador está baixando a obra.' : `O navegador está baixando ${plural(items.length, 'obra', 'obras')}. Se ele perguntar, permita vários downloads.`);
+    return;
+  }
   const r = await api.dl.add(list.map((w) => (format && format !== w.format ? { id: w.id, format } : w.id)));
   if (r?.error) { toast('error', r.error); return; }
   if (r.queued) toast('success', `${plural(r.queued, 'obra entrou', 'obras entraram')} na fila de downloads.`, { action: { label: 'Ver downloads', run: () => go('downloads') } });
@@ -212,10 +231,11 @@ function topbar() {
     }, icon(ic), label))),
     h('span.spacer'),
     h('div.input-wrap.search', icon('search'), input),
-    h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
-      h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`), online ? 'Conectado' : st.state === 'connecting' ? 'Conectando' : 'Offline'),
-    h('div.top-btn', button('', { kind: 'ghost', iconName: 'download', title: 'Downloads', onClick: () => go('downloads') }), dl ? h('span.dot-count', String(dl)) : null),
-    busyButton('', { kind: 'ghost', iconName: 'refresh', title: 'Procurar novidades no canal' }, async () => {
+    onServer() ? h('a.conn', { href: '/', title: 'Cadastrar e organizar o acervo' }, icon('edit'), 'Catalogar') : [
+      h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
+        h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`), online ? 'Conectado' : st.state === 'connecting' ? 'Conectando' : 'Offline'),
+      h('div.top-btn', button('', { kind: 'ghost', iconName: 'download', title: 'Downloads', onClick: () => go('downloads') }), dl ? h('span.dot-count', String(dl)) : null)],
+    busyButton('', { kind: 'ghost', iconName: 'refresh', title: onServer() ? 'Atualizar o acervo' : 'Procurar novidades no canal' }, async () => {
       const r = await api.catalog.refresh();
       if (r?.error) toast('error', r.error); else toast('success', 'Acervo atualizado.');
     }),
@@ -265,6 +285,7 @@ function catalogStateView() {
   if (S.cat.status === 'loading' || S.cat.status === 'empty') {
     return h('div.col', { style: { gap: '18px' } }, h('div.skeleton', { style: { height: '160px' } }), h('div.work-grid', Array.from({ length: 10 }, () => h('div.skeleton', { style: { aspectRatio: '2/3' } }))));
   }
+  if (S.cat.status === 'no-catalog' && onServer()) return emptyState('archive', 'O acervo ainda está vazio', 'Cadastre as suas HQs e livros em Catalogar: arraste os arquivos para a página Importar e guarde no acervo. Elas aparecem aqui em seguida.', h('a.btn.primary', { href: '/' }, icon('edit'), h('span', 'Abrir Catalogar')));
   if (S.cat.status === 'no-catalog') return emptyState('archive', 'O acervo ainda está vazio', 'Nenhuma obra foi publicada neste canal. Cadastre HQs e livros pelo Alexandria Admin — elas aparecem aqui sozinhas.', button('Procurar de novo', { iconName: 'refresh', onClick: () => api.catalog.refresh() }));
   return emptyState('x-circle', 'Não foi possível abrir o acervo', S.cat.error || 'Erro desconhecido.', button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => api.catalog.refresh() }), button('Diagnóstico', { iconName: 'stethoscope', onClick: () => go('diagnostics') }));
 }
@@ -436,10 +457,11 @@ function seriesDetailView() {
         h('div.row.wrap', { style: { gap: '10px', marginTop: '12px' } },
           next ? button(readingState(S.progress[next.id]) === 'reading' ? `Continuar ${numberLabel(next) || displayTitle(next)}` : `Ler ${numberLabel(next) ? `o ${numberLabel(next)}` : displayTitle(next)}`, { kind: 'primary', iconName: 'book-open', onClick: () => read(next) }) : null,
           busyButton('Baixar a série', { iconName: 'download' }, async () => {
+            if (onServer()) { await download(s.works); return; }
             const r = await api.dl.series(s.name);
             if (r?.error) toast('error', r.error); else toast('success', `${plural(r.queued, 'obra entrou', 'obras entraram')} na fila de downloads.`, { action: { label: 'Ver', run: () => go('downloads') } });
           }),
-          s.works.some((w) => w.file && kindleFormat(w)) ? busyButton('Enviar a série ao Kindle', { iconName: 'send', title: 'Manda por email as que ainda não foram' }, () => sendToKindle([], { series: s.name })) : null,
+          !onServer() && s.works.some((w) => w.file && kindleFormat(w)) ? busyButton('Enviar a série ao Kindle', { iconName: 'send', title: 'Manda por email as que ainda não foram' }, () => sendToKindle([], { series: s.name })) : null,
           h('div.hero-progress', { style: { margin: '0 0 0 12px' } }, h('div.progress.signal', { style: { width: '180px' } }, h('div', { style: { width: `${s.count ? (done / s.count) * 100 : 0}%` } })), h('span.label', `${done} de ${s.count} lidas`))))),
     section('Edições', h('div.book-grid', s.works.map((w) => bookCard(w)))));
 }
@@ -586,7 +608,7 @@ function workView() {
         h('div.row.wrap', { style: { gap: '10px' } },
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : h('span.badge.warn', 'Chegando ao canal…'),
           ...downloadButtons(w),
-          kindleButton(w),
+          onServer() ? null : kindleButton(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),
         st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
         h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),
@@ -724,7 +746,7 @@ function segmentedSetting(key, options) {
   }, ic ? icon(ic) : null, label)));
 }
 
-const SETTINGS_SECTIONS = [['general', 'Aparência'], ['reading', 'Leitura'], ['kindle', 'Kindle'], ['telegram', 'Conta e canal'], ['storage', 'Armazenamento'], ['about', 'Sobre']];
+const ALL_SETTINGS_SECTIONS = [['general', 'Aparência'], ['reading', 'Leitura'], ['kindle', 'Kindle'], ['telegram', 'Conta e canal'], ['storage', 'Armazenamento'], ['about', 'Sobre']];
 
 function settingsView() {
   const st = S.tg || {};
@@ -733,19 +755,20 @@ function settingsView() {
   const read = all.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
   const want = S.view.params?.section;
   const sections = { general: settingsGeneral, reading: settingsReading, kindle: settingsKindle, telegram: settingsTelegram, storage: settingsStorage, about: settingsAbout };
+  const SETTINGS_SECTIONS = onServer() ? ALL_SETTINGS_SECTIONS.filter(([k]) => ['general', 'reading', 'about'].includes(k)) : ALL_SETTINGS_SECTIONS;
   const nav = h('nav.room-nav', SETTINGS_SECTIONS.map(([k, label]) => h(`button${k === (want || 'general') ? '.active' : ''}`, { dataset: { sec: k }, onclick: () => root.querySelector(`#set-${k}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, label)),
-    h('span.spacer'), h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
+    h('span.spacer'), onServer() ? null : h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
   const page = h('div.page.settings-page',
     roomHead({
       eyebrow: 'Configurações',
       title: 'Do seu jeito',
-      sub: 'Aparência, leitura, a conta do Telegram e o espaço que o Alexandria usa neste computador.',
+      sub: onServer() ? 'A aparência e o jeito de ler. Valem para este navegador.' : 'Aparência, leitura, a conta do Telegram e o espaço que o Alexandria usa neste computador.',
       record: [
         h('div.label', 'Ficha do leitor'),
-        h('div.reader-id', h('span.code', u?.name || 'Sem conta'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
+        h('div.reader-id', h('span.code', onServer() ? 'Biblioteca' : u?.name || 'Sem conta'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
         barcode(u?.id || 'alexandria', { width: 200 }),
         kvTable([
-          ['Canal', st.channelTitle || st.channel?.title || '—'],
+          [onServer() ? 'Onde' : 'Canal', onServer() ? 'No HD do servidor' : st.channelTitle || st.channel?.title || '—'],
           ['Acervo', plural(all.length, 'obra', 'obras')],
           ['Lidas', String(read)],
           ['Versão', S.info.version],
@@ -792,7 +815,7 @@ function settingsGeneral() {
       themeSwatch('system', 'Automático', 'Segue o sistema')),
     h('div.ledger',
       setting('Tamanho das letras da interface', 'Não muda o texto dentro dos livros (esse fica no leitor, com A− e A+).', segmentedSetting('textSize', [['normal', 'Normal'], ['large', 'Grande'], ['xlarge', 'Muito grande']])),
-      updateSettingsRow('Alexandria')));
+      onServer() ? null : updateSettingsRow('Alexandria')));
 }
 
 function readCard(ic, title, desc, opts) {
@@ -951,7 +974,7 @@ function settingsAbout() {
     h('div.col', { style: { gap: '8px' } },
       h('div.colophon-name', 'Alexandria'),
       h('div.label', `Versão ${S.info.version} · ${S.info.platform === 'win32' ? 'Windows' : S.info.platform === 'darwin' ? 'macOS' : 'Linux'}`),
-      h('p.prose', 'A sua biblioteca pessoal de HQs e livros, guardada num canal privado do Telegram. Lê CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2 aqui dentro, lembra onde você parou e baixa as obras para o computador quando você quiser.'),
+      onServer() ? h('p.prose', 'A sua biblioteca pessoal de HQs e livros, guardada no HD do seu servidor. Lê CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2 aqui no navegador e lembra onde você parou, em qualquer computador da casa.') : h('p.prose', 'A sua biblioteca pessoal de HQs e livros, guardada num canal privado do Telegram. Lê CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2 aqui dentro, lembra onde você parou e baixa as obras para o computador quando você quiser.'),
       h('p.small.faint', 'Leitura de e-books com foliate-js (MIT) e de PDFs com PDF.js (Apache 2.0). Fontes Geist, Geist Mono e Newsreader (OFL).'),
       h('div.row', button('Página do projeto', { iconName: 'external', onClick: () => api.openExternal('https://github.com/luiscriativo/alexandria') }))));
 }
