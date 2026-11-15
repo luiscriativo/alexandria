@@ -26,7 +26,7 @@ const { workFromDraft } = require('./shared/work-meta');
 const { zipFolder } = require('./shared/zip');
 const { imagesIn } = require('./shared/importer');
 const { friendlyError, userError } = require('./shared/errors');
-const { createWorkDir, isInside, relTo, pruneEmptyDirs, safeSegment } = require('./library-paths');
+const { createWorkDir, isInside, relTo, pruneEmptyDirs, safeSegment, groupOf, baseNameOf, KIND_DIR } = require('./library-paths');
 
 const FICHA = 'obra.json';
 const COVER = 'capa.jpg';
@@ -37,6 +37,16 @@ const BACKUPS = 7;
 const TRASH_DAYS = 30;
 const NOT_META = new Set(['cover', 'claudeReview', 'pages']);
 
+/** A mesma obra em outro formato, na mesma pasta (a HQ em CBR e também em PDF). */
+const LocalAlt = z.object({
+  format: z.string().min(1),
+  file: z.string().min(1),
+  size: z.number().int().nonnegative().default(0),
+  pages: z.number().int().nonnegative().default(0),
+  fingerprint: z.string().default(''),
+  sourceName: z.string().default(''),
+});
+
 /** Onde a obra está no HD (o que o catálogo do canal não tem). */
 const LocalRef = z.object({
   dir: z.string().min(1), // relativo à biblioteca, com "/"
@@ -46,7 +56,23 @@ const LocalRef = z.object({
   thumb: z.string().nullable().default(null),
   coverWidth: z.number().int().nonnegative().default(0),
   coverHeight: z.number().int().nonnegative().default(0),
+  alternates: z.array(LocalAlt).max(8).default([]),
 });
+
+/**
+ * A obra do HD no formato que a comparação de repetidas espera (shared/duplicates.js foi
+ * escrita para o catálogo do canal, onde cada arquivo é uma mensagem).
+ */
+function asSlots(w) {
+  return {
+    ...w,
+    file: { size: w.local?.size || 0, name: w.local?.file || '', messageId: 1 },
+    alternates: (w.local?.alternates || []).map((a) => ({ ...a, name: a.file, messageId: 1 })),
+  };
+}
+
+/** "Tex nº 001 (2)" → "tex nº 001": o nome da pasta sem o número de desempate, para comparar. */
+const plainName = (s) => String(s).normalize('NFC').toLocaleLowerCase('pt-BR').replace(/ \(\d+\)$/, '');
 
 const stamp = (d = new Date()) => {
   const p = (n) => String(n).padStart(2, '0');
@@ -203,11 +229,8 @@ class LibraryStore extends EventEmitter {
 
   // ── Guardar uma obra ─────────────────────────────────────────────────────
 
-  /**
-   * Leva uma obra da pasta entrada para o acervo: cria a pasta, grava a capa e a ficha e move
-   * o arquivo (pasta de imagens vira um CBZ; a pasta original vai para a lixeira). Devolve a obra.
-   */
-  async addFromDraft(d, { signal, onProgress } = {}) {
+  /** O rascunho pode ser guardado? Devolve o caminho de origem (sempre dentro da entrada). */
+  _source(d) {
     if (!this.data) throw userError('O acervo ainda não foi aberto. Confira a biblioteca no Painel.', 'NO_CATALOG');
     this.library.assertWritable();
     const entrada = path.join(this.root, 'entrada');
@@ -215,6 +238,37 @@ class LibraryStore extends EventEmitter {
     if (!isInside(src, entrada)) throw userError('Este arquivo não está na pasta entrada da biblioteca.', 'OUTSIDE');
     if (!fs.existsSync(src)) throw userError('O arquivo saiu da pasta entrada (foi movido ou apagado).', 'GONE');
     if (d.error || !d.format) throw userError(d.error || 'Este arquivo não pôde ser lido.', 'BAD_DRAFT');
+    return src;
+  }
+
+  /**
+   * Leva o arquivo do rascunho para `dest`: pasta de imagens vira um CBZ (a pasta original vai
+   * para a lixeira); arquivo é movido. Devolve o tamanho final.
+   */
+  async _bring(d, src, dest, { signal, onProgress } = {}) {
+    if (d.pack) {
+      const images = imagesIn(src);
+      if (!images.length) throw userError('A pasta não tem mais imagens.', 'EMPTY');
+      const part = `${dest}.part`;
+      try {
+        await zipFolder(src, part, { withRoot: false, files: images, signal, onProgress });
+        fs.renameSync(part, dest);
+      } catch (err) { fs.rmSync(part, { force: true }); throw err; }
+      // A pasta original não é apagada: vai para a lixeira (some sozinha em 30 dias)
+      this._toTrash(src);
+    } else {
+      await moveFile(src, dest);
+      pruneEmptyDirs(path.dirname(src), path.join(this.root, 'entrada'));
+    }
+    return fs.statSync(dest).size;
+  }
+
+  /**
+   * Leva uma obra da pasta entrada para o acervo: cria a pasta, grava a capa e a ficha e move
+   * o arquivo (pasta de imagens vira um CBZ; a pasta original vai para a lixeira). Devolve a obra.
+   */
+  async addFromDraft(d, { signal, onProgress } = {}) {
+    const src = this._source(d);
 
     const now = nowIso();
     const v = validateWork({ ...workFromDraft(d), id: newId(), addedAt: now, updatedAt: now });
@@ -225,7 +279,7 @@ class LibraryStore extends EventEmitter {
     const dir = createWorkDir(this.acervoDir, work);
     const fileName = `${path.basename(dir)}.${work.format}`;
     const dest = path.join(dir, fileName);
-    work.local = { dir: relTo(this.root, dir), file: fileName, size: d.size || 0, cover: null, thumb: null, coverWidth: 0, coverHeight: 0 };
+    work.local = { dir: relTo(this.root, dir), file: fileName, size: d.size || 0, cover: null, thumb: null, coverWidth: 0, coverHeight: 0, alternates: [] };
     let moved = false;
     try {
       if (d.cover?.file && fs.existsSync(d.cover.file)) {
@@ -235,22 +289,8 @@ class LibraryStore extends EventEmitter {
         if (t) work.local.thumb = THUMB;
       }
       this._writeFicha(work); // antes do arquivo: é o que deixa a conferência terminar o serviço
-      if (d.pack) {
-        const images = imagesIn(src);
-        if (!images.length) throw userError('A pasta não tem mais imagens.', 'EMPTY');
-        const part = `${dest}.part`;
-        try {
-          await zipFolder(src, part, { withRoot: false, files: images, signal, onProgress });
-          fs.renameSync(part, dest);
-        } catch (err) { fs.rmSync(part, { force: true }); throw err; }
-        moved = true;
-        // A pasta original não é apagada: vai para a lixeira (some sozinha em 30 dias)
-        this._toTrash(src);
-      } else {
-        await moveFile(src, dest);
-        moved = true;
-      }
-      work.local.size = fs.statSync(dest).size;
+      work.local.size = await this._bring(d, src, dest, { signal, onProgress });
+      moved = true;
       this._writeFicha(work);
     } catch (err) {
       // Não chegou a mover: desfaz a pasta criada (o arquivo continua na entrada)
@@ -262,8 +302,192 @@ class LibraryStore extends EventEmitter {
     }
     this.data.works.push(work);
     this._changed();
-    if (!d.pack) pruneEmptyDirs(path.dirname(src), entrada);
     return work;
+  }
+
+  // ── Capa, outros formatos e troca de arquivo ─────────────────────────────
+
+  _mine(id) {
+    const w = this.getWork(id);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    this.library.assertWritable();
+    if (!fs.existsSync(this.dirOf(w))) throw userError('A pasta desta obra não foi encontrada no HD. Use "Conferir com o HD".', 'MISSING');
+    return w;
+  }
+
+  /** Grava a obra alterada (catálogo + ficha no HD) e devolve a versão nova. */
+  _put(w, changes) {
+    const next = this._validate({ ...w, ...changes, updatedAt: nowIso() });
+    if (!next) throw userError('Não foi possível salvar a obra: dados inválidos.', 'INVALID');
+    this.data.works[this.data.works.indexOf(w)] = next;
+    this._changed({ ficha: next });
+    return next;
+  }
+
+  /** Troca a capa por uma imagem (caminho ou Buffer, qualquer formato) ou tira (null). */
+  async setCover(id, input) {
+    const w = this._mine(id);
+    const dir = this.dirOf(w);
+    if (input == null) {
+      for (const n of [COVER, THUMB]) fs.rmSync(path.join(dir, n), { force: true });
+      return this._put(w, { local: { ...w.local, cover: null, thumb: null, coverWidth: 0, coverHeight: 0 } });
+    }
+    // Primeiro num arquivo ao lado: se a imagem não abrir, a capa atual continua inteira
+    const fresh = path.join(dir, 'capa.nova.jpg');
+    let dims = null;
+    try { dims = await this.imaging.toJpegFile(input, fresh, { maxSide: 1400 }); } catch { dims = null; }
+    if (!dims) { fs.rmSync(fresh, { force: true }); throw userError('Esta imagem não pôde ser lida. Tente um JPG ou PNG.', 'BAD_IMAGE'); }
+    fs.renameSync(fresh, path.join(dir, COVER));
+    const t = await this.imaging.toJpegFile(path.join(dir, COVER), path.join(dir, THUMB), { maxSide: 420, quality: 0.8 }).catch(() => null);
+    return this._put(w, { local: { ...w.local, cover: COVER, thumb: t ? THUMB : null, coverWidth: dims.width, coverHeight: dims.height } });
+  }
+
+  /** Arquivo de um formato da obra: 'main' (o principal) ou o formato de um dos outros. */
+  _slot(w, slot) {
+    if (slot === 'main' || slot === w.format) return { main: true, format: w.format, file: w.local.file };
+    const a = (w.local.alternates || []).find((x) => x.format === slot);
+    return a ? { main: false, format: a.format, file: a.file } : null;
+  }
+
+  /**
+   * A obra já existe em outro formato: este arquivo entra na mesma pasta como mais um formato.
+   * promote: ele passa a ser o principal (o que será aberto para ler) e o que estava vira extra.
+   */
+  async addAlternate(id, d, { promote = false, signal } = {}) {
+    const src = this._source(d);
+    const w = this._mine(id);
+    if (d.format === w.format) throw userError('Esta obra já tem um arquivo nesse formato.', 'SAME_FORMAT');
+    const dir = this.dirOf(w);
+    const fileName = `${path.basename(dir)}.${d.format}`;
+    const dest = path.join(dir, fileName);
+    const old = (w.local.alternates || []).find((a) => a.format === d.format);
+    if (old && fs.existsSync(path.join(dir, old.file))) this._toTrash(path.join(dir, old.file));
+    if (fs.existsSync(dest)) throw userError('Já existe um arquivo com esse nome na pasta da obra.', 'EXISTS');
+    const size = await this._bring(d, src, dest, { signal });
+    const alt = { format: d.format, file: fileName, size, pages: d.pages || 0, fingerprint: d.fingerprint || '', sourceName: d.name || '' };
+    const local = { ...w.local, alternates: [...(w.local.alternates || []).filter((a) => a.format !== d.format), alt].slice(-8) };
+    const next = this._put(w, { local });
+    return promote ? this.makePrimary(id, d.format) : next;
+  }
+
+  /** Um dos outros formatos passa a ser o principal; o principal vira formato extra. Nada é movido. */
+  makePrimary(id, format) {
+    const w = this._mine(id);
+    const alt = (w.local.alternates || []).find((a) => a.format === format);
+    if (!alt) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+    const oldMain = { format: w.format, file: w.local.file, size: w.local.size, pages: w.pages || 0, fingerprint: w.fingerprint || '', sourceName: w.sourceName || '' };
+    return this._put(w, {
+      format: alt.format, pages: alt.pages || w.pages, fingerprint: alt.fingerprint || '', sourceName: alt.sourceName || w.sourceName,
+      local: { ...w.local, file: alt.file, size: alt.size, alternates: [...w.local.alternates.filter((a) => a !== alt), oldMain] },
+    });
+  }
+
+  /** Tira um dos outros formatos: o arquivo vai para a lixeira. */
+  removeAlternate(id, format) {
+    const w = this._mine(id);
+    const alt = (w.local.alternates || []).find((a) => a.format === format);
+    if (!alt) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+    const file = path.join(this.dirOf(w), alt.file);
+    if (fs.existsSync(file)) this._toTrash(file);
+    return this._put(w, { local: { ...w.local, alternates: w.local.alternates.filter((a) => a !== alt) } });
+  }
+
+  /**
+   * Troca o arquivo de um formato da obra (um scan melhor): o antigo vai para a lixeira e o
+   * novo entra no lugar. A ficha e a capa continuam as mesmas (a capa só entra se não havia).
+   */
+  async replaceFile(id, slot, d, { signal } = {}) {
+    const src = this._source(d);
+    const w = this._mine(id);
+    const cur = this._slot(w, slot);
+    if (!cur) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+    if (cur.format !== d.format) throw userError('O arquivo novo é de outro formato.', 'OTHER_FORMAT');
+    const dir = this.dirOf(w);
+    const dest = path.join(dir, cur.file);
+    if (fs.existsSync(dest)) this._toTrash(dest);
+    const size = await this._bring(d, src, dest, { signal });
+    let next;
+    if (cur.main) next = this._put(w, { pages: d.pages || w.pages, fingerprint: d.fingerprint || '', sourceName: d.name || w.sourceName, local: { ...w.local, size } });
+    else next = this._put(w, { local: { ...w.local, alternates: w.local.alternates.map((a) => (a.format === cur.format ? { ...a, size, pages: d.pages || a.pages, fingerprint: d.fingerprint || '', sourceName: d.name || a.sourceName } : a)) } });
+    if (!next.local.cover && d.cover?.file && fs.existsSync(d.cover.file)) next = await this.setCover(id, d.cover.file).catch(() => next);
+    return next;
+  }
+
+  /** Descrição de uma série (opcional; a série em si vem do campo "series" das obras). */
+  setSeriesInfo(name, info) {
+    if (!this.data) throw userError('O acervo ainda não foi aberto.', 'NO_CATALOG');
+    this.library.assertWritable();
+    const clean = String(name || '').trim();
+    if (!clean) throw userError('Série sem nome.', 'INVALID');
+    const key = clean.toLowerCase();
+    this.data.series = (this.data.series || []).filter((s) => String(s.name).trim().toLowerCase() !== key);
+    if (info && (info.description || info.publisher)) this.data.series.push({ name: clean, description: String(info.description || '').slice(0, 3000), publisher: String(info.publisher || '').slice(0, 160) });
+    this._changed();
+    return this.data.series;
+  }
+
+  // ── Arrumar pastas ───────────────────────────────────────────────────────
+
+  /**
+   * Obras cuja pasta não combina mais com a ficha (a série, o título ou o tipo mudaram depois
+   * de guardadas). Devolve [{ id, title, from, to }] — só a lista: nada é movido aqui.
+   */
+  planTidy() {
+    const out = [];
+    for (const w of this.works) {
+      if (w.missing) continue;
+      const parts = String(w.local.dir).split('/');
+      const base = parts.pop();
+      const want = ['acervo', KIND_DIR[w.kind] || 'Outros', groupOf(w)];
+      const wantBase = baseNameOf(w);
+      const sameParent = parts.length === want.length && parts.every((p, i) => plainName(p) === plainName(want[i]));
+      if (sameParent && plainName(base) === plainName(wantBase)) continue;
+      out.push({ id: w.id, title: w.title, from: w.local.dir, to: [...want, wantBase].join('/') });
+    }
+    return out;
+  }
+
+  /**
+   * Move as pastas das obras escolhidas (todas as da lista de planTidy, se nenhuma) para o
+   * lugar que combina com a ficha, e acerta o nome dos arquivos. Devolve { moved, failed }.
+   */
+  async tidy(ids) {
+    if (!this.data) throw userError('O acervo ainda não foi aberto.', 'NO_CATALOG');
+    this.library.assertWritable();
+    const pick = new Set(ids || []);
+    const plan = this.planTidy().filter((p) => !pick.size || pick.has(p.id));
+    const out = { moved: 0, failed: [] };
+    for (const p of plan) {
+      const w = this.getWork(p.id);
+      if (!w) continue;
+      const from = this.dirOf(w);
+      try {
+        if (!fs.existsSync(from)) throw userError('a pasta não foi encontrada no HD', 'MISSING');
+        this.library.assertWritable();
+        // Reserva um nome livre no destino e move a pasta inteira para ele (um passo só)
+        const to = createWorkDir(this.acervoDir, w);
+        fs.rmdirSync(to);
+        fs.renameSync(from, to);
+        const base = path.basename(to);
+        const rename = (file, format) => {
+          const name = `${base}.${format}`;
+          if (file === name || !fs.existsSync(path.join(to, file)) || fs.existsSync(path.join(to, name))) return file;
+          fs.renameSync(path.join(to, file), path.join(to, name));
+          return name;
+        };
+        const local = { ...w.local, dir: relTo(this.root, to), file: rename(w.local.file, w.format), alternates: (w.local.alternates || []).map((a) => ({ ...a, file: rename(a.file, a.format) })) };
+        const next = this._validate({ ...w, local });
+        this.data.works[this.data.works.indexOf(w)] = next;
+        this._writeFicha(next);
+        pruneEmptyDirs(path.dirname(from), this.acervoDir);
+        out.moved++;
+      } catch (err) {
+        out.failed.push({ title: w.title, error: friendlyError(err) });
+        if (err?.code === 'LIBRARY_UNAVAILABLE') break;
+      }
+    }
+    if (out.moved) this._changed();
+    return out;
   }
 
   // ── Alterar e tirar ──────────────────────────────────────────────────────
@@ -367,9 +591,17 @@ class LibraryStore extends EventEmitter {
     const known = new Map(this.works.map((w) => [w.id, w]));
     for (const [id, f] of found) {
       const rel = relTo(this.root, f.dir);
-      const fileName = f.work.local?.file;
-      const hasFile = !!fileName && f.names.includes(fileName);
       const cur = known.get(id);
+      let fileName = (cur || f.work).local?.file;
+      let hasFile = !!fileName && f.names.includes(fileName);
+      if (!hasFile) {
+        // O nome do arquivo não bate (uma arrumação interrompida, ou renomeado à mão): se há
+        // um só arquivo do formato da obra na pasta, é ele
+        const format = (cur || f.work).format;
+        const others = new Set([FICHA, COVER, THUMB, ...((cur || f.work).local?.alternates || []).map((a) => a.file)]);
+        const cand = f.names.filter((n) => !others.has(n) && n.toLowerCase().endsWith(`.${format}`));
+        if (cand.length === 1) { fileName = cand[0]; hasFile = true; if (cur) { cur.local.file = fileName; changed = true; } else f.work.local = { ...f.work.local, file: fileName }; }
+      }
       if (cur) {
         if (cur.local.dir !== rel) { cur.local.dir = rel; report.moved++; changed = true; }
         if (hasFile && cur.missing) { delete cur.missing; report.restored++; changed = true; }
@@ -420,4 +652,4 @@ function readJsonQuiet(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-module.exports = { LibraryStore, moveFile, LocalRef, FICHA, COVER, THUMB, SNAPSHOT };
+module.exports = { LibraryStore, moveFile, asSlots, LocalRef, FICHA, COVER, THUMB, SNAPSHOT };

@@ -9,6 +9,9 @@
 //  - A lista vive no servidor e fica gravada: fechar a aba ou reiniciar o app não a perde.
 //  - "Tirar da lista" não apaga nada: o arquivo fica na entrada e é ignorado até mudar.
 //  - O mesmo arquivo que já está no acervo não entra de novo.
+//  - Obra repetida (shared/duplicates.js, o mesmo critério do Admin): outra versão no mesmo
+//    formato pede a sua escolha; outro formato entra na mesma obra, como mais um arquivo.
+//  - O que você arrasta para a página é gravado aqui mesmo, na entrada (upload).
 'use strict';
 
 const fs = require('fs');
@@ -20,7 +23,8 @@ const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
-const { relTo } = require('./library-paths');
+const { relTo, isInside, safeSegment, existingName } = require('./library-paths');
+const { asSlots } = require('./library-store');
 
 class Inbox extends EventEmitter {
   /**
@@ -51,7 +55,11 @@ class Inbox extends EventEmitter {
     this.libraryId = null;
     this.saveTimer = null;
     this.scannedAt = null;
+    this.complete = new Set(); // arquivos recebidos pelo navegador: já chegaram inteiros, não precisam esperar
   }
+
+  /** As obras do acervo no formato que a comparação de repetidas espera. */
+  _works() { return this.store.works.map(asSlots); }
 
   get dir() { return path.join(this.library.dir, 'entrada'); }
   get coverDir() { return path.join(this.library.dir, '.rascunhos', 'capas'); }
@@ -64,12 +72,15 @@ class Inbox extends EventEmitter {
     return {
       ...d, edited: [...(this.edited.get(d.id) || [])],
       rel: relTo(this.dir, d.path),
-      duplicateOf: m ? { type: m.type, action: m.action, title: m.title, workId: m.workId || null, draftId: m.draftId || null } : null,
+      duplicateOf: m ? {
+        type: m.type, action: m.action, title: m.title, workId: m.workId || null, draftId: m.draftId || null, promote: !!m.promote, slot: m.slot || null,
+        existing: m.existing ? { format: m.existing.format, size: m.existing.size || 0, pages: m.existing.pages || 0, name: m.existing.name || '' } : null,
+      } : null,
     };
   }
 
   publicState() {
-    const dups = duplicates.findDuplicates(this.drafts, this.store.works);
+    const dups = duplicates.findDuplicates(this.drafts, this._works());
     return {
       available: this.library.current().state === 'ok',
       folder: this.dir,
@@ -179,15 +190,16 @@ class Inbox extends EventEmitter {
       try {
         this._setProgress({ stage: 'scanning', done: 0, total: 0, current: '' });
         const { entries, skipped } = importer.scanPaths([this.dir], { signal: ac.signal });
-        this.skipped = skipped.map((x) => ({ name: path.basename(x.path), rel: relTo(this.dir, x.path), reason: x.reason }));
+        // ".part" é um envio pelo navegador ainda em andamento: não é um arquivo recusado
+        this.skipped = skipped.filter((x) => !/\.part$/i.test(x.path)).map((x) => ({ name: path.basename(x.path), rel: relTo(this.dir, x.path), reason: x.reason }));
         const now = Date.now();
         const current = new Map();
         this.waiting = 0;
         for (const e of entries) {
           const st = this._stat(e.path, !!e.folder);
           if (!st) continue;
-          // Ainda sendo copiado para a pasta: fica para a próxima busca
-          if (now - st.mtimeMs < this.settleMs) { this.waiting++; continue; }
+          // Ainda sendo copiado para a pasta: fica para a próxima busca (o que veio pelo navegador já chegou inteiro)
+          if (now - st.mtimeMs < this.settleMs && !this.complete.has(path.resolve(e.path))) { this.waiting++; continue; }
           current.set(this._key(e.path, st.size, st.mtimeMs), e);
         }
         // O que saiu da pasta (ou foi trocado) sai da lista
@@ -251,7 +263,37 @@ class Inbox extends EventEmitter {
     this.edited.set(id, edited);
     delete d.saveError;
     this._scheduleSave();
-    return this._public(d, duplicates.findDuplicates(this.drafts, this.store.works));
+    return this._public(d, duplicates.findDuplicates(this.drafts, this._works()));
+  }
+
+  /**
+   * O que fazer com uma obra repetida. same → 'skip' | 'new'; version → 'keep' (fica a que já
+   * está; esta sai da lista) | 'replace' (fica esta; a antiga vai para a lixeira) | 'new' (as
+   * duas, separadas); format → 'alternate' | 'primary' (este vira o arquivo principal) | 'new'.
+   */
+  resolve(id, resolution) {
+    const d = this._draft(id);
+    const m = duplicates.findDuplicates(this.drafts, this._works()).get(id);
+    if (!m) return this.publicState();
+    if (!duplicates.RESOLUTIONS[m.type].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
+    if (m.type === 'version' && resolution === 'keep') return this.remove([d.id]);
+    if (m.type === 'version' && resolution === 'replace' && m.draftId) {
+      // As duas estão na lista: fica esta, a outra sai (o arquivo dela continua na entrada)
+      delete d.resolution;
+      return this.remove([m.draftId]);
+    }
+    if (resolution === 'primary' && m.draftId) {
+      // Dois formatos novos da mesma obra: este passa a ser o principal e o outro vai como formato extra
+      const all = duplicates.findDuplicates(this.drafts, this._works());
+      for (const x of this.drafts) if (x.id === m.draftId || [m.draftId, d.id].includes(all.get(x.id)?.draftId)) delete x.primary;
+      d.primary = true;
+      delete d.resolution;
+      const other = this.drafts.find((x) => x.id === m.draftId);
+      if (other?.resolution === 'new') delete other.resolution;
+    } else d.resolution = resolution;
+    this._scheduleSave();
+    this._emitState();
+    return this.publicState();
   }
 
   bulk(ids, patch) {
@@ -271,11 +313,14 @@ class Inbox extends EventEmitter {
     return this.publicState();
   }
 
-  /** Capa de uma obra da lista: { kind: 'url', url } (da busca online) ou { kind: 'remove' }. */
+  /** Capa de uma obra da lista: { kind: 'url', url } (da busca online), { kind: 'data', buffer } (imagem enviada) ou { kind: 'remove' }. */
   async setCover(id, source) {
     const d = this._draft(id);
     if (source?.kind === 'remove') d.cover = null;
-    else if (source?.kind === 'url') {
+    else if (source?.kind === 'data') {
+      this.library.assertWritable();
+      d.cover = await covers.prepareImage(source.buffer, this.coverDir, this.imaging, { source: 'seu computador' });
+    } else if (source?.kind === 'url') {
       this.library.assertWritable();
       let found = null;
       await covers.fetchCandidates({ images: [String(source.url || '')], dir: this.coverDir, imaging: this.imaging, onFound: (c) => { found = found || c; } });
@@ -287,11 +332,44 @@ class Inbox extends EventEmitter {
     return this._public(d, null);
   }
 
+  // ── Receber arquivos pelo navegador ──────────────────────────────────────
+
+  /**
+   * Onde gravar um arquivo enviado pelo navegador: dentro de entrada/, com o caminho relativo
+   * que veio (pastas arrastadas mantêm a estrutura) e nomes seguros. Se já existe um com o
+   * mesmo nome, ganha "(2)". Devolve { file, rel }.
+   */
+  uploadTarget(relName) {
+    this.library.assertWritable();
+    const parts = String(relName || '').split(/[\\/]+/).map((p) => p.trim()).filter((p) => p && p !== '.' && p !== '..').map((p) => safeSegment(p, 150));
+    if (!parts.length) throw userError('Arquivo sem nome.', 'INVALID');
+    const name = parts.pop();
+    let dir = this.dir;
+    fs.mkdirSync(dir, { recursive: true });
+    for (const seg of parts.slice(0, 8)) {
+      dir = path.join(dir, existingName(dir, seg) || seg);
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const ext = path.extname(name);
+    const stem = name.slice(0, name.length - ext.length);
+    let file = path.join(dir, name);
+    for (let i = 2; existingName(dir, path.basename(file)) || existingName(dir, `${path.basename(file)}.part`); i++) file = path.join(dir, `${stem} (${i})${ext}`);
+    if (!isInside(file, this.dir)) throw userError('Destino fora da pasta entrada.', 'OUTSIDE');
+    return { file, rel: relTo(this.dir, file) };
+  }
+
+  /** Um envio pelo navegador terminou: o arquivo está inteiro e pode entrar na próxima busca. */
+  uploaded(file) {
+    this.complete.add(path.resolve(file));
+    if (this.complete.size > 5000) this.complete.delete(this.complete.values().next().value);
+  }
+
   // ── Guardar no acervo ────────────────────────────────────────────────────
 
   /**
-   * Guarda as obras escolhidas (todas as prontas, se nenhuma) no acervo, uma a uma. Devolve
-   * { saved, same: [nomes que já estavam no acervo], failed: [{ name, error }] }.
+   * Guarda as obras escolhidas (todas as prontas, se nenhuma) no acervo, uma a uma. Obras
+   * novas primeiro; depois os arquivos que entram em obras que já existem (outro formato ou
+   * troca). Devolve { saved, extras, replaced, same, ask, waiting, failed }.
    */
   commit(ids) {
     return this._exclusive(async () => {
@@ -299,26 +377,42 @@ class Inbox extends EventEmitter {
       const pick = new Set(ids || []);
       const chosen = this.drafts.filter((d) => (!pick.size || pick.has(d.id)) && !d.error && d.format);
       if (!chosen.length) throw userError('Nenhuma obra pronta para guardar.', 'EMPTY');
-      const dups = duplicates.findDuplicates(this.drafts, this.store.works);
-      const out = { saved: 0, same: [], failed: [] };
+      const dups = duplicates.findDuplicates(this.drafts, this._works());
+      const actionOf = (d) => dups.get(d.id)?.action || 'new';
+      const out = { saved: 0, extras: 0, replaced: 0, same: [], ask: [], waiting: [], failed: [] };
+      // O mesmo arquivo já está no acervo (ou veio duas vezes): fica na entrada. Falta escolher: espera
+      out.same = chosen.filter((d) => actionOf(d) === 'skip').map((d) => d.name);
+      out.ask = chosen.filter((d) => actionOf(d) === 'ask').map((d) => d.name);
+      const go = chosen.filter((d) => actionOf(d) === 'new');
+      const goIds = new Set(go.map((d) => d.id));
+      const extraAll = chosen.filter((d) => ['alternate', 'replace'].includes(actionOf(d)));
+      // Outro formato de uma obra que também está na lista só vai junto com ela
+      const extras = extraAll.filter((d) => !dups.get(d.id).draftId || goIds.has(dups.get(d.id).draftId));
+      out.waiting = extraAll.filter((d) => !extras.includes(d)).map((d) => d.name);
+      const todo = [...go, ...extras];
+      const newWorkOf = new Map(); // id do rascunho → id da obra criada
       const ac = new AbortController();
       this.ac = ac;
+      const drop = (d) => { this.drafts = this.drafts.filter((x) => x !== d); this.edited.delete(d.id); };
       try {
         let done = 0;
-        for (const d of chosen) {
+        for (const d of todo) {
           if (ac.signal.aborted) break;
-          this._setProgress({ stage: 'saving', done, total: chosen.length, current: d.name });
-          if (dups.get(d.id)?.action === 'skip') {
-            // O mesmo arquivo já está no acervo (ou veio duas vezes): este fica na entrada
-            out.same.push(d.name);
-            done++;
-            continue;
-          }
+          this._setProgress({ stage: 'saving', done, total: todo.length, current: d.name });
           try {
-            const work = await this.store.addFromDraft(d, { signal: ac.signal });
-            this.drafts = this.drafts.filter((x) => x !== d);
-            this.edited.delete(d.id);
-            out.saved++;
+            let work;
+            const m = dups.get(d.id);
+            if (!m || m.action === 'new') {
+              work = await this.store.addFromDraft(d, { signal: ac.signal });
+              newWorkOf.set(d.id, work.id);
+              out.saved++;
+            } else {
+              const workId = m.workId || newWorkOf.get(m.draftId);
+              if (!workId) throw userError('A obra principal não foi guardada; este arquivo fica para depois.', 'WAITING');
+              if (m.action === 'replace') { work = await this.store.replaceFile(workId, m.slot || 'main', d, { signal: ac.signal }); out.replaced++; }
+              else { work = await this.store.addAlternate(workId, d, { promote: !!m.promote, signal: ac.signal }); out.extras++; }
+            }
+            drop(d);
             this.emit('saved', { draftId: d.id, work });
           } catch (err) {
             if (isCancel(err)) break;

@@ -309,7 +309,7 @@ function libraryCard(st) {
 
 const STEPS = [
   ['Instalação, senha e HD', 'O servidor roda no seu Zima e a biblioteca fica mesmo no HD.', true],
-  ['Catalogar no HD', 'Receber arquivos pela pasta entrada, conferir a ficha de cada obra e guardar no acervo. Trocar a capa, tratar obras repetidas e arrumar as pastas chegam a seguir.', true],
+  ['Catalogar no HD', 'Arrastar arquivos para a página (ou usar a pasta entrada), conferir a ficha e a capa de cada obra, tratar as repetidas e guardar no acervo, em pastas legíveis.', true],
   ['Ler no navegador', 'A biblioteca com capas e séries, e o leitor de HQs, PDFs e livros.', false],
   ['Claude', 'Pesquisa dos dados das obras com a sua conta, direto do servidor.', false],
   ['Telegram', 'Enviar ao canal só quando você pedir, e ver o que já está lá.', false],

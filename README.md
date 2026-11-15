@@ -124,7 +124,13 @@ flowchart LR
 
 Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, ou qualquer Docker), com a biblioteca guardada num **HD externo** e tudo feito pelo navegador do computador — cadastrar e ler no mesmo lugar. O Telegram vira opcional: a obra só vai para o canal quando você pedir.
 
-**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico e o **cadastro**: você coloca os arquivos na pasta `entrada/` da biblioteca, o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin), você confere em **Importar** e clica em **Guardar no acervo**. A leitura, o Claude e o Telegram chegam nas próximas versões.
+**O que já existe (versão de teste):** a instalação, a senha da interface, a guarda do HD, o diagnóstico e o **cadastro completo**. A leitura, o Claude e o Telegram chegam nas próximas versões.
+
+- **Trazer os arquivos:** arraste arquivos ou pastas para a tela **Importar** (são enviados para a pasta `entrada/` da biblioteca) ou, se já estão no HD do servidor, mova-os para `entrada/` — instantâneo e sem gastar espaço.
+- **Conferir:** o servidor monta a ficha e a capa de cada obra (o mesmo importador do Admin). Dá para editar campo a campo ou várias de uma vez, buscar no Google Books e na Open Library e trocar a capa por uma imagem sua.
+- **Obras repetidas:** o mesmo arquivo não entra de novo; outra versão no mesmo formato pede a sua escolha (manter, trocar ou guardar as duas); outro formato entra na mesma obra, como mais um arquivo.
+- **Guardar no acervo:** o arquivo é movido para a pasta da obra. No Acervo você edita as fichas, descreve as séries, troca o arquivo principal entre os formatos e manda obras para a lixeira.
+- **Arrumar pastas:** se a série ou o título mudar depois, as pastas não se movem sozinhas; o botão mostra o que mudaria de lugar e só move quando você confirma.
 
 **Como o acervo fica no HD.** Cada obra ganha uma pasta legível, navegável sem o app:
 

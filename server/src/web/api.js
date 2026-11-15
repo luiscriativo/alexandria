@@ -38,6 +38,39 @@ async function get(url) {
 
 const invoke = (channel, ...args) => post(`/api/rpc/${encodeURIComponent(channel)}`, { args });
 
+/** Envia uma imagem para ser a capa de uma obra da lista ('rascunho') ou do acervo ('obra'). */
+async function sendCover(kind, id, file) {
+  let res;
+  try {
+    res = await fetch(`/api/cover?kind=${kind}&id=${encodeURIComponent(id)}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Alexandria': '1' }, body: file });
+  } catch { return { ok: false, error: 'O servidor não respondeu.', offline: true }; }
+  if (res.status === 401) { window.dispatchEvent(new CustomEvent('alexandria:sessao-encerrada')); return { ok: false, error: 'Sessão encerrada. Entre de novo.', unauthorized: true }; }
+  try { return await res.json(); } catch { return { ok: false, error: `O servidor respondeu de um jeito inesperado (código ${res.status}).` }; }
+}
+
+/**
+ * Envia um arquivo para a pasta entrada. rel: o caminho relativo (mantém as pastas arrastadas).
+ * onProgress(bytes enviados). Devolve { promise, abort } — XMLHttpRequest, porque é o que dá o
+ * andamento do envio.
+ */
+function upload(file, rel, onProgress) {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise((resolve) => {
+    xhr.open('PUT', `/api/upload?path=${encodeURIComponent(rel)}`);
+    xhr.setRequestHeader('X-Alexandria', '1');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => onProgress?.(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status === 401) { window.dispatchEvent(new CustomEvent('alexandria:sessao-encerrada')); resolve({ ok: false, error: 'Sessão encerrada. Entre de novo.', unauthorized: true }); return; }
+      try { resolve(JSON.parse(xhr.responseText)); } catch { resolve({ ok: false, error: `O servidor respondeu de um jeito inesperado (código ${xhr.status}).` }); }
+    };
+    xhr.onerror = () => resolve({ ok: false, error: 'A conexão caiu durante o envio.', offline: true });
+    xhr.onabort = () => resolve({ ok: false, error: 'Envio cancelado.', canceled: true });
+    xhr.send(file);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
 function setOnline(v) {
   if (online === v) return;
   online = v;
@@ -81,8 +114,19 @@ window.api = {
   openExternal: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); return Promise.resolve({ ok: true }); },
   settings: { get: () => invoke('settings:get'), set: (patch) => invoke('settings:set', patch) },
   diag: { run: () => invoke('diag:run') },
-  catalog: { get: () => invoke('catalog:get'), reconcile: () => invoke('catalog:reconcile') },
-  work: { update: (id, patch) => invoke('work:update', id, patch), trash: (id) => invoke('work:trash', id) },
+  catalog: { get: () => invoke('catalog:get'), reconcile: () => invoke('catalog:reconcile'), tidyPlan: () => invoke('catalog:tidyPlan'), tidy: (ids) => invoke('catalog:tidy', ids) },
+  work: {
+    update: (id, patch) => invoke('work:update', id, patch),
+    bulk: (ids, patch) => invoke('work:bulk', ids, patch),
+    trash: (id) => invoke('work:trash', id),
+    trashMany: (ids) => invoke('work:trashMany', ids),
+    setCover: (id, source) => invoke('work:setCover', id, source),
+    uploadCover: (id, file) => sendCover('obra', id, file),
+    makePrimary: (id, format) => invoke('work:makePrimary', id, format),
+    removeAlternate: (id, format) => invoke('work:removeAlternate', id, format),
+  },
+  series: { setInfo: (name, info) => invoke('series:setInfo', name, info) },
+  upload,
   meta: { lookup: (query) => invoke('meta:lookup', query) },
   importer: {
     state: () => invoke('import:state'),
@@ -92,6 +136,8 @@ window.api = {
     bulk: (ids, patch) => invoke('import:bulk', ids, patch),
     remove: (ids) => invoke('import:remove', ids),
     setCover: (id, source) => invoke('import:setCover', id, source),
+    uploadCover: (id, file) => sendCover('rascunho', id, file),
+    resolve: (id, resolution) => invoke('import:resolve', id, resolution),
     commit: (ids) => invoke('import:commit', ids),
   },
   library: {

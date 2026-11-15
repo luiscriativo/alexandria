@@ -19,6 +19,7 @@ const { friendlyError, isCancel, userError } = require('./shared/errors');
 const { formatBytes } = require('./shared/format');
 const md = require('./shared/metadata');
 const wm = require('./shared/work-meta');
+const covers = require('./shared/covers');
 const { SecretBox } = require('./secret-box');
 const { LibraryVolume } = require('./library-volume');
 const { LibraryStore } = require('./library-store');
@@ -182,6 +183,42 @@ class ServerCore extends EventEmitter {
       this.send('work:removed', { id });
       return { ok: true, trashed: r.trashed };
     });
+    const saved = (work) => { this.send('work:saved', work); return { ok: true, work }; };
+    // Várias obras de uma vez: só os campos que vieram mudam
+    this.handle('work:bulk', (ids, patch) => {
+      const clean = wm.cleanMeta(patch, store.works);
+      const failed = [];
+      let count = 0;
+      for (const id of Array.isArray(ids) ? ids : []) {
+        try { this.send('work:saved', store.updateWork(id, clean, { source: 'manual' })); count++; } catch (err) { failed.push(friendlyError(err)); }
+      }
+      return { ok: true, count, failed };
+    });
+    this.handle('work:trashMany', (ids) => {
+      let count = 0;
+      for (const id of Array.isArray(ids) ? ids : []) { store.trashWork(id); this.send('work:removed', { id }); count++; }
+      return { ok: true, count };
+    });
+    this.handle('work:setCover', async (id, source) => {
+      if (source?.kind === 'remove') return saved(await store.setCover(id, null));
+      if (source?.kind !== 'url') throw userError('Origem de capa desconhecida.', 'INVALID');
+      lib.assertWritable();
+      // Baixa para os temporários da biblioteca, vira a capa e o arquivo baixado some
+      const dir = path.join(this.libraryDir, '.tmp', 'capas');
+      let found = null;
+      await covers.fetchCandidates({ images: [String(source.url || '')], dir, imaging: this.imaging, onFound: (c) => { found = found || c; } });
+      if (!found) throw userError('Não foi possível baixar essa capa.', 'COVER');
+      try { return saved(await store.setCover(id, found.file)); } finally { fs.rm(found.file, { force: true }, () => {}); }
+    });
+    this.handle('work:makePrimary', (id, format) => saved(store.makePrimary(id, format)));
+    this.handle('work:removeAlternate', (id, format) => saved(store.removeAlternate(id, format)));
+    this.handle('series:setInfo', (name, info) => ({ ok: true, series: store.setSeriesInfo(name, info) }));
+    this.handle('catalog:tidyPlan', () => ({ ok: true, plan: store.planTidy() }));
+    this.handle('catalog:tidy', async (ids) => {
+      const r = await store.tidy(ids);
+      if (r.moved) this.send('catalog:reload', null);
+      return { ok: true, ...r };
+    });
     this.handle('meta:lookup', async (query) => {
       const r = await md.lookup(query || {});
       if (!r.results.length && r.errors.length === 2) throw userError(`As bases de livros não responderam (${r.errors.join('; ')}).`, 'OFFLINE');
@@ -197,7 +234,19 @@ class ServerCore extends EventEmitter {
     this.handle('import:bulk', (ids, patch) => ({ ok: true, state: inbox.bulk(ids, patch) }));
     this.handle('import:remove', (ids) => ({ ok: true, state: inbox.remove(Array.isArray(ids) ? ids : [ids]) }));
     this.handle('import:setCover', async (id, source) => ({ ok: true, draft: await inbox.setCover(id, source) }));
+    this.handle('import:resolve', (id, resolution) => ({ ok: true, state: inbox.resolve(id, resolution) }));
     this.handle('import:commit', (ids) => inbox.commit(ids));
+  }
+
+  /** Imagem enviada pelo navegador para ser a capa de uma obra da lista ('rascunho') ou do acervo ('obra'). */
+  async coverUpload(kind, id, buffer) {
+    if (kind === 'rascunho') return { ok: true, draft: await this.inbox.setCover(id, { kind: 'data', buffer }) };
+    if (kind === 'obra') {
+      const work = await this.store.setCover(id, buffer);
+      this.send('work:saved', work);
+      return { ok: true, work };
+    }
+    throw userError('Pedido inválido.', 'INVALID');
   }
 
   /**

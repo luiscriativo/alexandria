@@ -5,6 +5,8 @@
 //  GET  /api/auth/state        precisa criar a senha? este navegador já entrou?
 //  POST /api/auth/setup|login|logout|logout-all|change
 //  POST /api/rpc/<canal>       chama uma função do núcleo: { args: [...] } → o que ela devolve
+//  PUT  /api/upload?path=…     um arquivo arrastado para a página, gravado na pasta entrada
+//  POST /api/cover?kind=…&id=… uma imagem para ser a capa de uma obra
 //  GET  /api/events            avisos do servidor para a aba aberta (Server-Sent Events)
 //
 // Segurança: tudo em /api/rpc e /api/events exige a sessão (cookie HttpOnly, SameSite=Strict).
@@ -21,6 +23,7 @@ const { friendlyError } = require('./shared/errors');
 
 const COOKIE = 'alx_sessao';
 const MAX_BODY = 1024 * 1024;
+const MAX_COVER = 25 * 1024 * 1024;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
@@ -161,8 +164,13 @@ class WebServer {
       if (!authed) return this._json(res, 401, { ok: false, error: 'Entre com a senha.' });
       return this._events(req, res, token);
     }
-    if (req.method !== 'POST') return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
+    if (req.method !== 'POST' && !(req.method === 'PUT' && p === '/api/upload')) return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
     if (!this._sameSite(req)) return this._json(res, 403, { ok: false, error: 'Pedido recusado: ele não veio da interface do Alexandria.' });
+    // Os dois pedidos que trazem um arquivo no corpo (não JSON)
+    if (p === '/api/upload' || p === '/api/cover') {
+      if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
+      return p === '/api/upload' ? this._upload(req, res, url) : this._cover(req, res, url);
+    }
 
     let body;
     try { body = await this._body(req); } catch (err) { return this._json(res, err.status || 400, { ok: false, error: err.message }); }
@@ -229,6 +237,65 @@ class WebServer {
   _dropInvalidClients() {
     for (const [res, token] of this.clients) {
       if (!this.auth.check(token)) { try { res.end(); } catch { /* já fechou */ } this.clients.delete(res); }
+    }
+  }
+
+  // ── Arquivos que chegam pelo navegador ───────────────────────────────────
+
+  /**
+   * Um arquivo arrastado para a página: vai direto para o disco (nunca inteiro na memória),
+   * primeiro como ".part"; só ganha o nome final quando chega completo.
+   */
+  async _upload(req, res, url) {
+    let target;
+    const length = Number(req.headers['content-length'] || 0);
+    try {
+      target = this.core.inbox.uploadTarget(url.searchParams.get('path') || '');
+      let free = Infinity;
+      try { const s = fs.statfsSync(path.dirname(target.file)); free = Number(s.bavail) * Number(s.bsize); } catch { /* sem a medida: tenta */ }
+      if (length && free < length + 64 * 1024 * 1024) throw Object.assign(new Error('Não há espaço livre no HD para este arquivo.'), { friendly: true });
+    } catch (err) {
+      req.resume();
+      return this._json(res, 200, { ok: false, error: friendlyError(err), code: err?.code });
+    }
+    const part = `${target.file}.part`;
+    const out = fs.createWriteStream(part);
+    let received = 0;
+    try {
+      await new Promise((resolve, reject) => {
+        req.on('data', (c) => { received += c.length; });
+        req.on('aborted', () => reject(Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' })));
+        req.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', resolve);
+        req.pipe(out);
+      });
+      if (length && received !== length) throw Object.assign(new Error('O arquivo chegou incompleto. Envie de novo.'), { friendly: true });
+      fs.renameSync(part, target.file);
+      this.core.inbox.uploaded(target.file);
+      return this._json(res, 200, { ok: true, rel: target.rel, size: received });
+    } catch (err) {
+      out.destroy();
+      fs.rm(part, { force: true }, () => {});
+      if (res.writableEnded || res.destroyed) return undefined;
+      return this._json(res, 200, { ok: false, error: friendlyError(err) });
+    }
+  }
+
+  /** Uma imagem para ser a capa (até 25 MB): o núcleo converte e guarda. */
+  async _cover(req, res, url) {
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_COVER) return this._json(res, 200, { ok: false, error: 'Imagem grande demais (o limite é 25 MB).' });
+      chunks.push(c);
+    }
+    if (!size) return this._json(res, 200, { ok: false, error: 'Nenhuma imagem recebida.' });
+    try {
+      return this._json(res, 200, await this.core.coverUpload(url.searchParams.get('kind'), url.searchParams.get('id') || '', Buffer.concat(chunks)));
+    } catch (err) {
+      return this._json(res, 200, { ok: false, error: friendlyError(err), code: err?.code });
     }
   }
 

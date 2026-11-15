@@ -2,19 +2,25 @@
 // na pasta entrada, esperando a sua conferência). A lista fica à esquerda e a ficha da obra
 // escolhida, à direita — o mesmo desenho do Admin, com a mesma ficha (shared/meta-form.js).
 import { api } from './api.js';
-import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, lazyFill } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, lazyFill } from './shared/ui.js';
 import { coverEl } from './shared/widgets.js';
-import { metaForm, lookupPatch, lookupPanel } from './shared/meta-form.js';
+import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
+const fmtName = (f) => FORMAT_NAME[f] || String(f || '?').toUpperCase();
+/** O que vale a pena enviar: obras e imagens (pasta de imagens vira HQ). O resto o servidor recusaria. */
+const UPLOAD_EXT = /\.(cbz|cbr|cb7|cbt|zip|rar|7z|tar|pdf|epub|mobi|prc|azw|azw3|kf8|fb2|jpe?g|png|webp|gif|bmp|avif|jfif|xml)$/i;
+const JUNK = /^(\.ds_store|thumbs\.db|desktop\.ini|\._.*)$/i;
 
 /** Estado destas telas (o app.js guarda a navegação e a situação do HD). */
 export const C = {
   works: [],            // obras do acervo
+  series: [],           // descrições das séries
   loaded: false,        // o acervo já foi aberto no servidor
   selected: null,       // obra do acervo na ficha
+  checked: new Set(),   // obras do acervo marcadas
   query: '',
   kind: '',
   sort: 'recent',
@@ -22,6 +28,7 @@ export const C = {
   progress: null,       // andamento de procurar / guardar
   impSelected: null,    // obra da importação na ficha
   impChecked: new Set(),
+  upload: null,         // envio pelo navegador em andamento: { done, total, bytes, bytesTotal, current, skipped, failed, abort }
 };
 
 let host = { repaint: () => {}, go: () => {}, libraryOk: () => false };
@@ -34,6 +41,19 @@ const draftCoverUrl = (d) => (d?.cover?.file ? `/media/rascunho/${encodeURICompo
 /** A obra como ficaria no acervo (para o título e a capa de reserva da lista). */
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
 const badgeText = (w) => (w.number ? (/^\d/.test(w.number) ? `Nº ${w.number}` : w.number.slice(0, 10)) : w.volume != null ? `Vol. ${w.volume}` : KIND_LABEL[w.kind]);
+const putWork = (w) => { const i = C.works.findIndex((x) => x.id === w.id); if (i >= 0) C.works[i] = w; else C.works.push(w); };
+
+/** Escolher um arquivo do computador (a caixa do sistema). */
+function pickFiles({ accept = '', multiple = false, folder = false } = {}) {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'file', accept, multiple, style: { display: 'none' } });
+    if (folder) input.webkitdirectory = true;
+    input.addEventListener('change', () => { resolve([...input.files]); input.remove(); });
+    input.addEventListener('cancel', () => { resolve([]); input.remove(); });
+    document.body.append(input);
+    input.click();
+  });
+}
 
 // ── Dados ────────────────────────────────────────────────────────────────
 
@@ -41,8 +61,11 @@ export async function loadCatalog() {
   const r = await api.catalog.get();
   if (!r?.ok) return;
   C.works = r.works || [];
+  C.series = r.series || [];
   C.loaded = !!r.loaded;
-  if (C.selected && !workById(C.selected)) C.selected = null;
+  const ids = new Set(C.works.map((w) => w.id));
+  if (C.selected && !ids.has(C.selected)) C.selected = null;
+  for (const id of [...C.checked]) if (!ids.has(id)) C.checked.delete(id);
 }
 
 export async function loadImport() {
@@ -61,18 +84,19 @@ function setImportState(st) {
 /** Avisos do servidor que mudam estas telas. view() diz qual tela está aberta. */
 export function wireCatalogEvents(view) {
   const onList = (name) => view() === name;
-  api.on('catalog:reload', async () => { await loadCatalog(); if (onList('library')) host.repaint(); else host.repaint({ chrome: true }); });
+  api.on('catalog:reload', async () => { await loadCatalog(); if (onList('library')) host.repaint({ keepScroll: true }); else host.repaint({ chrome: true }); });
   api.on('work:saved', (w) => {
-    const i = C.works.findIndex((x) => x.id === w.id);
-    if (i >= 0) C.works[i] = w; else C.works.push(w);
-    if (onList('library')) { if (i >= 0) refreshTile(w); else host.repaint({ list: true }); } else host.repaint({ chrome: true });
+    const isNew = !workById(w.id);
+    putWork(w);
+    if (onList('library')) { if (isNew) host.repaint({ list: true }); else refreshTile(w); } else host.repaint({ chrome: true });
   });
   api.on('work:removed', ({ id }) => {
     C.works = C.works.filter((w) => w.id !== id);
+    C.checked.delete(id);
     if (C.selected === id) C.selected = null;
-    if (onList('library')) host.repaint();
+    if (onList('library')) host.repaint({ keepScroll: true });
   });
-  api.on('import:state', (st) => { setImportState(st); if (onList('import')) host.repaint({ keepPanel: !!draftById(C.impSelected) }); else host.repaint({ chrome: true }); });
+  api.on('import:state', (st) => { setImportState(st); if (onList('import')) host.repaint({ keepPanel: !!draftById(C.impSelected), keepScroll: true }); else host.repaint({ chrome: true }); });
   api.on('import:draft', (d) => {
     if (!C.imp) return;
     if (!C.imp.drafts.some((x) => x.id === d.id)) C.imp.drafts.push(d);
@@ -91,6 +115,35 @@ export function wireCatalogEvents(view) {
 export const importCount = () => C.imp?.drafts?.length || 0;
 export const hasPanel = (view) => (view === 'library' ? !!workById(C.selected) : view === 'import' ? !!draftById(C.impSelected) : false);
 
+// ── Edição em lote (a mesma caixa na importação e no acervo) ─────────────
+
+/** Devolve { patch, tags, numberFrom } ou null. Só os campos preenchidos entram. */
+async function bulkDialog(count) {
+  const fields = {};
+  const input = (key, attrs = {}) => (fields[key] = h('input.input', { type: 'text', spellcheck: false, ...attrs }));
+  fields.kind = h('select.input', h('option', { value: '' }, '— não mudar —'), Object.entries(KIND_LABEL).map(([k, l]) => h('option', { value: k }, l)));
+  fields.language = h('select.input', h('option', { value: '' }, '— não mudar —'), LANGS.map(([c, n]) => h('option', { value: c }, n)));
+  const numberFrom = h('input.input', { type: 'number', min: 0, placeholder: 'ex.: 1' });
+  const f = (label, el) => h('div.field', h('label', label), el);
+  const v = await modal({
+    title: `Editar ${plural(count, 'obra', 'obras')} de uma vez`, iconName: 'edit', wide: true,
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.small.muted', 'Só os campos preenchidos mudam; o resto fica como está em cada obra.'),
+      h('div.meta-form', f('Tipo', fields.kind), f('Série', input('series')), f('Editora', input('publisher')), f('Gênero', input('category')),
+        f('Autoria', input('authors', { placeholder: 'Separe com vírgulas' })), f('Arte', input('artists', { placeholder: 'Separe com vírgulas' })),
+        f('Ano', input('year', { type: 'number', min: 1450, max: 2100 })), f('Idioma', fields.language),
+        f('Tags (acrescentar)', input('tags', { placeholder: 'Separe com vírgulas' })),
+        f('Numerar em sequência a partir de', numberFrom))),
+    actions: [{ label: 'Cancelar', value: null }, { label: 'Aplicar', kind: 'primary', value: 'ok' }],
+  });
+  if (v !== 'ok') return null;
+  const patch = {};
+  for (const [k, el] of Object.entries(fields)) if (el.value.trim()) patch[k] = ['authors', 'artists'].includes(k) ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : el.value.trim();
+  const tags = patch.tags ? patch.tags.split(',').map((x) => x.trim()).filter(Boolean) : null;
+  delete patch.tags;
+  return { patch, tags, numberFrom: numberFrom.value === '' ? null : Number(numberFrom.value) };
+}
+
 // ── Acervo ───────────────────────────────────────────────────────────────
 
 function visibleWorks() {
@@ -100,17 +153,19 @@ function visibleWorks() {
 }
 
 function workTile(w) {
-  return h(`article.book.tile${C.selected === w.id ? '.sel' : ''}${w.missing ? '.pending' : ''}`, {
-    dataset: { work: w.id }, tabindex: 0, title: displayTitle(w),
-    onclick: () => { C.selected = w.id; host.repaint({ keepScroll: true }); },
-    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); C.selected = w.id; host.repaint({ keepScroll: true }); } },
+  const on = C.checked.has(w.id);
+  const open = () => { C.selected = w.id; host.repaint({ keepScroll: true }); };
+  return h(`article.book.tile${C.selected === w.id ? '.sel' : ''}${on ? '.checked' : ''}${w.missing ? '.pending' : ''}`, {
+    dataset: { work: w.id }, tabindex: 0, title: displayTitle(w), onclick: open,
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
   },
   h('div.cover-wrap', { style: { position: 'relative' } },
     coverEl(w, coverUrl(w, true)),
     h('span.cover-badge', badgeText(w)),
-    w.missing ? h('div.tile-status', h('span.badge.err', icon('alert'), 'arquivo sumiu')) : null),
+    h(`button.ck.tile-ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.checked.delete(w.id); else C.checked.add(w.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null),
+    w.missing ? h('div.tile-status', h('span.badge.err', icon('alert'), 'arquivo sumiu')) : (w.local?.alternates || []).length ? h('div.tile-status', h('span.badge.outline', `+${w.local.alternates.length} ${w.local.alternates.length === 1 ? 'formato' : 'formatos'}`)) : null),
   h('div.book-title.clamp-2', displayTitle(w)),
-  h('div.book-sub.ellipsis', [w.kind === 'book' ? (w.authors || [])[0] : w.publisher || (w.authors || [])[0], FORMAT_NAME[w.format]].filter(Boolean).join(' · ')));
+  h('div.book-sub.ellipsis', [w.kind === 'book' ? (w.authors || [])[0] : w.publisher || (w.authors || [])[0], fmtName(w.format)].filter(Boolean).join(' · ')));
 }
 
 function refreshTile(w) {
@@ -120,8 +175,42 @@ function refreshTile(w) {
   if (t && C.selected === w.id) t.textContent = displayTitle(w);
 }
 
+async function bulkEditWorks(ids) {
+  const r = await bulkDialog(ids.length);
+  if (!r) return;
+  if (Object.keys(r.patch).length) { const x = await api.work.bulk(ids, r.patch); if (!x?.ok) { toast('error', x?.error || 'Não foi possível aplicar.'); return; } }
+  if (r.tags) for (const id of ids) { const w = workById(id); if (w) await api.work.update(id, { tags: [...(w.tags || []), ...r.tags] }); }
+  if (r.numberFrom != null) { let n = r.numberFrom; for (const w of visibleWorks().filter((x) => ids.includes(x.id))) await api.work.update(w.id, { number: String(n++) }); }
+  await loadCatalog();
+  toast('success', 'Alterações aplicadas.');
+  host.repaint({ keepScroll: true });
+}
+
+async function tidyFolders() {
+  const p = await api.catalog.tidyPlan();
+  if (!p?.ok) { toast('error', p?.error || 'Não foi possível conferir as pastas.'); return; }
+  if (!p.plan.length) { toast('success', 'As pastas já combinam com as fichas: nada para arrumar.'); return; }
+  const shown = p.plan.slice(0, 40);
+  const ok = await modal({
+    title: `Arrumar ${plural(p.plan.length, 'pasta', 'pastas')}`, iconName: 'folder', wide: true,
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.small.muted', 'A série, o título ou o tipo destas obras mudou depois de guardadas. Cada pasta é movida inteira (arquivo, capa e ficha) para o lugar que combina com a ficha. Nada é apagado.'),
+      h('div.tidy-list', shown.map((x) => h('div.tidy-row', h('div.mono.small.faint.ellipsis', { title: x.from }, x.from.replace(/^acervo\//, '')), icon('arrow-right'), h('div.mono.small.ellipsis', { title: x.to }, x.to.replace(/^acervo\//, ''))))),
+      p.plan.length > shown.length ? h('p.small.faint', `… e mais ${p.plan.length - shown.length}.`) : null),
+    actions: [{ label: 'Cancelar', value: null }, { label: `Mover ${plural(p.plan.length, 'pasta', 'pastas')}`, kind: 'primary', value: 'ok' }],
+  });
+  if (ok !== 'ok') return;
+  const r = await api.catalog.tidy([]);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível arrumar as pastas.'); return; }
+  if (r.moved) toast('success', `${plural(r.moved, 'pasta movida', 'pastas movidas')}.`);
+  if (r.failed.length) toast('error', `${plural(r.failed.length, 'pasta não pôde', 'pastas não puderam')} ser movida${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].title} (${r.failed[0].error}).`);
+  await loadCatalog();
+  host.repaint({ keepScroll: true });
+}
+
 export function libraryView() {
   const list = visibleWorks();
+  const ok = host.libraryOk();
   const search = h('input.input', { type: 'search', placeholder: 'Buscar por título, série, autor, editora, ano…', value: C.query, spellcheck: false, 'aria-label': 'Buscar no acervo' });
   let timer;
   search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { C.query = search.value; host.repaint({ list: true }); }, 180); });
@@ -129,12 +218,13 @@ export function libraryView() {
   const seg = h('div.segmented', kinds.map(([v, label]) => h(`button${C.kind === v ? '.active' : ''}`, { type: 'button', onclick: () => { C.kind = v; host.repaint(); } }, label)));
   const sort = h('select.input.cat-sort', { 'aria-label': 'Ordem', onchange: (e) => { C.sort = e.target.value; host.repaint({ list: true }); } },
     [['recent', 'Mais recentes'], ['title', 'Título'], ['series', 'Série'], ['year', 'Ano']].map(([v, l]) => h('option', { value: v, selected: C.sort === v }, l)));
+  const checked = [...C.checked].filter((id) => workById(id));
 
   let body;
   if (!C.works.length) {
     body = emptyState('library', 'O acervo está vazio',
-      host.libraryOk() ? 'Coloque arquivos na pasta entrada da biblioteca e abra Importar: o Alexandria monta a ficha de cada obra para você conferir e guardar.' : 'Ligue a biblioteca no Painel para começar a cadastrar.',
-      host.libraryOk() ? button('Ir para Importar', { kind: 'primary', iconName: 'file-in', onClick: () => host.go('import') }) : button('Abrir o Painel', { kind: 'primary', onClick: () => host.go('home') }));
+      ok ? 'Abra Importar e arraste os arquivos para a página (ou coloque-os na pasta entrada da biblioteca): o Alexandria monta a ficha de cada obra para você conferir e guardar.' : 'Ligue a biblioteca no Painel para começar a cadastrar.',
+      ok ? button('Ir para Importar', { kind: 'primary', iconName: 'file-in', onClick: () => host.go('import') }) : button('Abrir o Painel', { kind: 'primary', onClick: () => host.go('home') }));
   } else if (!list.length) {
     body = h('div.empty-line', icon('search'), 'Nenhuma obra com essa busca.');
   } else {
@@ -145,9 +235,26 @@ export function libraryView() {
     h('header.cat-head',
       h('h1', 'Acervo'), h('span.chip', list.length === C.works.length ? plural(C.works.length, 'obra', 'obras') : `${list.length} de ${C.works.length}`),
       h('span.spacer'),
-      h('div.input-wrap.cat-search', icon('search'), search), seg, sort,
-      busyButton('Conferir com o HD', { size: 'small', iconName: 'refresh', busyLabel: 'Conferindo…', title: 'Compara o acervo com as pastas e fichas que estão no HD', disabled: !host.libraryOk() }, reconcile)),
-    !host.libraryOk() && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
+      h('div.input-wrap.cat-search', icon('search'), search), seg, sort),
+    h('div.toolbar-row',
+      busyButton('Conferir com o HD', { size: 'small', iconName: 'refresh', busyLabel: 'Conferindo…', title: 'Compara o acervo com as pastas e fichas que estão no HD', disabled: !ok }, reconcile),
+      busyButton('Arrumar pastas', { size: 'small', iconName: 'folder', busyLabel: 'Conferindo…', title: 'Move para o lugar certo as pastas de obras cuja série ou título mudou', disabled: !ok || !C.works.length }, tidyFolders),
+      h('span.spacer'),
+      checked.length ? [
+        h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),
+        button('Editar', { size: 'small', iconName: 'edit', disabled: !ok, onClick: () => bulkEditWorks(checked) }),
+        button('Mover para a lixeira', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: !ok, onClick: async () => {
+          const yes = await confirmDialog({ title: `Tirar ${plural(checked.length, 'obra', 'obras')} do acervo?`, message: 'As pastas (arquivo, capa e ficha) vão para a lixeira da biblioteca, onde ficam 30 dias antes de serem apagadas.', confirmLabel: 'Mover para a lixeira', danger: true });
+          if (!yes) return;
+          const r = await api.work.trashMany(checked);
+          if (!r?.ok) toast('error', r?.error || 'Não foi possível mover para a lixeira.'); else toast('success', `${plural(r.count, 'obra movida', 'obras movidas')} para a lixeira.`);
+          C.checked.clear();
+          await loadCatalog();
+          host.repaint({ keepScroll: true });
+        } }),
+        button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
+      ] : null),
+    !ok && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
     body);
 }
 
@@ -155,10 +262,57 @@ async function reconcile() {
   const r = await api.catalog.reconcile();
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível conferir o acervo.'); return; }
   const x = r.report;
-  const parts = [x.adopted && `${plural(x.adopted, 'obra encontrada', 'obras encontradas')} no HD e incluída no acervo`, x.moved && `${plural(x.moved, 'pasta mudou', 'pastas mudaram')} de lugar`, x.missing && `${plural(x.missing, 'obra está', 'obras estão')} sem o arquivo`, x.restored && `${plural(x.restored, 'ficha refeita', 'fichas refeitas')}`].filter(Boolean);
+  const parts = [x.adopted && `${plural(x.adopted, 'obra encontrada', 'obras encontradas')} no HD e incluída${x.adopted === 1 ? '' : 's'} no acervo`, x.moved && `${plural(x.moved, 'pasta mudou', 'pastas mudaram')} de lugar`, x.missing && `${plural(x.missing, 'obra está', 'obras estão')} sem o arquivo`, x.restored && `${plural(x.restored, 'ficha refeita', 'fichas refeitas')}`].filter(Boolean);
   toast(x.missing ? 'warn' : 'success', parts.length ? `Acervo conferido: ${parts.join('; ')}.` : `Acervo conferido: ${plural(x.scanned, 'obra', 'obras')} no HD, tudo no lugar.`);
   await loadCatalog();
-  host.repaint();
+  host.repaint({ keepScroll: true });
+}
+
+/** Botões da capa (trocar por uma imagem sua, ou tirar). send(arquivo) e remove() devolvem a resposta do servidor. */
+function coverButtons({ has, disabled, send, remove }) {
+  return h('div.row.wrap', { style: { gap: '6px' } },
+    button(has ? 'Trocar capa' : 'Escolher capa', { size: 'small', iconName: 'image', disabled, onClick: async () => {
+      const [file] = await pickFiles({ accept: 'image/*' });
+      if (!file) return;
+      const r = await send(file);
+      if (!r?.ok) toast('error', r?.error || 'Não foi possível usar essa imagem.');
+    } }),
+    has ? button('Sem capa', { size: 'small', kind: 'ghost', disabled, onClick: async () => { const r = await remove(); if (!r?.ok) toast('error', r?.error || 'Não foi possível tirar a capa.'); } }) : null);
+}
+
+/** Os arquivos da obra: o principal e os outros formatos. */
+function filesSection(w, canEdit) {
+  const act = async (fn, done) => { const r = await fn(); if (!r?.ok) { toast('error', r?.error || 'Não foi possível concluir.'); return; } putWork(r.work); if (done) toast('success', done); host.repaint({ keepScroll: true }); };
+  return h('div.insp-section', h('div.label', 'No HD'),
+    h('div.kv-lines',
+      h('div.row', icon('folder'), h('span.ellipsis.grow.mono', { title: w.local?.dir }, w.local?.dir || '—')),
+      h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.local?.file }, w.local?.file || '—'), h('span.fmt', fmtName(w.format)), h('span.small.faint.mono', formatBytes(w.local?.size || 0))),
+      (w.local?.alternates || []).map((a) => h('div.col.alt-file', { style: { gap: '4px' } },
+        h('div.row', icon('file'), h('span.ellipsis.grow', { title: a.file }, a.file), h('span.fmt', fmtName(a.format)), h('span.small.faint.mono', formatBytes(a.size || 0))),
+        h('div.row', { style: { gap: '6px', paddingLeft: '23px' } },
+          button('Tornar principal', { size: 'small', disabled: !canEdit, title: 'Passa a ser o arquivo aberto para ler; o atual vira formato extra', onClick: () => act(() => api.work.makePrimary(w.id, a.format), `O ${fmtName(a.format)} agora é o arquivo principal.`) }),
+          button('Tirar este formato', { size: 'small', kind: 'ghost', disabled: !canEdit, onClick: async () => {
+            const yes = await confirmDialog({ title: `Tirar o ${fmtName(a.format)} desta obra?`, message: 'O arquivo vai para a lixeira da biblioteca (30 dias). A obra continua com os outros formatos.', confirmLabel: 'Tirar', danger: true });
+            if (yes) act(() => api.work.removeAlternate(w.id, a.format), 'Formato movido para a lixeira.');
+          } }))))));
+}
+
+/** Descrição da série da obra (vale para todas as edições dela). */
+function seriesSection(w, canEdit) {
+  if (!w.series) return null;
+  const info = C.series.find((s) => s.name.trim().toLowerCase() === w.series.trim().toLowerCase()) || { description: '', publisher: '' };
+  const count = C.works.filter((x) => x.series && x.series.trim().toLowerCase() === w.series.trim().toLowerCase()).length;
+  const desc = h('textarea.input', { rows: 3, placeholder: 'Sobre a série (aparece na página dela)', disabled: !canEdit }, info.description || '');
+  const pub = h('input.input', { type: 'text', value: info.publisher || '', placeholder: 'Editora da série', disabled: !canEdit, spellcheck: false });
+  const save = async () => {
+    const r = await api.series.setInfo(w.series, { description: desc.value, publisher: pub.value });
+    if (!r?.ok) { toast('error', r?.error || 'Não foi possível salvar a série.'); return; }
+    C.series = r.series;
+  };
+  desc.addEventListener('change', save);
+  pub.addEventListener('change', save);
+  return h('div.insp-section', h('div.label', `Série · ${w.series} (${plural(count, 'obra', 'obras')})`),
+    h('div.meta-form', h('div.field.wide', h('label', 'Descrição da série'), desc), h('div.field.wide', h('label', 'Editora da série'), pub)));
 }
 
 export function workInspector() {
@@ -167,9 +321,10 @@ export function workInspector() {
   const canEdit = host.libraryOk();
   const save = async (patch) => {
     const r = await api.work.update(w.id, patch);
-    if (r?.ok) { const i = C.works.findIndex((x) => x.id === w.id); if (i >= 0) C.works[i] = r.work; refreshTile(r.work); }
+    if (r?.ok) { putWork(r.work); refreshTile(r.work); }
     return r;
   };
+  const applyCover = (r) => { if (r?.ok) { putWork(r.work); host.repaint({ keepScroll: true }); } return r; };
   const form = metaForm({ meta: w, sources: w.sources, works: C.works, onSave: save });
   const lookup = lookupPanel({
     query: () => { const cur = workById(w.id) || w; return { isbn: cur.isbn, title: cur.series && cur.kind !== 'book' ? `${cur.series} ${cur.number || ''}`.trim() : cur.title, authors: cur.authors, language: cur.language }; },
@@ -177,7 +332,8 @@ export function workInspector() {
       const res = await save(lookupPatch(r));
       if (res?.error) { toast('error', res.error); return; }
       form.set(res.work);
-      toast(cover ? 'info' : 'success', cover ? 'Dados aplicados. Trocar a capa de uma obra já guardada chega numa próxima versão.' : 'Dados aplicados.');
+      if (cover && r.coverUrl) { const c = applyCover(await api.work.setCover(w.id, { kind: 'url', url: r.coverUrl })); if (!c?.ok) { toast('error', c?.error || 'Os dados entraram, mas a capa não pôde ser baixada.'); return; } }
+      toast('success', 'Dados aplicados.');
     },
   });
   return h('div.panel-body.work-insp',
@@ -186,14 +342,13 @@ export function workInspector() {
       h('div.col', { style: { gap: '7px', minWidth: 0 } },
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
-        h('div.small.faint', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : '', FORMAT_NAME[w.format] || '?', w.pages ? `${w.pages} páginas` : '', formatBytes(w.local?.size || 0)].filter(Boolean).join(' · ')))),
+        h('div.small.faint', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : '', fmtName(w.format), w.pages ? `${w.pages} páginas` : '', formatBytes(w.local?.size || 0)].filter(Boolean).join(' · ')),
+        coverButtons({ has: !!w.local?.cover, disabled: !canEdit, send: async (file) => applyCover(await api.work.uploadCover(w.id, file)), remove: async () => applyCover(await api.work.setCover(w.id, { kind: 'remove' })) }))),
     w.missing ? banner('error', 'O arquivo desta obra não foi encontrado no HD', 'A pasta ou o arquivo saiu do lugar. Se você moveu a pasta dentro do acervo, use "Conferir com o HD".') : null,
     !canEdit ? banner('warn', 'Biblioteca desligada', 'Dá para ver a ficha, mas não para alterar.') : null,
-    h('div.insp-section', h('div.label', 'No HD'),
-      h('div.kv-lines',
-        h('div.row', icon('folder'), h('span.ellipsis.grow.mono', { title: w.local?.dir }, w.local?.dir || '—')),
-        h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.local?.file }, w.local?.file || '—')))),
+    filesSection(w, canEdit),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
+    seriesSection(w, canEdit),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup),
     h('div.insp-section',
       h('div.row', button('Mover para a lixeira', { kind: 'ghost danger', size: 'small', iconName: 'trash', disabled: !canEdit, onClick: async () => {
@@ -204,20 +359,73 @@ export function workInspector() {
         C.works = C.works.filter((x) => x.id !== w.id);
         C.selected = null;
         toast('success', 'Obra movida para a lixeira.');
-        host.repaint();
+        host.repaint({ keepScroll: true });
       } }))));
 }
 
-// ── Importar ─────────────────────────────────────────────────────────────
+// ── Importar: obras repetidas ────────────────────────────────────────────
+
+const where = (m) => (m.workId ? 'no acervo' : 'na lista');
 
 function statusOf(d) {
   if (d.error) return h('span.badge.err', { title: d.error }, icon('alert'), 'erro');
   if (d.saveError) return h('span.badge.err', { title: d.saveError }, icon('alert'), 'não guardou');
-  if (d.duplicateOf?.action === 'skip') return h('span.badge.warn', { title: `É o mesmo arquivo de "${d.duplicateOf.title}": não entra de novo.` }, 'já no acervo');
-  if (d.duplicateOf) return h('span.badge.info', { title: `Parece a mesma obra que "${d.duplicateOf.title}". Será guardada como uma obra à parte.` }, 'parecida');
+  const m = d.duplicateOf;
+  if (m) {
+    const tip = `Parece com "${m.title}", que já está ${where(m)}.`;
+    if (m.action === 'ask') return h('span.badge.warn', { title: `${tip} Mesmo formato, outro arquivo: escolha qual deixar.` }, icon('alert'), 'escolher versão');
+    if (m.action === 'skip') return h('span.badge.outline', { title: `${tip} É o mesmo arquivo: fica de fora.` }, m.workId ? 'já no acervo' : 'já na lista');
+    if (m.promote) return h('span.badge.ok', { title: `${tip} Vira o arquivo principal; o que está lá vira formato extra.` }, icon('check'), 'novo principal');
+    if (m.action === 'alternate') return h('span.badge.info', { title: `${tip} Entra na mesma obra, como mais um formato (${fmtName(d.format)}).` }, icon('plus'), `formato ${fmtName(d.format)}`);
+    if (m.action === 'replace') return h('span.badge.info', { title: `${tip} Este arquivo substitui o que está lá.` }, icon('refresh'), 'troca o arquivo');
+    return h('span.badge.outline', { title: `${tip} Entra como obra separada.` }, 'obra separada');
+  }
   if (!d.cover) return h('span.badge.outline', 'sem capa');
   return h('span.badge.outline', 'pronta');
 }
+
+async function resolve(id, resolution) {
+  const r = await api.importer.resolve(id, resolution);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível aplicar a escolha.'); return; }
+  setImportState(r.state);
+  host.repaint({ keepScroll: true });
+}
+
+/** Aviso na ficha da obra repetida, com as opções (as mesmas do Admin). */
+function dupPanel(d) {
+  const m = d.duplicateOf;
+  const t = `"${m.title}"`;
+  const ex = m.existing || {};
+  const panel = (kind, title, text, ...actions) => h(`div.banner.${kind}.dup-banner`, icon(kind === 'warn' ? 'alert' : 'copy'),
+    h('div.grow', h('div.title', title), h('div.text', text), actions.length ? h('div.row.wrap', { style: { gap: '6px', marginTop: '8px' } }, actions) : null));
+  const small = (label, res, kind = '') => button(label, { size: 'small', kind, onClick: () => resolve(d.id, res) });
+  if (m.type === 'same') {
+    return m.action === 'skip'
+      ? panel('info', `O mesmo arquivo já está ${where(m)}`, `É idêntico ao de ${t}. Não é guardado de novo e fica na pasta entrada.`, small('Guardar mesmo assim, como outra obra', 'new', 'ghost'))
+      : panel('info', 'Vai de novo, como obra separada', `O arquivo é idêntico ao de ${t}.`, small('Deixar de fora', 'skip'));
+  }
+  if (m.type === 'version') {
+    const sizes = `${fmtName(d.format)} de ${formatBytes(ex.size)}${ex.pages ? `, ${ex.pages} páginas` : ''} ${where(m)} × ${formatBytes(d.size)}${d.pages ? `, ${d.pages} páginas` : ''} aqui`;
+    if (m.action === 'ask') {
+      return panel('warn', 'Obra repetida: qual arquivo fica?', `${t} já está ${where(m)} no mesmo formato, com outro arquivo (${sizes}).`,
+        small(m.workId ? 'Manter o que já está' : 'Manter o outro da lista', 'keep'),
+        small('Ficar com este', 'replace', 'primary'),
+        small('Guardar os dois, separados', 'new', 'ghost'));
+    }
+    const what = m.action === 'replace' ? `Este arquivo substitui o de ${t}; o antigo vai para a lixeira.` : `Entra como obra separada, além de ${t}.`;
+    return panel('info', m.action === 'replace' ? 'Fica este arquivo' : 'As duas versões ficam', `${what} (${sizes})`,
+      m.action === 'replace' ? small('Guardar os dois, separados', 'new', 'ghost') : small('Ficar só com este', 'replace', 'ghost'),
+      small(m.workId ? 'Manter o que já está' : 'Manter o outro da lista', 'keep', 'ghost'));
+  }
+  // Outro formato
+  const separate = small('Cadastrar como obra separada', 'new', 'ghost');
+  if (m.promote) return panel('info', `Vai ser o arquivo principal de ${t}`, `Este ${fmtName(d.format)} passa a ser o arquivo aberto para ler; o ${fmtName(ex.format)} continua na obra como formato extra.`, small('Deixar como formato extra', 'alternate'), separate);
+  return m.action === 'alternate'
+    ? panel('info', `Outro formato de ${t}`, `A obra ${m.workId ? 'já está no acervo' : 'está nesta lista'} em ${fmtName(ex.format)}. Este ${fmtName(d.format)} não cria outra obra: entra na mesma pasta, como mais um formato.`, small('Usar este como principal', 'primary'), separate)
+    : panel('info', 'Entra como obra separada', `${t} já está ${where(m)} em ${fmtName(ex.format)}.`, small(`Juntar como formato ${fmtName(d.format)}`, 'alternate'));
+}
+
+// ── Importar: lista ──────────────────────────────────────────────────────
 
 function row(d) {
   const w = asWork(d);
@@ -229,9 +437,9 @@ function row(d) {
     h('div.item-cover', coverEl(w, draftCoverUrl(d), { label: false })),
     h('div.grow', { style: { minWidth: 0 } }, h('div.item-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', { title: d.rel }, sub)),
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
-    h('span.fmt', FORMAT_NAME[d.format] || '?'),
+    h('span.fmt', fmtName(d.format)),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '120px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
+    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
 }
 
 function appendRow(d) {
@@ -253,6 +461,14 @@ function refreshRow(id) {
 const STAGE = { scanning: 'Procurando arquivos na pasta entrada…', analyzing: 'Lendo', saving: 'Guardando no acervo' };
 
 function progressEl() {
+  const u = C.upload;
+  if (u) {
+    const pct = u.bytesTotal ? Math.round((u.bytes / u.bytesTotal) * 100) : 0;
+    return h('div.cat-progress.on',
+      h('span.led.busy'), h('span.grow.ellipsis', `Enviando ${Math.min(u.done + 1, u.total)} de ${u.total}: ${u.current} · ${formatBytes(u.bytes)} de ${formatBytes(u.bytesTotal)}`),
+      h('div.progress', { style: { width: '160px' } }, h('div', { style: { width: `${pct}%` } })),
+      button('Cancelar', { size: 'small', iconName: 'x', onClick: () => { u.canceled = true; u.abort?.(); } }));
+  }
   const p = C.progress;
   if (!p) return h('div.cat-progress');
   const text = p.stage === 'scanning' ? STAGE.scanning : `${STAGE[p.stage] || ''} ${Math.min(p.done + 1, p.total)} de ${p.total}${p.current ? `: ${p.current}` : ''}`;
@@ -270,41 +486,144 @@ async function scan(opts) {
   const r = await api.importer.scan(opts || {});
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível procurar na pasta entrada.'); return; }
   setImportState(r.state);
-  host.repaint();
-  const n = r.state.drafts.length;
-  if (!n && !r.state.waiting) toast('info', 'Nada novo na pasta entrada.');
+  host.repaint({ keepScroll: true });
+  if (!r.state.drafts.length && !r.state.waiting) toast('info', 'Nada novo na pasta entrada.');
 }
 
 async function commit(ids) {
   const r = await api.importer.commit(ids);
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível guardar.'); return; }
-  if (r.saved) toast('success', `${plural(r.saved, 'obra guardada', 'obras guardadas')} no acervo.`);
+  const done = [r.saved && `${plural(r.saved, 'obra guardada', 'obras guardadas')} no acervo`, r.extras && `${plural(r.extras, 'formato juntado', 'formatos juntados')} a obras que já existiam`, r.replaced && `${plural(r.replaced, 'arquivo trocado', 'arquivos trocados')}`].filter(Boolean);
+  if (done.length) toast('success', `${done.join('; ')}.`);
   if (r.same.length) toast('info', `${plural(r.same.length, 'arquivo já estava', 'arquivos já estavam')} no acervo e ${r.same.length === 1 ? 'ficou' : 'ficaram'} na pasta entrada.`);
+  if (r.ask.length) toast('warn', `${plural(r.ask.length, 'obra repetida espera', 'obras repetidas esperam')} a sua escolha: abra a ficha para decidir qual arquivo fica.`);
+  if (r.waiting.length) toast('info', `${plural(r.waiting.length, 'arquivo fica', 'arquivos ficam')} para depois: ${r.waiting.length === 1 ? 'é' : 'são'} outro formato de uma obra da lista que ainda não foi guardada.`);
   if (r.failed.length) toast('error', `${plural(r.failed.length, 'obra não pôde', 'obras não puderam')} ser guardada${r.failed.length === 1 ? '' : 's'}: ${r.failed[0].error}`);
+  await Promise.all([loadImport(), loadCatalog()]);
+  host.repaint({ keepScroll: true });
+}
+
+async function bulkEditDrafts(ids) {
+  const r = await bulkDialog(ids.length);
+  if (!r) return;
+  if (Object.keys(r.patch).length) { const x = await api.importer.bulk(ids, r.patch); if (!x?.ok) { toast('error', x?.error || 'Não foi possível aplicar.'); return; } }
+  if (r.tags) for (const id of ids) { const d = draftById(id); if (d) await api.importer.update(id, { tags: [...(d.meta.tags || []), ...r.tags] }); }
+  if (r.numberFrom != null) { let n = r.numberFrom; for (const d of (C.imp?.drafts || []).filter((x) => ids.includes(x.id))) await api.importer.update(d.id, { number: String(n++) }); }
   await loadImport();
-  host.repaint();
+  toast('success', 'Alterações aplicadas.');
+  host.repaint({ keepScroll: true });
+}
+
+// ── Importar: enviar pelo navegador (arrastar para a página) ─────────────
+
+/** Arquivos de uma pasta arrastada, com o caminho relativo (a estrutura das pastas é mantida). */
+async function entryFiles(entry, prefix, out) {
+  if (entry.isFile) {
+    const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+    if (file) out.push({ file, rel: `${prefix}${file.name}` });
+    return;
+  }
+  if (!entry.isDirectory) return;
+  const reader = entry.createReader();
+  for (;;) {
+    const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+    if (!batch.length) break;
+    for (const e of batch) await entryFiles(e, `${prefix}${entry.name}/`, out);
+  }
+}
+
+async function droppedFiles(dt) {
+  const entries = [...(dt.items || [])].map((i) => (i.kind === 'file' && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+  if (!entries.length) return [...(dt.files || [])].map((file) => ({ file, rel: file.name }));
+  const out = [];
+  for (const e of entries) await entryFiles(e, '', out);
+  return out;
+}
+
+/** Envia os arquivos um a um para a pasta entrada e, no fim, procura as obras. */
+export async function uploadFiles(list) {
+  if (C.upload) { toast('warn', 'Já há um envio em andamento. Espere terminar.'); return; }
+  if (!host.libraryOk()) { toast('error', 'A biblioteca não está ligada: não dá para receber arquivos.'); return; }
+  const wanted = list.filter((x) => x.file && x.file.size > 0 && !JUNK.test(x.file.name) && UPLOAD_EXT.test(x.file.name));
+  const ignored = list.length - wanted.length;
+  if (!wanted.length) { toast('warn', list.length ? 'Nenhum desses arquivos é de um formato aceito (CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3, FB2 ou pasta de imagens).' : 'Nenhum arquivo encontrado.'); return; }
+  const u = { done: 0, total: wanted.length, bytes: 0, bytesTotal: wanted.reduce((n, x) => n + x.file.size, 0), current: '', failed: [], canceled: false, abort: null };
+  C.upload = u;
+  host.repaint({ keepPanel: true, keepScroll: true });
+  let sentBefore = 0;
+  let last = 0;
+  for (const x of wanted) {
+    if (u.canceled) break;
+    u.current = x.rel;
+    paintProgress();
+    const up = api.upload(x.file, x.rel, (loaded) => { u.bytes = sentBefore + loaded; const now = Date.now(); if (now - last > 200) { last = now; paintProgress(); } });
+    u.abort = up.abort;
+    const r = await up.promise;
+    u.abort = null;
+    if (!r?.ok) {
+      if (u.canceled) break;
+      u.failed.push(`${x.rel}: ${r?.error || 'falhou'}`);
+      // Sem espaço ou sem o HD: os próximos falhariam do mesmo jeito
+      if (r?.unauthorized || /espaço|HD da biblioteca|não está ligada/i.test(r?.error || '')) break;
+    }
+    sentBefore += x.file.size;
+    u.bytes = sentBefore;
+    u.done++;
+  }
+  C.upload = null;
+  const sent = u.done - u.failed.length;
+  if (u.canceled) toast('warn', `Envio cancelado. ${plural(sent, 'arquivo chegou', 'arquivos chegaram')} à pasta entrada.`);
+  else if (sent) toast('success', `${plural(sent, 'arquivo enviado', 'arquivos enviados')}.${ignored ? ` ${plural(ignored, 'ficou de fora', 'ficaram de fora')} (formato não aceito).` : ''}`);
+  if (u.failed.length) toast('error', `${plural(u.failed.length, 'envio falhou', 'envios falharam')}: ${u.failed[0]}`);
+  host.repaint({ keepPanel: true, keepScroll: true });
+  if (sent) await scan();
+}
+
+/** Liga o "arrastar para a página" a um elemento (a lista da importação). */
+function makeDropTarget(el) {
+  let depth = 0;
+  const has = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  el.addEventListener('dragenter', (e) => { if (!has(e)) return; e.preventDefault(); depth++; el.classList.add('drop'); });
+  el.addEventListener('dragover', (e) => { if (!has(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  el.addEventListener('dragleave', (e) => { if (!has(e)) return; depth = Math.max(0, depth - 1); if (!depth) el.classList.remove('drop'); });
+  el.addEventListener('drop', async (e) => {
+    if (!has(e)) return;
+    e.preventDefault();
+    depth = 0;
+    el.classList.remove('drop');
+    uploadFiles(await droppedFiles(e.dataTransfer));
+  });
+  return el;
 }
 
 export function importView() {
   const st = C.imp;
   const drafts = st?.drafts || [];
   const ok = host.libraryOk();
+  const busy = !!C.progress || !!C.upload;
   const checked = drafts.filter((d) => C.impChecked.has(d.id));
   const ready = (list) => list.filter((d) => !d.error && d.format);
   const target = checked.length ? ready(checked) : ready(drafts);
   const allOn = drafts.length > 0 && checked.length === drafts.length;
+  const sendButtons = () => [
+    button('Enviar arquivos', { iconName: 'upload', disabled: !ok || busy, onClick: async () => uploadFiles((await pickFiles({ multiple: true })).map((file) => ({ file, rel: file.name }))) }),
+    button('Enviar pasta', { iconName: 'folder', disabled: !ok || busy, onClick: async () => uploadFiles((await pickFiles({ folder: true })).map((file) => ({ file, rel: file.webkitRelativePath || file.name }))) }),
+  ];
 
   let body;
   if (!ok) {
     body = emptyState('hard-drive', 'A biblioteca não está ligada', 'Para importar, a pasta do HD precisa estar ligada e preparada.', button('Abrir o Painel', { kind: 'primary', onClick: () => host.go('home') }));
   } else if (!drafts.length) {
-    body = h('div.card.import-how',
-      h('h2', 'Como trazer as suas obras'),
-      h('ol',
-        h('li', 'Copie ou mova os arquivos para a pasta ', h('code', 'entrada'), ' da biblioteca, pelo gerenciador de arquivos do Zima ou pela rede. Pode ser uma pasta inteira, com subpastas.'),
-        h('li', 'Clique em ', h('b', 'Procurar na entrada'), '. O Alexandria lê cada arquivo e monta a ficha: tipo, série e número, autores, capa.'),
-        h('li', 'Confira, corrija o que precisar e clique em ', h('b', 'Guardar no acervo'), '. O arquivo é movido para a pasta da obra, sem gastar espaço a mais.')),
-      h('p.small.faint', 'Aceita CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2. Uma pasta só com imagens vira uma HQ (CBZ).'));
+    body = h('div.import-empty',
+      h('div.dropzone', icon('file-in'),
+        h('h2', 'Arraste as obras para cá'),
+        h('p.muted', 'Arquivos ou pastas inteiras do seu computador. Eles são enviados para a pasta entrada da biblioteca e o Alexandria monta a ficha de cada obra para você conferir.'),
+        h('div.row', sendButtons()),
+        h('p.small.faint', 'Aceita CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2. Uma pasta só com imagens vira uma HQ.')),
+      h('div.card.import-how',
+        h('h2', 'Já está no HD do servidor?'),
+        h('p', 'Não envie pelo navegador: o arquivo iria até o seu computador e voltaria, e ficaria duplicado no HD.'),
+        h('p', 'Mova os arquivos para a pasta ', h('code', 'entrada'), ' da biblioteca, pelo gerenciador de arquivos do Zima ou pela rede, e clique em ', h('b', 'Procurar na entrada'), '. Dentro do mesmo HD isso é instantâneo e não gasta espaço.')));
   } else {
     const items = h('div.items');
     lazyFill(items, drafts, row, { batch: 80 });
@@ -313,26 +632,28 @@ export function importView() {
         h(`button.ck${allOn ? '.on' : ''}`, { type: 'button', title: allOn ? 'Desmarcar todas' : 'Marcar todas', onclick: () => { if (allOn) C.impChecked.clear(); else drafts.forEach((d) => C.impChecked.add(d.id)); host.repaint({ keepPanel: true, keepScroll: true }); } }, allOn ? icon('check') : null),
         h('span.small.muted', checked.length ? `${plural(checked.length, 'marcada', 'marcadas')}` : 'Marque para escolher, ou guarde todas'),
         h('span.spacer'),
+        checked.length ? button('Editar', { size: 'small', iconName: 'edit', title: 'Mudar série, editora, gênero… de todas as marcadas', onClick: () => bulkEditDrafts(checked.map((d) => d.id)) }) : null,
         checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'x', title: 'O arquivo continua na pasta entrada; só deixa de aparecer aqui', onClick: async () => {
           const r = await api.importer.remove(checked.map((d) => d.id));
-          if (r?.ok) { setImportState(r.state); host.repaint(); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
+          if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
         } }) : null,
-        busyButton(checked.length ? `Guardar no acervo (${target.length})` : `Guardar todas no acervo (${target.length})`, { kind: 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || !!C.progress }, () => commit(target.map((d) => d.id)))),
+        busyButton(checked.length ? `Guardar no acervo (${target.length})` : `Guardar todas no acervo (${target.length})`, { kind: 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
       items);
   }
 
-  return h('div.cat-page',
+  return makeDropTarget(h('div.cat-page.import-page',
     h('header.cat-head',
       h('h1', 'Importar'), h('span.chip', plural(drafts.length, 'obra na lista', 'obras na lista')),
       h('span.spacer'),
       st?.ignored ? button(`Mostrar ${plural(st.ignored, 'tirada', 'tiradas')} da lista`, { size: 'small', kind: 'ghost', onClick: () => scan({ includeIgnored: true }) }) : null,
-      busyButton('Procurar na entrada', { iconName: 'refresh', busyLabel: 'Procurando…', disabled: !ok || !!C.progress }, () => scan())),
-    ok && st?.folder ? h('div.small.faint', 'Pasta de entrada no servidor: ', h('span.mono', st.folder)) : null,
+      drafts.length ? sendButtons() : null,
+      busyButton('Procurar na entrada', { iconName: 'refresh', busyLabel: 'Procurando…', disabled: !ok || busy }, () => scan())),
+    ok && st?.folder ? h('div.small.faint', 'Arraste arquivos ou pastas para esta página, ou coloque-os na pasta de entrada do servidor: ', h('span.mono', st.folder)) : null,
     progressEl(),
     st?.waiting ? banner('info', `${plural(st.waiting, 'arquivo ainda está', 'arquivos ainda estão')} chegando`, 'Parece que a cópia para a pasta entrada não terminou. Procure de novo daqui a pouco para incluí-los.') : null,
     body,
     st?.skipped?.length ? h('details.card.pad.skipped', h('summary', `${plural(st.skipped.length, 'arquivo ficou', 'arquivos ficaram')} de fora`),
-      h('ul.notes', st.skipped.slice(0, 80).map((x) => h('li', h('span.mono', x.rel || x.name), ` — ${x.reason}`)))) : null);
+      h('ul.notes', st.skipped.slice(0, 80).map((x) => h('li', h('span.mono', x.rel || x.name), ` — ${x.reason}`)))) : null));
 }
 
 export function draftInspector() {
@@ -345,13 +666,7 @@ export function draftInspector() {
     if (r?.ok) { put(r.draft); refreshRow(d.id); }
     return r;
   };
-  const setCover = async (source) => {
-    const r = await api.importer.setCover(d.id, source);
-    if (!r?.ok) { toast('error', r?.error || 'Não foi possível trocar a capa.'); return r; }
-    put(r.draft);
-    host.repaint({ keepScroll: true });
-    return r;
-  };
+  const applyCover = (r) => { if (r?.ok) { put({ ...draftById(d.id), ...r.draft, duplicateOf: d.duplicateOf }); host.repaint({ keepScroll: true }); } return r; };
   const form = metaForm({ meta: d.meta, sources: d.sources, edited: d.edited, works: C.works, onSave: save });
   const lookup = lookupPanel({
     query: () => { const cur = draftById(d.id)?.meta || d.meta; return { isbn: cur.isbn, title: cur.series && cur.kind !== 'book' ? `${cur.series} ${cur.number || ''}`.trim() : cur.title, authors: cur.authors, language: cur.language }; },
@@ -359,29 +674,26 @@ export function draftInspector() {
       const res = await save(lookupPatch(r));
       if (res?.error) { toast('error', res.error); return; }
       form.set(res.draft.meta);
-      if (cover && r.coverUrl) await setCover({ kind: 'url', url: r.coverUrl });
+      if (cover && r.coverUrl) { const c = applyCover(await api.importer.setCover(d.id, { kind: 'url', url: r.coverUrl })); if (!c?.ok) { toast('error', c?.error || 'Os dados entraram, mas a capa não pôde ser baixada.'); return; } }
       toast('success', 'Dados aplicados.');
     },
   });
-  const dup = d.duplicateOf;
   return h('div.panel-body.draft-insp',
     h('div.panel-hero',
       h('div.panel-cover', coverEl(w, draftCoverUrl(d), { lazy: false, cls: 'lifted' })),
       h('div.col', { style: { gap: '7px', minWidth: 0 } },
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
-        h('div.small.faint', [FORMAT_NAME[d.format] || '?', d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
-        d.cover ? h('div.row', button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) })) : null)),
+        h('div.small.faint', [fmtName(d.format), d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
+        coverButtons({ has: !!d.cover, disabled: !host.libraryOk(), send: async (file) => applyCover(await api.importer.uploadCover(d.id, file)), remove: async () => applyCover(await api.importer.setCover(d.id, { kind: 'remove' })) }))),
     d.error ? banner('error', 'Este arquivo não pôde ser lido', d.error) : null,
     d.saveError ? banner('error', 'Não foi possível guardar', d.saveError) : null,
-    dup ? (dup.action === 'skip'
-      ? banner('warn', 'Este arquivo já está no acervo', `É exatamente o mesmo arquivo de "${dup.title}". Ele não é guardado de novo e fica na pasta entrada.`)
-      : banner('info', 'Parece uma obra que já existe', `"${dup.title}" ${dup.workId ? 'já está no acervo' : 'também está nesta lista'}. Se guardar, esta entra como uma obra à parte.`)) : null,
+    d.duplicateOf ? dupPanel(d) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n.replace('no envio', 'ao guardar')))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',
         h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.rel }, d.rel || d.name)),
-        h('div.row', icon('info'), `${FORMAT_NAME[d.format] || '?'}${d.pack ? ' (pasta de imagens)' : ''} · ${d.pages ? `${d.pages} páginas · ` : ''}${formatBytes(d.size)}`))),
+        h('div.row', icon('info'), `${fmtName(d.format)}${d.pack ? ' (pasta de imagens)' : ''} · ${d.pages ? `${d.pages} páginas · ` : ''}${formatBytes(d.size)}`))),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup));
 }
