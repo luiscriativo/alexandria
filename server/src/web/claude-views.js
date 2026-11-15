@@ -88,11 +88,32 @@ const HOW = () => h('ol.claude-steps',
   h('li', 'De volta ao terminal, aparece um código comprido — costuma começar com ', h('code', 'sk-ant-oat01-'), '. Copie o código ', h('b', 'inteiro'), ' (no PowerShell: selecione com o mouse e aperte Enter). Se ele ocupar mais de uma linha, copie todas: as quebras de linha são retiradas aqui.'),
   h('li', 'Cole no campo abaixo e clique em ', h('b', 'Guardar e testar'), '. O teste faz um pedido de verdade ao Claude, com uma busca na internet.'));
 
+/**
+ * Copia um texto. O jeito moderno (navigator.clipboard) só existe em endereços https ou
+ * localhost — e este servidor é aberto pela rede de casa em http://… Por isso o jeito antigo
+ * vem em seguida: um campo fora da tela, selecionado e copiado.
+ */
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* sem permissão: tenta do outro jeito */ }
+  }
+  const area = h('textarea', { readOnly: true, 'aria-hidden': 'true', tabindex: -1, style: { position: 'fixed', top: '0', left: '-9999px', opacity: '0' } });
+  area.value = text;
+  const focused = document.activeElement;
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  area.remove();
+  focused?.focus?.();
+  return ok;
+}
+
 function copyButton(text) {
-  const b = button('Copiar', { size: 'small', kind: 'ghost', iconName: 'copy', onClick: async () => {
-    try { await navigator.clipboard.writeText(text); toast('success', 'Copiado.'); } catch { toast('info', `Copie à mão: ${text}`); }
+  return button('Copiar', { size: 'small', kind: 'ghost', iconName: 'copy', onClick: async () => {
+    if (await copyText(text)) toast('success', 'Copiado.');
+    else toast('warn', `O navegador não deixou copiar. Selecione e copie à mão: ${text}`);
   } });
-  return b;
 }
 
 function badgeOf(s) {

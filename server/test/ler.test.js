@@ -345,3 +345,29 @@ test('fuso horário: sem TZ no servidor adota o do navegador; com TZ, respeita; 
     if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
   }
 });
+
+test('endereço http (sem crypto.subtle no navegador): o SHA-1 de reserva dá o mesmo resultado e não troca o do navegador', async () => {
+  const vm = require('vm');
+  const crypto = require('crypto');
+  const code = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'ler', 'subtle.js'), 'utf8');
+  // Navegador em http://192.168…: existe "crypto", mas sem "subtle"
+  const plain = vm.createContext({ crypto: {} });
+  vm.runInContext(code, plain);
+  const hex = (buf) => Buffer.from(buf).toString('hex');
+  for (const size of [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 1000, 70000]) {
+    const data = crypto.randomBytes(size);
+    const want = crypto.createHash('sha1').update(data).digest('hex');
+    assert.equal(hex(await plain.crypto.subtle.digest('SHA-1', new Uint8Array(data))), want, `${size} bytes`);
+    assert.equal(hex(await plain.crypto.subtle.digest({ name: 'sha-1' }, data.buffer.slice(data.byteOffset, data.byteOffset + size))), want, `${size} bytes (ArrayBuffer)`);
+  }
+  assert.equal(hex(await plain.crypto.subtle.digest('SHA-1', new TextEncoder().encode('abc'))), 'a9993e364706816aba3e25717850c26c9cd0d89d');
+  await assert.rejects(plain.crypto.subtle.digest('SHA-256', new Uint8Array(1)), /https/);
+  // Navegador em https ou localhost: fica o dele
+  const own = { digest: () => 'do navegador' };
+  const secure = vm.createContext({ crypto: { subtle: own } });
+  vm.runInContext(code, secure);
+  assert.equal(secure.crypto.subtle, own);
+  // E a página do leitor carrega isso antes de tudo
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'ler', 'index.html'), 'utf8');
+  assert.ok(html.indexOf('subtle.js') > 0 && html.indexOf('subtle.js') < html.indexOf('api.js'));
+});
