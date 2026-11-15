@@ -251,7 +251,9 @@ function topbar() {
     onServer() && remoteCount() ? h('div.segmented.scope', { title: 'O que a biblioteca mostra' },
       h(`button${S.scope !== 'all' ? '.active' : ''}`, { type: 'button', onclick: () => { S.scope = 'hd'; render(); } }, 'No meu HD'),
       h(`button${S.scope === 'all' ? '.active' : ''}`, { type: 'button', title: `Inclui ${remoteCount()} que ${remoteCount() === 1 ? 'está' : 'estão'} só no canal do Telegram`, onclick: () => { S.scope = 'all'; render(); } }, 'Tudo')) : null,
-    onServer() ? h('a.conn', { href: '/', title: 'Cadastrar e organizar o acervo' }, icon('edit'), 'Catalogar') : [
+    onServer() ? h('nav.mode-switch', { 'aria-label': 'Modo' },
+      h('a.on', { href: '/ler/', 'aria-current': 'page', title: 'Ler: capas, séries, o leitor e a sua estante' }, icon('book-open'), h('span', 'Ler')),
+      h('a', { href: '/', title: 'Gerenciar: importar, cadastrar e cuidar do acervo' }, icon('edit'), h('span', 'Gerenciar'))) : [
       h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
         h(`span.led.${online ? 'ok' : st.state === 'connecting' ? 'busy' : 'warn'}`), online ? 'Conectado' : st.state === 'connecting' ? 'Conectando' : 'Offline'),
       h('div.top-btn', button('', { kind: 'ghost', iconName: 'download', title: 'Downloads', onClick: () => go('downloads') }), dl ? h('span.dot-count', String(dl)) : null)],
@@ -305,7 +307,7 @@ function catalogStateView() {
   if (S.cat.status === 'loading' || S.cat.status === 'empty') {
     return h('div.col', { style: { gap: '18px' } }, h('div.skeleton', { style: { height: '160px' } }), h('div.work-grid', Array.from({ length: 10 }, () => h('div.skeleton', { style: { aspectRatio: '2/3' } }))));
   }
-  if (S.cat.status === 'no-catalog' && onServer()) return emptyState('archive', 'O acervo ainda está vazio', 'Cadastre as suas HQs e livros em Catalogar: arraste os arquivos para a página Importar e guarde no acervo. Elas aparecem aqui em seguida.', h('a.btn.primary', { href: '/' }, icon('edit'), h('span', 'Abrir Catalogar')));
+  if (S.cat.status === 'no-catalog' && onServer()) return emptyState('archive', 'O acervo ainda está vazio', 'Cadastre as suas HQs e livros em Gerenciar: arraste os arquivos para a página Importar e guarde no acervo. Elas aparecem aqui em seguida.', h('a.btn.primary', { href: '/' }, icon('edit'), h('span', 'Abrir Gerenciar')));
   if (S.cat.status === 'no-catalog') return emptyState('archive', 'O acervo ainda está vazio', 'Nenhuma obra foi publicada neste canal. Cadastre HQs e livros pelo Alexandria Admin — elas aparecem aqui sozinhas.', button('Procurar de novo', { iconName: 'refresh', onClick: () => api.catalog.refresh() }));
   return emptyState('x-circle', 'Não foi possível abrir o acervo', S.cat.error || 'Erro desconhecido.', button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => api.catalog.refresh() }), button('Diagnóstico', { iconName: 'stethoscope', onClick: () => go('diagnostics') }));
 }

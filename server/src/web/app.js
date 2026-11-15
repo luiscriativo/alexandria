@@ -139,11 +139,13 @@ function topBar() {
   const [led, label] = HD_SHORT[S.library?.state] || ['busy', 'Conferindo o HD…'];
   return h('header.srv-top',
     h('div.srv-brand', readerMark('app-mark'), h('span.name', 'ALEXANDRIA'), h('span.badge.outline', 'servidor')),
-    h('a.srv-read', { href: '/ler/', title: 'A biblioteca para ler: capas, séries, leitor e a sua estante' }, icon('book-open'), h('span', 'Biblioteca')),
-    h('nav.srv-nav', { 'aria-label': 'Seções' }, NAV.map(([id, text, ic]) => h(`button${S.view === id ? '.on' : ''}`, { type: 'button', 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
+    h('nav.srv-nav', { 'aria-label': 'Seções' }, NAV.map(([id, text, ic]) => h(`button${S.view === id ? '.on' : ''}`, { type: 'button', title: text, 'aria-current': S.view === id ? 'page' : null, onclick: () => go(id) },
       icon(ic), h('span', text), id === 'import' && importCount() ? h('b.cnt', importCount() > 999 ? '999+' : String(importCount())) : null))),
     h('span.spacer'),
     h('button.srv-hd', { type: 'button', title: 'Situação da biblioteca no HD', onclick: () => go('home') }, h(`span.led.${led}`), h('span.label', label)),
+    h('nav.mode-switch', { 'aria-label': 'Modo' },
+      h('a', { href: '/ler/', title: 'Ler: capas, séries, o leitor e a sua estante' }, icon('book-open'), h('span', 'Ler')),
+      h('a.on', { href: '/', 'aria-current': 'page', title: 'Gerenciar: importar, cadastrar e cuidar do acervo' }, icon('edit'), h('span', 'Gerenciar'))),
     button('Sair', { iconName: 'log-out', kind: 'ghost', size: 'small', title: 'Encerrar a sessão neste navegador', onClick: logout }));
 }
 
@@ -329,8 +331,8 @@ function firstSteps() {
     { t: 'Cadastrar as obras', done: works > 0,
       d: works ? `${plural(works, 'obra', 'obras')} no acervo${waiting ? ` e ${plural(waiting, 'esperando', 'esperando')} na lista de importação` : ''}.` : 'Arraste arquivos ou pastas para a tela Importar (ou coloque-os na pasta entrada do HD), confira as fichas e guarde no acervo.',
       action: ok ? link(works ? 'Importar mais' : 'Ir para Importar', 'import') : null },
-    { t: 'Ler no navegador', done: works > 0, d: 'A Biblioteca tem as capas, as séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.',
-      action: works ? h('a.btn.small', { href: '/ler/' }, icon('book-open'), 'Abrir a Biblioteca') : null },
+    { t: 'Ler no navegador', done: works > 0, d: 'Em Ler ficam as capas, as séries, a sua estante e o leitor de HQs, PDFs e livros, que lembra onde você parou.',
+      action: works ? h('a.btn.small', { href: '/ler/' }, icon('book-open'), 'Abrir Ler') : null },
     { t: 'Pesquisar com o Claude', optional: true, done: claudeOk,
       d: claudeOk ? 'A sua conta está ligada: o Claude pesquisa os dados das obras na importação, numa obra ou em lotes.' : !cl ? 'Conferindo…' : !cl.installed ? 'O Claude Code não está nesta instalação: atualize o app no ZimaOS.' : cl.hasToken ? 'Há um código de login guardado, mas ele ainda não foi aceito num teste.' : 'Com a sua conta do Claude, o servidor preenche série, autores, editora, ano e sinopse.',
       action: claudeOk ? null : link(cl?.hasToken ? 'Testar o login' : 'Ligar a conta', 'settings') },

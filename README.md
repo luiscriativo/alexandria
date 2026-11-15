@@ -132,7 +132,7 @@ Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, o
 - **Guardar no acervo:** o arquivo é movido para a pasta da obra. No Acervo você edita as fichas, descreve as séries, troca o arquivo principal entre os formatos e manda obras para a lixeira.
 - **Arrumar pastas:** se a série ou o título mudar depois, as pastas não se movem sozinhas; o botão mostra o que mudaria de lugar e só move quando você confirma.
 
-**Ler no navegador.** O botão **Biblioteca**, no topo do cadastro, abre as mesmas telas do leitor de desktop (início, HQs, livros, séries, estante e o leitor de páginas, PDF e e-books), lendo direto do HD — sem baixar nada antes. O progresso de leitura fica guardado no servidor: você continua de onde parou em qualquer navegador. **Baixar** entrega o arquivo com um nome legível; tema, tamanho das letras e o jeito de ler valem para cada navegador.
+**Ler no navegador.** No topo, o seletor **Ler | Gerenciar** troca entre o cadastro e a leitura: **Ler** abre as mesmas telas do leitor de desktop (início, HQs, livros, séries, estante e o leitor de páginas, PDF e e-books), lendo direto do HD — sem baixar nada antes. O progresso de leitura fica guardado no servidor: você continua de onde parou em qualquer navegador. **Baixar** entrega o arquivo com um nome legível; tema, tamanho das letras e o jeito de ler valem para cada navegador.
 
 **Pesquisar com o Claude.** A imagem já traz o Claude Code. Ele pesquisa as obras na internet e preenche série, número, autores, editora, ano, gênero e sinopse — nas obras da importação, numa obra do acervo (você escolhe campo a campo) ou revisando o acervo em lotes de 10. Só os nomes dos arquivos e os dados já encontrados vão para ele. O login é o da **sua conta do Claude** (planos Pro, Max, Team ou Enterprise), sem chave de API:
 
@@ -146,7 +146,7 @@ O código vale por um ano, fica criptografado em `/config` e só é entregue ao 
 
 - **Nada vai para o canal sozinho.** No Acervo, **Enviar ao Telegram** manda a capa, a ficha e o arquivo das obras que você marcar; o andamento aparece na tela e dá para cancelar.
 - **Cada obra mostra a situação:** só no HD, enviando, no Telegram, *mudou aqui* (botão **Atualizar no Telegram**) ou *mudou no canal* por outro app (botão **Usar os dados do canal**).
-- **O que só está no canal** (enviado pelo Admin, por exemplo) aparece em **Só no Telegram**, no Acervo e na Biblioteca, e pode ser **trazido para o HD** — arquivo, capa e ficha.
+- **O que só está no canal** (enviado pelo Admin, por exemplo) aparece em **Só no Telegram**, no Acervo (em Gerenciar) e em Ler, e pode ser **trazido para o HD** — arquivo, capa e ficha.
 - **Na importação**, se a obra já está no canal, **É a mesma obra** guarda o arquivo no HD ligado a ela, sem duplicar nem reenviar.
 - O **Admin de desktop continua valendo** no mesmo canal: os dois juntam as mudanças do catálogo obra por obra, e só perguntam quando o mesmo campo da mesma obra mudou dos dois lados. Uma obra do HD e uma do canal são a mesma quando têm o mesmo código.
 

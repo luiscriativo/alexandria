@@ -11,10 +11,6 @@ body { margin: 0; }
 .srv-brand { display: flex; align-items: center; gap: 11px; }
 .srv-brand .app-mark { width: 30px; height: 30px; }
 .srv-brand .name { font-family: var(--font-mono); letter-spacing: .2em; font-size: 14px; }
-.srv-read { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 13px; border-radius: var(--radius-s); background: var(--accent); color: var(--accent-ink); text-decoration: none; font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
-.srv-read:hover { filter: brightness(1.08); }
-.srv-read:focus-visible { outline: 2px solid var(--rule); outline-offset: 2px; }
-.srv-read .icon { width: 15px; height: 15px; }
 .srv-nav { display: flex; align-self: stretch; gap: 2px; margin-left: 4px; }
 .srv-nav button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .srv-nav button:hover { color: var(--text); }
@@ -101,9 +97,18 @@ body { margin: 0; }
 .claude-bar > .icon { width: 16px; height: 16px; color: var(--signal); flex: none; }
 .claude-bar .t { font-size: 13px; font-weight: 600; }
 
+/* A barra inteira com os nomes precisa de ~1320px; abaixo disso as seções ficam só com o ícone
+   (o nome aparece ao parar o mouse), para o switch Ler | Gerenciar nunca sair da tela */
+@media (max-width: 1360px) {
+  .srv-nav button span { display: none; }
+  .srv-nav button { padding: 0 12px; }
+}
+@media (max-width: 1000px) {
+  .srv-brand .badge, .srv-hd span.label { display: none; }
+}
 @media (max-width: 760px) {
   .srv-top { padding: 0 14px; gap: 10px; }
-  .srv-brand .name, .srv-nav button span, .srv-hd span.label, .srv-read span { display: none; }
+  .srv-brand .name, .srv-nav button span, .srv-hd span.label { display: none; }
   .srv-main { padding: 18px 14px 40px; }
   .srv .banners { padding: 0 14px; }
   .hd-facts .kv { grid-template-columns: 110px 1fr; }
