@@ -36,6 +36,9 @@ const SYNC = {
   conflict: ['warn', 'Conflito no catálogo'], empty: ['warn', 'O canal ainda não tem catálogo'], loading: ['busy', 'Carregando o catálogo…'], idle: ['warn', 'Não conectado'],
 };
 
+/** Situação do catálogo por extenso (no topo do Acervo). */
+const syncText = (st) => `${(SYNC[st.state] || ['warn', ''])[1]}${st.revision ? ` · revisão ${st.revision}` : ''}${st.state === 'synced' && st.publishedAt ? ` · ${relativeTime(st.publishedAt)}` : ''}`;
+
 function rail() {
   const q = S.queueSummary || {};
   const stats = catalogStats(S.catalog);
@@ -64,10 +67,20 @@ function bannersEl() {
   const st = S.catStatus || {};
   const tg = S.tg || {};
   if (st.conflict) {
-    host.append(banner('warn', 'O catálogo foi alterado em outro computador',
-      `O canal está na revisão ${st.conflict.remoteRevision} e as suas alterações partiram da ${st.conflict.localRevision}. Escolha qual manter.`,
-      button('Usar o do canal', { size: 'small', onClick: () => resolveConflict('remote') }),
-      button('Manter o meu', { size: 'small', kind: 'primary', onClick: () => resolveConflict('local') })));
+    const c = st.conflict;
+    const who = c.writer ? ` (${c.writer})` : '';
+    if (c.massRemoval) {
+      host.append(banner('warn', `O catálogo do canal está sem ${plural(c.massRemoval, 'obra', 'obras')} deste computador`,
+        `Outro app${who} publicou um catálogo sem ${c.massRemoval === 1 ? 'ela' : 'elas'}. Se você apagou essas obras por lá, aceite; se não, mantenha: elas voltam para o catálogo do canal. Nada foi apagado aqui.`,
+        button('Aceitar: apagar aqui também', { size: 'small', onClick: () => resolveConflict('remote') }),
+        button('Manter as obras', { size: 'small', kind: 'primary', onClick: () => resolveConflict('local') })));
+    } else {
+      const names = (c.titles || []).map((t) => `"${t}"`).join(', ') + (c.count > (c.titles || []).length ? ` e mais ${c.count - c.titles.length}` : '');
+      host.append(banner('warn', c.count === 1 ? 'Uma obra foi editada aqui e em outro lugar' : `${c.count} obras foram editadas aqui e em outro lugar`,
+        `${names}: o mesmo dado mudou neste computador e em outro app${who}. Escolha qual versão fica ${c.count === 1 ? 'nela' : 'nelas'}; o resto do catálogo é juntado sozinho.`,
+        button('A do canal', { size: 'small', onClick: () => resolveConflict('remote') }),
+        button('A deste computador', { size: 'small', kind: 'primary', onClick: () => resolveConflict('local') })));
+    }
   } else if (st.state === 'offline' && st.error) {
     host.append(banner('error', 'Sem conexão com o canal', `${st.error} As alterações ficam guardadas e são publicadas quando a conexão voltar.`,
       busyButton('Reconectar', { size: 'small', iconName: 'refresh' }, async () => { await api.tg.connect(); })));
@@ -83,7 +96,8 @@ function bannersEl() {
 }
 
 async function resolveConflict(choice) {
-  if (choice === 'remote' && !(await confirmDialog({ title: 'Descartar as suas alterações?', message: 'As alterações feitas neste computador que ainda não foram publicadas serão perdidas.', confirmLabel: 'Usar o do canal', danger: true }))) return;
+  const c = S.catStatus?.conflict;
+  if (choice === 'remote' && c?.massRemoval && !(await confirmDialog({ title: `Apagar ${plural(c.massRemoval, 'obra', 'obras')} deste computador?`, message: 'Elas saem do catálogo daqui, como já saíram do catálogo do canal. Os arquivos que estiverem no canal não são apagados.', confirmLabel: 'Apagar aqui também', danger: true }))) return;
   const r = await api.catalog.resolveConflict(choice);
   if (r?.error) toast('error', r.error);
 }
@@ -236,7 +250,7 @@ function libraryView() {
   const counts = { pending: all.filter((w) => !w.file).length, sending: all.filter((w) => { const j = jobForWork(w.id); return j && isActiveJob(j); }).length, nocover: all.filter((w) => !w.cover).length };
   const chip = (v, label) => h(`button.chip${(S.filters.status || '') === v ? '.active' : ''}`, { onclick: () => { S.filters.status = v; renderContent(); } }, label);
   const st = S.catStatus || {};
-  const [led, label] = SYNC[st.state] || ['warn', ''];
+  const [led] = SYNC[st.state] || ['warn', ''];
   const sort = h('select.facet', { onchange: (e) => { S.filters.sort = e.target.value; renderContent(); } },
     [['recent', 'Mais recentes'], ['title', 'Título'], ['series', 'Série'], ['year', 'Ano']].map(([v, l]) => h('option', { value: v, selected: (S.filters.sort || 'recent') === v }, l)));
   const viewToggle = h('div.segmented', [['grid', 'grid', 'Capas'], ['list', 'list', 'Lista']].map(([v, ic, title]) => h(`button${(S.filters.view || 'grid') === v ? '.active' : ''}`, { title, onclick: () => { S.filters.view = v; renderContent({ keepTop: true }); } }, icon(ic))));
@@ -255,7 +269,7 @@ function libraryView() {
   const body = h('div.page.wide',
     h('div.row.wrap', { style: { gap: '6px' } },
       chip('', `Todas · ${all.length}`), chip('pending', `Sem arquivo · ${counts.pending}`), chip('sending', `Enviando · ${counts.sending}`), chip('problem', 'Com problema'), chip('nocover', `Sem capa · ${counts.nocover}`),
-      h('span.spacer'), h('span.small.faint', `${label}${st.revision ? ` · revisão ${st.revision}` : ''}${st.state === 'synced' && st.publishedAt ? ` · ${relativeTime(st.publishedAt)}` : ''}`), h(`span.led.${led}`), sort, viewToggle),
+      h('span.spacer'), h('span.small.faint.sync-label', syncText(st)), h(`span.led.sync-led.${led}`), sort, viewToggle),
     reviewStrip(all),
     checked.length ? h('div.toolbar-row.selection',
       h('b', `${checked.length} marcada(s)`),
@@ -773,6 +787,9 @@ async function boot() {
     if (welcomeStep) return;
     if (!!before?.conflict !== !!s.conflict || (before?.state !== s.state && ['error', 'offline', 'synced'].includes(s.state))) root.querySelector('.banners')?.replaceWith(bannersEl());
     refreshRail();
+    // A situação escrita no topo do Acervo acompanha (antes só mudava ao redesenhar a lista)
+    const label = root.querySelector('.sync-label');
+    if (label) { label.textContent = syncText(s); const led = root.querySelector('.sync-led'); if (led) led.className = `led sync-led ${(SYNC[s.state] || ['warn'])[0]}`; }
   });
   api.on('queue:job', (j) => {
     const i = S.jobs.findIndex((x) => x.id === j.id);

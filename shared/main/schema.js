@@ -104,6 +104,14 @@ const Catalog = z.object({
   // Aumenta a cada publicação: o Admin usa para perceber que o catálogo mudou em outro lugar
   revision: z.number().int().nonnegative().default(0),
   updatedAt: isoDate,
+  // Código único de cada publicação e quem publicou. Dois apps podem gravar a mesma revisão
+  // ao mesmo tempo; pelo código, cada um confere depois se a sua publicação ficou ou foi
+  // atropelada (catalog-merge.js junta as duas). `ancestors` são os códigos das publicações
+  // de que esta descende (as últimas): quem publicou e ainda não conferiu sabe, por ele, se
+  // o outro app já tinha visto a sua publicação. Apps antigos ignoram os três campos.
+  publishId: z.string().max(64).default(''),
+  writer: text(120).default(''),
+  ancestors: z.array(z.string()).default([]),
   works: z.array(z.unknown()).default([]), // validadas uma a uma em catalog.js
   series: z.array(z.unknown()).default([]),
 });

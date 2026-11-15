@@ -10,7 +10,7 @@ const newId = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
 
 function emptyCatalog() {
-  return { schemaVersion: SCHEMA_VERSION, revision: 0, updatedAt: nowIso(), works: [], series: [] };
+  return { schemaVersion: SCHEMA_VERSION, revision: 0, updatedAt: nowIso(), publishId: '', writer: '', ancestors: [], works: [], series: [] };
 }
 
 function issueText(error) {

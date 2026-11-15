@@ -3,6 +3,7 @@
 
 const { app, dialog, shell, nativeTheme } = require('electron');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
@@ -122,7 +123,9 @@ async function adminChecks() {
       publishing: ['busy', 'Publicando…'],
       error: ['error', st.error || 'Falha ao publicar.'],
       offline: ['error', st.error || 'Sem conexão.'],
-      conflict: ['warn', 'O catálogo foi alterado em outro computador. Escolha qual versão manter.'],
+      conflict: ['warn', st.conflict?.massRemoval
+        ? `O catálogo do canal está sem ${plural(st.conflict.massRemoval, 'obra', 'obras')} que ${st.conflict.massRemoval === 1 ? 'está' : 'estão'} neste computador. Escolha no aviso do topo se elas ficam.`
+        : 'A mesma obra foi editada aqui e em outro lugar. Escolha no aviso do topo qual versão fica; o resto do catálogo é juntado sozinho.'],
       loading: ['busy', 'Carregando…'],
       idle: ['warn', 'Aguardando a conexão com o canal.'],
     }[st.state] || ['warn', st.state];
@@ -855,12 +858,18 @@ app.whenReady().then(async () => {
   sources = readJson(path.join(ud, 'sources.json'), {});
   pendingReview = readJson(path.join(ud, 'review.json'), null);
   if (!Array.isArray(pendingReview?.items)) pendingReview = null;
-  store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId') });
+  store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), writer: `Alexandria Admin · ${os.hostname()}` });
   queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, isPremium, captionFor });
 
   store.on('catalog', (c) => core.send('catalog', c));
   store.on('status', (s) => core.send('catalog:status', s));
-  store.on('conflict', () => core.notify('O catálogo mudou em outro computador', 'Abra o Alexandria Admin para escolher qual versão manter.'));
+  store.on('conflict', (c) => core.notify(c?.massRemoval ? 'O catálogo do canal perdeu obras' : 'A mesma obra foi editada em dois lugares', 'Abra o Alexandria Admin para escolher qual versão fica.'));
+  // Outro app publicou enquanto havia alterações daqui: as duas foram juntadas (quando este app só recebe, a tela já mostra)
+  store.on('merged', (m) => {
+    if (!m.mixed) return;
+    const parts = [m.fromRemote ? `${plural(m.fromRemote, 'obra veio', 'obras vieram')} do canal` : '', m.removedRemote ? `${plural(m.removedRemote, 'foi apagada', 'foram apagadas')} por lá` : ''].filter(Boolean);
+    if (parts.length) core.toast('info', `O catálogo mudou em outro lugar: ${parts.join(' e ')}. As suas alterações continuam e já estão sendo publicadas.`);
+  });
   store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'obra do catálogo do canal foi ignorada', 'obras do catálogo do canal foram ignoradas')} por estar com problema.`));
   queue.on('job', (j) => core.send('queue:job', j));
   queue.on('removed', (id) => core.send('queue:removed', id));

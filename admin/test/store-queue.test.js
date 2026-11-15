@@ -88,24 +88,20 @@ test('catálogo: várias obras de uma vez, edição de campos, arquivo ligado e 
   assert.throws(() => s.updateWork(a.id, { title: 'x' }), /não existe mais/);
 });
 
-test('catálogo: outro computador publicou → conflito, e as duas saídas funcionam', async () => {
+test('catálogo: outro computador publicou → junta sozinho, sem perder nenhum dos lados (mais em store-sync.test.js)', async () => {
   const ch = fakeChannel();
-  const s = new CatalogStore({ dir: tmp(), telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
+  const s = new CatalogStore({ dir: tmp(), telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6, confirmDelayMs: 1e6 });
   await s.load();
   const mine = s.saveWork(newWork('Meu'));
-  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 5, updatedAt: new Date().toISOString(), works: [] }), messageId: 7 };
+  const now = new Date().toISOString();
+  const theirs = { id: 'dele', kind: 'book', format: 'epub', title: 'Do outro computador', addedAt: now, updatedAt: now };
+  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 5, updatedAt: now, works: [theirs] }), messageId: 7 };
   const st = await s.publish();
-  assert.equal(st.state, 'conflict');
-  assert.throws(() => s.saveWork(newWork('x')), /conflito/);
-  s.resolveConflict('local');
-  await s.publish();
+  assert.equal(st.conflict, null);
   assert.equal(remote(ch).revision, 6);
-  assert.equal(remote(ch).works[0].id, mine.id);
-  ch.catalog = { data: serializeCatalog({ schemaVersion: 1, revision: 9, updatedAt: new Date().toISOString(), works: [] }), messageId: 7 };
-  s.saveWork(newWork('Outro'));
-  await s.publish();
-  s.resolveConflict('remote');
-  assert.equal(s.catalog.works.length, 0);
+  assert.deepEqual(remote(ch).works.map((w) => w.id).sort(), ['dele', mine.id].sort());
+  assert.equal(s.catalog.works.length, 2);
+  clearTimeout(s.verifyTimer);
 });
 
 test('catálogo: sem internet guarda local e publica ao reabrir', async () => {

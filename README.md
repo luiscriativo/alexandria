@@ -203,7 +203,8 @@ Arquivos: `Alexandria-<versão>-<sistema>-<arquitetura>` e `AlexandriaAdmin-<ver
 | "Esta conta não é administradora do canal" | No Admin, use a conta dona do canal ou peça para ser administrador(a). |
 | Uma obra passa de 2 GB | O Telegram aceita até 2 GB por arquivo, ou 4 GB se a conta que envia for Premium (o Admin reconhece sozinho; confira em Configurações › Telegram). Acima disso, divida o arquivo: o Admin marca a obra como "grande demais" e a deixa de fora do envio. |
 | Obras "sem arquivo" no acervo | Envio que falhou ou foi interrompido: use **Reenviar** na ficha (o arquivo original precisa estar no mesmo lugar) ou **Trocar arquivo**. |
-| "O catálogo foi alterado em outro computador" | Escolha **Usar o do canal** ou **Manter o meu** no aviso do topo do Admin. |
+| "Uma obra foi editada aqui e em outro lugar" | Dois apps publicam no mesmo canal e o Admin junta sozinho o que cada um mudou. Só pergunta quando o mesmo dado da mesma obra mudou nos dois: escolha **A do canal** ou **A deste computador** no aviso do topo. |
+| "O catálogo do canal está sem N obras deste computador" | Outro app publicou um catálogo sem elas. Se você apagou por lá, **Aceitar**; se não, **Manter as obras** devolve tudo ao catálogo do canal. Nada é apagado antes da sua escolha. |
 | A busca online não acha nada | Ajuste o título ou use o ISBN; HQs antigas costumam não estar nessas bases — aí o Claude ajuda mais. |
 | "Não encontrei o Claude Code" | Instale o Claude Code, rode `claude` uma vez no terminal para entrar, ou indique o executável em **Configurações › Metadados**. |
 | "Este arquivo está protegido por senha" / "corrompido" | O arquivo compactado não abre (senha ou download incompleto). Teste no computador e importe de novo. |
