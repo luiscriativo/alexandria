@@ -40,6 +40,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f server/Dockerfile -t alexandria-server:ci .
+      # A versão publicada também sai para ARM. Aqui só a etapa das dependências (emulada, é
+      # lenta): é nela que um pacote sem binário pronto para ARM quebra a imagem.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Dependências também instalam em ARM
+        run: docker build -f server/Dockerfile --platform linux/arm64 --target build -t alexandria-server:ci-arm64-deps .
       - name: A imagem liga e as bibliotecas carregam
         run: |
           docker run --rm alexandria-server:ci node -e "require('sharp'); require('@napi-rs/canvas'); require('telegram'); require('qrcode'); import('pdfjs-dist/legacy/build/pdf.mjs').then(() => console.log('bibliotecas ok'))"

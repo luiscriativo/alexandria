@@ -14,9 +14,15 @@ COPY shared ./shared
 COPY scripts/sync-shared.js ./scripts/sync-shared.js
 COPY reader/src/renderer ./reader/src/renderer
 COPY server ./server
+# --ignore-scripts: os únicos pacotes com script de instalação são aceleradores opcionais da
+# biblioteca do Telegram (bufferutil, utf-8-validate). Sem binário pronto para a plataforma
+# (linux/arm64), o script tentaria compilar e a imagem não tem compilador; os dois já trazem
+# uma versão em JavaScript puro, usada quando o binário não existe. sharp, canvas e PDF.js
+# vêm com binários prontos, sem script.
 RUN node scripts/sync-shared.js server \
  && cd server \
- && npm ci --omit=dev \
+ && npm ci --omit=dev --ignore-scripts \
+ && node -e "require('sharp'); require('@napi-rs/canvas'); require('telegram'); require('utf-8-validate'); require('bufferutil'); console.log('bibliotecas ok em', process.arch)" \
  && rm -rf test Dockerfile zimaos
 
 FROM node:22-bookworm-slim
