@@ -1,13 +1,15 @@
 // Claude no servidor: o código de login (limpeza, guarda criptografada, só o processo do Claude
-// o recebe), o teste do login, e as três pesquisas — importação, uma obra e revisão em lotes.
+// o recebe), o teste do login, e as duas pesquisas — uma obra do acervo e revisão em lotes.
+// A importação não pesquisa com o Claude (o pedido import:suggest não existe mais).
 // O "claude" aqui é um programa de mentira que responde como o de verdade (stream-json).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { tmpDir } = require('../../scripts/test-tmp');
 const { cleanToken } = require('../src/main/claude-service');
-const { REVIEW_BATCH, MAX_PER_RUN } = require('../src/main/research');
+const { REVIEW_BATCH } = require('../src/main/research');
 const { makeCbz, boot, wait } = require('./helpers');
 
 const TOKEN = `sk-ant-oat01-${'Ab3_'.repeat(24)}fim9`;
@@ -38,6 +40,11 @@ function fakeClaude(mode = {}) {
             out({ type: 'user', message: { content: [{ type: 'tool_result', is_error: false }] } });
           }
           out({ type: 'result', is_error: false, result: 'ok' });
+          return;
+        }
+        if (mode.covers) {
+          out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', input: { query: 'capa de teste' } }] } });
+          out({ type: 'result', is_error: false, structured_output: { covers: mode.covers, summary: mode.summary || 'Achei a capa.' } });
           return;
         }
         const refs = [...input.matchAll(/^(W\\d+) · arquivo "([^"]*)"/gm)];
@@ -106,7 +113,8 @@ test('login: guardado criptografado, nunca devolvido à interface, entregue só 
 
   let st = await s.rpc('claude:status');
   assert.deepEqual([st.ok, st.installed, st.version, st.hasToken, st.claudeOn, st.test, st.job], [true, true, '9.9.9', false, true, null, null]);
-  assert.match((await s.rpc('import:suggest', [])).error, /não tem o login da sua conta/);
+  assert.match((await s.rpc('work:suggest', 'qualquer')).error, /não tem o login da sua conta/);
+  assert.equal((await s.rpc('import:suggest', [])).ok, false, 'a importação não pesquisa com o Claude');
   assert.match((await s.rpc('claude:test')).error, /Cole primeiro o código/);
   assert.match((await s.rpc('claude:setToken', 'sk-ant-api03-' + 'x'.repeat(80))).error, /chave de API/);
   assert.equal((await s.rpc('claude:status')).hasToken, false);
@@ -165,7 +173,9 @@ test('configurações do Claude: desligar, modelo, sinopse e instruções vão n
   assert.notEqual(s.core.settings.get('libraryId'), 'x');
 
   const [d] = await draftsFrom(s, ['Tex 012.cbz']);
-  assert.equal((await s.rpc('import:suggest', [d.id])).ok, true);
+  await s.core.inbox.commit([d.id]);
+  const [w] = s.core.store.works;
+  assert.equal((await s.rpc('work:suggest', w.id)).ok, true);
   const call = s.fake.calls().at(-1);
   assert.deepEqual(call.args.slice(call.args.indexOf('--model')), ['--model', 'sonnet']);
   assert.match(call.prompt, /NO MÁXIMO 300 caracteres/);
@@ -175,85 +185,33 @@ test('configurações do Claude: desligar, modelo, sinopse e instruções vão n
   assert.deepEqual(call.args.slice(call.args.indexOf('--tools'), call.args.indexOf('--tools') + 2), ['--tools', 'WebSearch,WebFetch']);
 
   await s.rpc('claude:settings', { claudeOn: false });
-  assert.match((await s.rpc('import:suggest', [d.id])).error, /desligada em Configurações/);
-  assert.equal((await s.rpc('work:suggest', 'qualquer')).ok, false);
-});
-
-test('importação: o Claude preenche as fichas sem trocar o que foi editado à mão', async (t) => {
-  const s = server(t, { mode: {
-    byName: { 'Zagor 003.cbz': { title: 'A Floresta', series: 'Zagor', number: '3', publisher: 'Editora Achada', category: 'Aventura', confidence: 'baixa', note: 'Não achei a edição exata.' }, 'Sem Resposta 001.cbz': { skip: true } },
-    seriesNotes: [{ name: 'Tex', description: 'O ranger mais famoso dos quadrinhos italianos.', publisher: 'Editora Vecchi' }],
-    summary: 'Achei duas das três.',
-  } });
-  const drafts = await draftsFrom(s, ['Tex 012.cbz', 'Zagor 003.cbz', 'Sem Resposta 001.cbz']);
-  const by = (name) => s.core.inbox.drafts.find((d) => d.name === name);
-  assert.equal(drafts.length, 3);
-  assert.match((await s.rpc('import:suggest', ['nao-existe'])).error, /Escolha as obras/);
-  // Mexido à mão antes da pesquisa: fica como está
-  await s.rpc('import:update', by('Tex 012.cbz').id, { publisher: 'Minha Editora' });
-  await s.rpc('import:update', by('Zagor 003.cbz').id, { category: 'Meu Gênero' });
-
-  const r = await s.rpc('import:suggest', []);
-  assert.deepEqual([r.ok, r.applied, r.count, r.summary], [true, 2, 3, 'Achei duas das três.']);
-
-  const tex = by('Tex 012.cbz');
-  assert.deepEqual([tex.meta.title, tex.meta.series, tex.meta.number, tex.meta.year, tex.meta.category], ['O Vale da Morte', 'Tex', '12', 1975, 'Faroeste']);
-  assert.equal(tex.meta.publisher, 'Minha Editora', 'o que foi editado à mão não muda');
-  assert.deepEqual([tex.sources.title, tex.sources.publisher, tex.sources.authors], ['claude', 'manual', 'claude']);
-  assert.deepEqual(tex.claude, { confidence: 'alta', note: '' });
-  // Confiança baixa: só o que estava vazio
-  const zagor = by('Zagor 003.cbz');
-  assert.equal(zagor.meta.publisher, 'Editora Achada', 'campo vazio é preenchido');
-  assert.equal(zagor.meta.category, 'Meu Gênero');
-  assert.notEqual(zagor.sources.series, 'claude', 'o que já existia não é trocado com confiança baixa');
-  assert.deepEqual(zagor.claude, { confidence: 'baixa', note: 'Não achei a edição exata.' });
-  assert.equal(by('Sem Resposta 001.cbz').claude, undefined);
-
-  // A tela recebe o andamento, o resultado e a lista atualizada
-  const jobs = s.events.filter((e) => e.channel === 'claude:job').map((e) => e.data);
-  assert.equal(jobs[0].job.kind, 'import');
-  assert.match(jobs[0].job.title, /Pesquisando 3 obras/);
-  assert.ok(jobs.some((j) => j.job?.log.includes('Pesquisando: busca de teste')));
-  assert.deepEqual([jobs.at(-1).job, jobs.at(-1).last.state, jobs.at(-1).last.applied], [null, 'done', 2]);
-  const lastState = s.events.filter((e) => e.channel === 'import:state').at(-1).data;
-  assert.equal(lastState.drafts.find((d) => d.name === 'Tex 012.cbz').claude.confidence, 'alta');
-
-  // A lista (com os dados do Claude) e a descrição da série sobrevivem a religar; a série entra ao guardar
-  s.core.shutdown();
-  const again = s.reopen();
-  t.after(() => again.shutdown());
-  assert.equal(again.inbox.drafts.find((d) => d.name === 'Tex 012.cbz').claude.confidence, 'alta');
-  assert.deepEqual(again.store.data.series, []);
-  await again.inbox.commit([again.inbox.drafts.find((d) => d.name === 'Tex 012.cbz').id]);
-  const saved = again.store.works.find((w) => w.series === 'Tex');
-  assert.equal(saved.sources.title, 'claude');
-  assert.deepEqual(again.store.data.series, [{ name: 'Tex', description: 'O ranger mais famoso dos quadrinhos italianos.', publisher: 'Editora Vecchi' }]);
+  assert.match((await s.rpc('work:suggest', w.id)).error, /desligada em Configurações/);
+  assert.equal((await s.rpc('review:run')).ok, false);
 });
 
 test('uma pesquisa por vez; dá para parar; login recusado fica registrado', async (t) => {
   const s = server(t, { mode: { mode: 'slow', delay: 30000 } });
-  const names = Array.from({ length: MAX_PER_RUN + 1 }, (_, i) => `Colecao ${String(i + 1).padStart(3, '0')}.cbz`);
-  const drafts = await draftsFrom(s, names);
-  assert.match((await s.rpc('import:suggest', [])).error, new RegExp(`no máximo ${MAX_PER_RUN} obras por vez`));
+  await draftsFrom(s, ['Colecao 001.cbz', 'Colecao 002.cbz']);
+  await s.core.inbox.commit([]);
+  const [a, b] = s.core.store.works;
 
-  const running = s.rpc('import:suggest', [drafts[0].id]);
+  const running = s.rpc('work:suggest', a.id);
   await until(() => s.fake.calls().length === 1, 'o Claude começar');
   assert.equal((await s.rpc('claude:status')).job.count, 1);
-  const busy = await s.rpc('import:suggest', [drafts[1].id]);
+  const busy = await s.rpc('work:suggest', b.id);
   assert.deepEqual([busy.ok, busy.code], [false, 'BUSY']);
   assert.equal((await s.rpc('review:run')).code, 'BUSY');
   assert.deepEqual(await s.rpc('claude:stop'), { ok: true });
   assert.deepEqual(await running, { ok: false, canceled: true });
   const st = await s.rpc('claude:status');
-  assert.deepEqual([st.job, st.last], [null, null], 'parar não é erro');
-  assert.equal(s.core.inbox.drafts[0].claude, undefined);
+  assert.equal(st.job, null);
+  assert.equal('last' in st, false, 'a importação não guarda mais aviso de pesquisa');
 
   s.fake.set({ mode: 'auth' });
-  const denied = await s.rpc('import:suggest', [drafts[0].id]);
+  const denied = await s.rpc('work:suggest', a.id);
   assert.deepEqual([denied.ok, denied.code], [false, 'AUTH']);
   assert.match(denied.error, /401.*confira o código de login em Configurações › Claude/);
-  const after = await s.rpc('claude:status');
-  assert.deepEqual([after.last.state, after.last.code, after.test.ok], ['error', 'AUTH', false]);
+  assert.equal((await s.rpc('claude:status')).test.ok, false);
   const diag = (await s.core.diagnostics()).find((c) => c.id === 'claude');
   assert.deepEqual([diag.state, diag.fix.id], ['error', 'open:settings']);
 });
@@ -279,6 +237,58 @@ test('uma obra do acervo: a sugestão volta para você escolher; o que entra fic
   s.fake.set({ byName: { 'Tex 012.cbz': { skip: true } } });
   assert.match((await s.rpc('work:suggest', w.id)).error, /não encontrou esta obra/);
   assert.equal((await s.rpc('work:suggest', 'nao-existe')).code, 'NOT_FOUND');
+});
+
+test('capa com o Claude: ele acha imagens e páginas, o servidor baixa e você escolhe', async (t) => {
+  const sharp = require('sharp');
+  const img = (w, h, c) => sharp({ create: { width: w, height: h, channels: 3, background: c } }).jpeg().toBuffer();
+  const files = { '/capa.jpg': await img(300, 450, '#a33'), '/grande.jpg': await img(600, 900, '#3a3') };
+  const site = http.createServer((req, res) => {
+    if (files[req.url]) { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); res.end(files[req.url]); return; }
+    if (req.url === '/livro.html') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(`<html><head><meta property="og:image" content="http://127.0.0.1:${site.address().port}/grande.jpg"></head></html>`); return; }
+    res.writeHead(403); res.end();
+  });
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  t.after(() => site.close());
+  const base = `http://127.0.0.1:${site.address().port}`;
+  const s = server(t, { mode: { covers: [{ url: `${base}/capa.jpg`, type: 'image', site: 'editora' }, { url: `${base}/livro.html`, type: 'page' }, { url: `${base}/bloqueada.jpg`, type: 'image' }, { url: 'javascript:alert(1)', type: 'image' }], summary: 'Achei duas capas.' } });
+  const [d] = await draftsFrom(s, ['Rowley 2.cbz']);
+  await s.core.inbox.commit([d.id]);
+  const [w] = s.core.store.works;
+
+  const r = await s.rpc('work:findCover', w.id);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.summary, 'Achei duas capas.');
+  assert.deepEqual(r.items.map((x) => [x.width, x.height]).sort((a, b) => b[0] - a[0]), [[600, 900], [300, 450]], 'a bloqueada fica de fora');
+  assert.ok(r.items.every((x) => x.label === '127.0.0.1' && x.source.startsWith(base)));
+  assert.match(s.fake.calls().at(-1).prompt, /IMAGEM DA CAPA/);
+  assert.match(s.fake.calls().at(-1).prompt, /W1 · arquivo "Rowley 2\.cbz"/);
+  assert.equal(s.events.find((e) => e.channel === 'claude:job').data.job.kind, 'cover');
+  assert.equal(s.core.store.getWork(w.id).local.cover === null || s.core.store.getWork(w.id).local.coverWidth !== 600, true, 'nada muda antes de escolher');
+
+  const big = r.items.find((x) => x.width === 600);
+  const up = await s.rpc('work:setCover', w.id, { kind: 'pick', set: r.set, name: big.name });
+  assert.deepEqual([up.ok, up.work.local.coverWidth, up.work.local.coverHeight], [true, 600, 900]);
+
+  // Nada que dê para baixar; nada achado
+  s.fake.set({ covers: [{ url: `${base}/bloqueada.jpg`, type: 'image' }] });
+  assert.match((await s.rpc('work:findCover', w.id)).error, /nenhum deixou baixar/);
+  s.fake.set({ covers: [], summary: 'Não achei esta edição.' });
+  assert.match((await s.rpc('work:findCover', w.id)).error, /não achou a capa na internet\. Não achei esta edição\./);
+  assert.equal((await s.rpc('work:findCover', 'nao-existe')).code, 'NOT_FOUND');
+  await s.rpc('claude:settings', { claudeOn: false });
+  assert.match((await s.rpc('work:findCover', w.id)).error, /desligada em Configurações/);
+});
+
+test('capa com o Claude: endereços da Amazon viram a imagem original, sem o tamanho', () => {
+  const claude = require('../src/main/shared/claude');
+  const r = claude.cleanCoverAnswer({ covers: [
+    { url: 'https://m.media-amazon.com/images/I/81abcXYZ._AC_SY300_.jpg', type: 'image' },
+    { url: 'https://m.media-amazon.com/images/I/81abcXYZ._SX331_BO1,204,203,200_.jpg', type: 'image' },
+    { url: 'https://www.skoob.com.br/livro/123', type: 'page' },
+    { url: 'ftp://x/y.jpg', type: 'image' },
+  ], summary: ' ok ' });
+  assert.deepEqual(r, { images: ['https://m.media-amazon.com/images/I/81abcXYZ.jpg'], pages: ['https://www.skoob.com.br/livro/123'], summary: 'ok' });
 });
 
 test('revisão do acervo em lotes: o lote fica guardado até você aplicar ou descartar', async (t) => {
@@ -342,7 +352,7 @@ test('Diagnóstico: diz o que falta para o Claude funcionar', async (t) => {
   assert.match(c.detail, /não está instalado neste servidor/);
   assert.equal((await none.rpc('claude:status')).installed, false);
   assert.equal((await none.rpc('claude:setToken', TOKEN)).hasToken, true, 'dá para guardar o código antes de o programa existir');
-  assert.match((await none.rpc('import:suggest', [])).error, /não está instalado/);
+  assert.match((await none.rpc('work:suggest', 'qualquer')).error, /não está instalado/);
   assert.match((await none.rpc('claude:test')).error, /não está instalado/);
 
   const s = server(t, { token: false });

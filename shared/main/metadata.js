@@ -225,6 +225,28 @@ function parseOpf(xml) {
   };
 }
 
+/**
+ * O esqueleto de um OPF: os itens do manifesto ({ id, href, type, properties }) e a ordem de
+ * leitura (spine, como lista de href). Serve para achar a capa quando o EPUB não a marca.
+ */
+function opfStructure(xml) {
+  const items = emptyTags(xml, 'item').filter((i) => i.href).map((i) => ({ id: i.id || '', href: decodeURIComponent(i.href), type: (i['media-type'] || '').toLowerCase(), properties: i.properties || '' }));
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const spine = emptyTags(xml, 'itemref').map((r) => byId.get(r.idref)?.href).filter(Boolean);
+  return { items, spine };
+}
+
+/** Imagens citadas num capítulo (XHTML/SVG), na ordem em que aparecem: <img src>, <image href>. */
+function imageRefs(html) {
+  const out = [];
+  for (const m of String(html || '').matchAll(/<(?:[\w-]+:)?(?:img|image)(\s[^>]*)?>/gi)) {
+    const a = attrsOf(m[1]);
+    const ref = a.src || a['xlink:href'] || a.href;
+    if (ref && !/^(data:|https?:)/i.test(ref)) out.push(decodeURIComponent(ref.split('#')[0]));
+  }
+  return out;
+}
+
 // ── FB2 ──────────────────────────────────────────────────────────────────
 
 function parseFb2(xml) {
@@ -425,6 +447,6 @@ async function lookup(q, { signal, limit = 8, fetchImpl = fetch } = {}) {
 
 module.exports = {
   titleCase, fixCase, plainText, decodeEntities, splitNames, cleanIsbn, yearOf,
-  parseFileName, parseComicInfo, opfPathFromContainer, parseOpf, parseFb2, parseMobi, fromPdfInfo,
+  parseFileName, parseComicInfo, opfPathFromContainer, parseOpf, opfStructure, imageRefs, parseFb2, parseMobi, fromPdfInfo,
   FIELDS, merge, fromGoogle, fromOpenLibrary, lookup,
 };

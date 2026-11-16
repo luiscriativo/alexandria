@@ -124,6 +124,8 @@ window.api = {
     trashMany: (ids) => invoke('work:trashMany', ids),
     setCover: (id, source) => invoke('work:setCover', id, source),
     uploadCover: (id, file) => sendCover('obra', id, file),
+    coverPicks: (id) => invoke('work:coverPicks', id),
+    findCover: (id) => invoke('work:findCover', id),
     makePrimary: (id, format) => invoke('work:makePrimary', id, format),
     removeAlternate: (id, format) => invoke('work:removeAlternate', id, format),
   },
@@ -140,9 +142,9 @@ window.api = {
     discard: (ids) => invoke('import:discard', ids),
     setCover: (id, source) => invoke('import:setCover', id, source),
     uploadCover: (id, file) => sendCover('rascunho', id, file),
+    coverPicks: (id) => invoke('import:coverPicks', id),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
     commit: (ids) => invoke('import:commit', ids),
-    suggest: (ids) => invoke('import:suggest', ids),
   },
   // O Claude Code no servidor: o login da sua conta e a pesquisa dos dados das obras
   claude: {

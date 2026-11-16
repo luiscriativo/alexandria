@@ -8,10 +8,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { windowsIdentity } = require('./shared/win-shortcut');
-const { friendlyError, userError, isCancel } = require('./shared/errors');
+const { friendlyError, userError } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
-const { catalogStats, categories, tagsOf, publishers, seriesList, normalize, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
+const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
 const { KINDS } = require('./shared/schema');
 const { MIME, FORMAT_LABEL } = require('./shared/formats');
 const { readJson, writeJsonAtomic } = require('./shared/store');
@@ -171,7 +171,7 @@ const { workFromDraft } = wm;
 let session = null;
 
 function newSession() {
-  session = { id: crypto.randomUUID(), drafts: [], skipped: [], scan: null, claude: { state: 'idle', log: [] }, ac: new AbortController(), claudeAc: null, edited: new Map() };
+  session = { id: crypto.randomUUID(), drafts: [], skipped: [], scan: null, ac: new AbortController(), edited: new Map() };
   return session;
 }
 
@@ -182,7 +182,6 @@ function publicState() {
     id: session.id,
     scan: session.scan,
     skipped: session.skipped.slice(0, 200),
-    claude: session.claude,
     drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
   };
 }
@@ -262,7 +261,6 @@ async function addToImport(paths) {
 function clearImport() {
   if (!session) return;
   session.ac.abort();
-  session.claudeAc?.abort();
   session = null;
   cleanCovers();
 }
@@ -282,62 +280,6 @@ function updateDraft(id, patch) {
   for (const k of Object.keys(clean)) { edited.add(k); d.sources[k] = 'manual'; }
   session.edited.set(id, edited);
   return d;
-}
-
-/** Sugestões do Claude para as obras escolhidas (todas, se nenhuma). */
-async function suggest(ids) {
-  const s = requireSession();
-  if (s.claude.state === 'running') return publicState();
-  const targets = (ids?.length ? s.drafts.filter((d) => ids.includes(d.id)) : s.drafts).filter((d) => !d.error);
-  if (!targets.length) throw userError('Escolha as obras para pesquisar.', 'EMPTY');
-  if (targets.length > 40) throw userError('Peça ao Claude no máximo 40 obras por vez (escolha algumas na lista).', 'TOO_MANY');
-  const ac = new AbortController();
-  s.claudeAc = ac;
-  s.claude = { state: 'running', log: [], startedAt: Date.now(), count: targets.length };
-  sendState();
-  const progress = (text) => {
-    if (session !== s) return;
-    s.claude.log = [...s.claude.log.slice(-30), text];
-    core.send('claude:progress', { text, log: s.claude.log });
-  };
-  const list = works();
-  try {
-    progress('Abrindo o Claude Code…');
-    const prompt = claude.buildPrompt(targets, {
-      categories: categories(list).map((c) => c.name), tags: tagsOf(list).map((t) => t.name), publishers: publishers(list).map((p) => p.name),
-      series: seriesList(list).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
-    });
-    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), onProgress: progress, signal: ac.signal });
-    if (session !== s) return null;
-    const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
-    let applied = 0;
-    targets.forEach((d, i) => {
-      const w = sug.works.get(`W${i + 1}`);
-      if (!w) return;
-      const edited = s.edited.get(d.id) || new Set();
-      const data = canonicalMeta({ ...w });
-      // Confiança baixa: só preenche o que está vazio. Nunca troca o que você editou.
-      for (const k of md.FIELDS) {
-        if (edited.has(k)) delete data[k];
-      }
-      md.merge(d.meta, d.sources, data, 'claude', { override: w.confidence !== 'baixa', onlyEmpty: w.confidence === 'baixa' });
-      if (w.kind && !edited.has('kind')) d.meta.kind = w.kind;
-      d.claude = { confidence: w.confidence, note: w.note };
-      applied++;
-    });
-    s.seriesNotes = sug.seriesNotes;
-    s.claude = { state: 'done', log: s.claude.log, summary: sug.summary, applied, count: targets.length, at: Date.now() };
-    sendState();
-    return publicState();
-  } catch (err) {
-    if (session !== s) return null;
-    s.claude = { state: isCancel(err) ? 'idle' : 'error', log: s.claude.log, error: isCancel(err) ? null : friendlyError(err) };
-    sendState();
-    if (!isCancel(err)) throw err;
-    return publicState();
-  } finally {
-    if (session === s) s.claudeAc = null;
-  }
 }
 
 /** Busca em Google Books / Open Library. */
@@ -403,7 +345,6 @@ async function commitImport(ids) {
     if (waiting.length) throw userError('Envie junto a obra principal: este arquivo vai como outro formato dela.', 'WAITING');
     throw userError(`Todas passam do limite de ${isPremium() ? '4 GB (Premium)' : '2 GB'} por arquivo do Telegram.${isPremium() ? '' : ' Com o Telegram Premium o limite é de 4 GB.'}`, 'TOO_BIG');
   }
-  s.claudeAc?.abort();
   try {
     const items = [];
     for (const [i, d] of go.entries()) {
@@ -417,10 +358,6 @@ async function commitImport(ids) {
     }
     core.send('busy', { message: 'Salvando no catálogo…' });
     const saved = items.length ? store.saveWorks(items.map((x) => x.w)) : [];
-    // Descrições das séries novas que o Claude trouxe
-    for (const n of s.seriesNotes || []) {
-      if (saved.some((w) => normalize(w.series) === normalize(n.name)) && !(store.catalog.series || []).some((x) => normalize(x.name) === normalize(n.name))) store.setSeriesInfo(n.name, n);
-    }
     const jobs = saved.map((w, i) => {
       const d = items[i].d;
       sources[w.id] = { path: d.path, pack: !!d.pack };
@@ -703,8 +640,6 @@ function registerIpc() {
     cleanCovers();
     return { ok: true, state: publicState() };
   });
-  handle('import:suggest', async (ids) => ({ ok: true, state: await suggest(ids) }));
-  handle('import:stopSuggest', () => { session?.claudeAc?.abort(); return { ok: true }; });
   handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
   handle('import:commit', (ids) => commitImport(ids));
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });

@@ -231,4 +231,56 @@ function cleanSuggestion(data, { descriptionMax = 600 } = {}) {
   return { works, seriesNotes, summary: t(data?.summary, 600) };
 }
 
-module.exports = { SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, runClaude, cleanSuggestion, ClaudeError, killTree, isAuthError };
+// ── Capa ─────────────────────────────────────────────────────────────────
+
+const COVER_SCHEMA = {
+  type: 'object',
+  properties: {
+    covers: { type: 'array', items: { type: 'object', properties: { url: str, type: { type: 'string', enum: ['image', 'page'] }, site: str, note: str }, required: ['url', 'type'] } },
+    summary: str,
+  },
+  required: ['covers', 'summary'],
+};
+
+/** Pedido para achar a capa de UMA obra: endereços de imagens (melhor) ou de páginas que a mostram. */
+function buildCoverPrompt(d, { instructions = '' } = {}) {
+  return [
+    'Você ajuda a catalogar um acervo pessoal de HQs antigas, mangás, revistas e livros. Preciso da IMAGEM DA CAPA desta edição:',
+    '',
+    describeWork(d, 'W1'),
+    '',
+    'Pesquise na internet (WebSearch; use WebFetch para abrir as páginas e achar o endereço da imagem). Bons lugares: o site da editora, livrarias (Amazon, Estante Virtual, Saraiva, Livraria Cultura, Leitura, Martins Fontes, Travessa), Skoob, Goodreads, Guia dos Quadrinhos, Comic Vine, Grand Comics Database, MyAnimeList, Mercado Livre, Open Library e Google Books.',
+    'Devolva em "covers" até 8 opções, a melhor primeiro:',
+    '- type "image": o endereço DIRETO da imagem da capa (termina em .jpg/.png/.webp ou é de um servidor de imagens, como m.media-amazon.com/images/I/…). Prefira a maior versão: na Amazon, tire o trecho de tamanho do nome (ex.: "._AC_SY300_" ou "._SX331_BO1,204,203,200_") para chegar à original.',
+    '- type "page": o endereço de uma página que mostra essa capa (a imagem principal da página é usada), quando você não achar o endereço direto da imagem.',
+    '- site: o nome do site. note: algo que mereça atenção (ex.: "capa da 1ª edição", "capa em inglês").',
+    'Precisa ser a capa DESTA edição (mesmo título, número/volume e editora; no Brasil, a edição brasileira). Na dúvida, inclua e explique na note. Nunca invente endereços: só os que você viu de verdade.',
+    '"summary": uma frase em português dizendo o que encontrou.',
+    instructions ? `\nInstruções do usuário: ${instructions}` : '',
+    '',
+    'Seja rápido: poucas buscas bem escolhidas.',
+  ].filter((l) => l !== null).join('\n');
+}
+
+/** A Amazon põe o tamanho no nome da imagem ("…._AC_SY300_.jpg"): sem ele vem a original. */
+function largerImage(url) {
+  const m = /^(https?:\/\/[^/]*(?:media-amazon|images-amazon|ssl-images-amazon)\.com\/images\/[^?#]*?)\._[^/]*?_\.(jpe?g|png|webp)(\?.*)?$/i.exec(url);
+  return m ? `${m[1]}.${m[2]}` : null;
+}
+
+/** Limpa a resposta da capa: { images: [url], pages: [url], notes: Map(url → note), summary }. */
+function cleanCoverAnswer(data) {
+  const t = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const images = [];
+  const pages = [];
+  for (const c of (Array.isArray(data?.covers) ? data.covers : []).slice(0, 12)) {
+    const url = t(c?.url, 1000);
+    if (!/^https?:\/\/\S+$/i.test(url)) continue;
+    if (c.type === 'page') { if (!pages.includes(url)) pages.push(url); continue; }
+    const u = largerImage(url) || url; // a original, sem repetir a mesma capa em dois tamanhos
+    if (!images.includes(u)) images.push(u);
+  }
+  return { images, pages, summary: t(data?.summary, 600) };
+}
+
+module.exports = { SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, cleanSuggestion, ClaudeError, killTree, isAuthError };

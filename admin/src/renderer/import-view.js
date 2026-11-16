@@ -54,7 +54,6 @@ function statusOf(d) {
   if (tooBig(d)) return h('span.badge.err', { title: `O Telegram aceita ${limitLabel()}.${isPremium() ? '' : ' Com o Telegram Premium o limite sobe para 4 GB.'}` }, icon('alert'), 'grande demais');
   if (d.duplicateOf) return dupBadge(d);
   if (extrasOf(d).length) return h('span.badge.ok', { title: `Arquivo principal; vai junto: ${extrasOf(d).map((x) => fmtName(x.format)).join(', ')}` }, icon('check'), 'principal');
-  if (d.claude) return h(`span.badge.${d.claude.confidence === 'alta' ? 'ok' : d.claude.confidence === 'media' ? 'info' : 'outline'}`, { title: d.claude.note || 'Dados pesquisados pelo Claude' }, icon('sparkles'), d.claude.confidence);
   if (!d.cover) return h('span.badge.outline', 'sem capa');
   return h('span.badge.outline', 'pronta');
 }
@@ -184,19 +183,6 @@ function scanStrip() {
     sc.stage === 'analyzing' ? h('div.progress', h('div', { style: { width: `${pct}%` } })) : h('div.progress.indeterminate', h('div')));
 }
 
-function claudeStrip() {
-  const c = S.imp?.claude;
-  if (!c || c.state === 'idle') return null;
-  if (c.state === 'running') {
-    return h('div.banner.info', icon('sparkles'),
-      h('div.grow', h('div.title', `O Claude está pesquisando ${plural(c.count || 0, 'obra', 'obras')}…`), h('div.text.mono.small', { id: 'claude-log' }, (S.claudeLog.at(-1) || c.log?.at(-1) || 'Começando…'))),
-      button('Parar', { size: 'small', iconName: 'x', onClick: () => api.importer.stopSuggest() }));
-  }
-  if (c.state === 'error') return h('div.banner.error', icon('alert'), h('div.grow', h('div.title', 'O Claude não conseguiu pesquisar'), h('div.text', c.error)));
-  if (c.state === 'done') return h('div.banner.ok', icon('sparkles'), h('div.grow', h('div.title', `Claude: ${plural(c.applied || 0, 'obra revisada', 'obras revisadas')}`), c.summary ? h('div.text', c.summary) : null));
-  return null;
-}
-
 /** Primeiros passos (aparece com a importação vazia). */
 export function firstSteps() {
   const has = (S.catalog?.works || []).length > 0;
@@ -314,11 +300,10 @@ export function importView() {
   const checked = checkedIds();
   const target = checked.length ? checked : list.map((d) => d.id);
   const ready = readyOf(list.filter((d) => target.includes(d.id)));
-  const running = S.imp?.claude?.state === 'running';
   const allOn = checked.length > 0 && checked.length === list.length;
   const totalSize = list.reduce((n, d) => n + (d.size || 0), 0);
   const body = dropTarget(h('div.import-list',
-    scanStrip(), claudeStrip(),
+    scanStrip(),
     h('div.row.list-tools',
       h(`button.ck${allOn ? '.on' : ''}`, { title: allOn ? 'Desmarcar todas' : 'Marcar todas', onclick: () => { if (allOn) S.impChecked.clear(); else list.forEach((d) => S.impChecked.add(d.id)); repaint(); } }, allOn ? icon('check') : null),
       h('span.small.muted', checked.length ? `${checked.length} marcada(s)` : 'Marque para editar várias de uma vez'),
@@ -332,12 +317,6 @@ export function importView() {
     actions: [
       button('Arquivos', { size: 'small', iconName: 'file-in', onClick: pickFiles, title: 'Acrescentar arquivos' }),
       button('Pasta', { size: 'small', iconName: 'folder-open', onClick: pickFolder, title: 'Acrescentar uma pasta' }),
-      busyButton(running ? 'Pesquisando…' : `Pesquisar com o Claude${checked.length ? ` (${checked.length})` : ''}`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', disabled: running || !S.settings.claudeOn }, async () => {
-        S.claudeLog = [];
-        const r = await api.importer.suggest(checked);
-        if (r?.error) toast('error', r.error);
-        else if (r?.state) { setState(r.state); repaint(); }
-      }),
     ],
     body,
     foot: h('div.a-foot',
@@ -395,7 +374,6 @@ export function draftInspector() {
           d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
     d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
-    d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',

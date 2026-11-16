@@ -354,7 +354,7 @@ class WebServer {
 
   // ── Imagens do acervo (capas) ────────────────────────────────────────────
 
-  /** /media/<obra|rascunho>/<id>/capa[?p=1] — só com a sessão; o núcleo diz qual arquivo é. */
+  /** /media/<obra|rascunho>/<id>/capa[?p=1] e /media/escolha/<lote>/<n>.jpg — só com a sessão; o núcleo diz qual arquivo é. */
   async _media(req, res, url) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, this._headers()); res.end(); return; }
     if (!this.auth.check(this._token(req))) { res.writeHead(401, this._headers()); res.end(); return; }
@@ -365,7 +365,11 @@ class WebServer {
     if (fromChannel) { try { file = await this.core.channel.imageFile(Number(rawId.slice(6))); } catch { file = null; } }
     else
     // /media/capa/<obra> é o endereço que as telas do leitor montam (sempre a miniatura)
-    try { if (what === 'capa' || (kind === 'capa' && !what)) file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' }); } catch { file = null; }
+    try {
+      if (what === 'capa' || (kind === 'capa' && !what)) file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' });
+      // /media/escolha/<lote>/<n>.jpg: uma das capas para escolher
+      else if (kind === 'escolha' && rawId && what) file = this.core.mediaFile('escolha', `${rawId}/${what}`);
+    } catch { file = null; }
     let stat = null;
     try { stat = file ? fs.statSync(file) : null; } catch { stat = null; }
     if (!stat || !stat.isFile()) { res.writeHead(404, this._headers()); res.end(); return; }

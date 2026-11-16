@@ -8,7 +8,7 @@ const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'busy',
   'catalog', 'catalog:status', 'queue:job', 'queue:removed', 'queue:reset', 'queue:summary',
-  'import:progress', 'import:state', 'claude:progress',
+  'import:progress', 'import:state',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -57,8 +57,6 @@ contextBridge.exposeInMainWorld('api', {
     update: (id, patch) => invoke('import:update', id, patch),
     bulk: (ids, patch) => invoke('import:bulk', ids, patch),
     setCover: (id, source) => invoke('import:setCover', id, source),
-    suggest: (ids) => invoke('import:suggest', ids),
-    stopSuggest: () => invoke('import:stopSuggest'),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
     commit: (ids) => invoke('import:commit', ids),
     reveal: (id) => invoke('import:reveal', id),

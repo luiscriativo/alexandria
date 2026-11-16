@@ -1,17 +1,17 @@
 // O Claude na interface do servidor: o cartão de Configurações (com o passo a passo do login),
-// a barra de andamento da pesquisa, os botões da importação e do acervo e as caixas de
+// a barra de andamento da pesquisa, os botões do acervo (dados e capa) e as caixas de
 // conferência (sugestões para uma obra e o lote de revisão) — o mesmo desenho do Admin.
 import { api } from './api.js';
 import { h, icon, button, busyButton, toast, banner, confirmDialog, modal } from './shared/ui.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle } from './shared/catalog-view.js';
 import { plural } from './shared/format.js';
+import { chooseCover } from './cover-picker.js';
 
 /** Estado do Claude nesta aba. */
 export const K = {
   status: null,       // { installed, version, hasToken, tokenHint, tokenAt, test, claudeOn, claudeModel, … }
   job: null,          // pesquisa em andamento no servidor (de qualquer aba)
-  last: null,         // como terminou a última pesquisa da importação
   review: undefined,  // { total, reviewed, batch, pending } — undefined: ainda não pedido
   changing: false,    // trocando o código de login (mostra o campo mesmo já havendo um)
 };
@@ -21,10 +21,9 @@ export function setClaudeHost(x) { host = { ...host, ...x }; }
 
 function take(r) {
   if (!r || r.ok === false || typeof r.installed !== 'boolean') return false;
-  const { job, last, ok, ...status } = r;
+  const { job, ok, ...status } = r;
   K.status = status;
   K.job = job || null;
-  K.last = last || null;
   return true;
 }
 
@@ -68,13 +67,12 @@ export function wireClaudeEvents() {
   api.on('claude:job', (x) => {
     const was = K.job;
     K.job = x.job || null;
-    K.last = x.last || null;
     const el = document.getElementById('claude-log');
     // Só mudou o passo: troca o texto sem mexer no resto da tela
     if (was && K.job && was.id === K.job.id && el) { el.textContent = K.job.log?.at(-1) || ''; return; }
     paintJob();
     // Começou ou terminou: os botões e os avisos das listas mudam
-    if (['import', 'library'].includes(host.view()) && !document.querySelector('.modal-backdrop')) host.repaint({ keepPanel: true, keepScroll: true });
+    if (host.view() === 'library' && !document.querySelector('.modal-backdrop')) host.repaint({ keepPanel: true, keepScroll: true });
     if (!K.job && was?.kind === 'review' && K.review !== undefined) api.review.state().then((r) => { if (r?.ok) { K.review = r; if (host.view() === 'library') host.repaint({ keepPanel: true, keepScroll: true }); } });
   });
 }
@@ -144,7 +142,7 @@ export function claudeCard(repaint) {
     return h('div.card.set-card', h('h2', 'Claude'), h('div.skeleton', { style: { height: '90px' } }));
   }
   const busy = !!K.job;
-  const intro = h('p', 'O Claude pesquisa cada obra na internet e preenche série, número, autores, editora, ano, gênero e sinopse — na importação, numa obra do acervo ou revisando o acervo em lotes. Ele usa a ', h('b', 'sua conta do Claude'), '. Só os nomes dos arquivos e os dados já encontrados vão para ele: nenhum arquivo sai do servidor.');
+  const intro = h('p', 'O Claude pesquisa as obras na internet e preenche série, número, autores, editora, ano, gênero e sinopse — numa obra do acervo ou revisando o acervo em lotes. Ele usa a ', h('b', 'sua conta do Claude'), '. Só os nomes dos arquivos e os dados já encontrados vão para ele: nenhum arquivo sai do servidor.');
   const head = h('div.row', h('h2.grow', 'Claude'), badgeOf(s));
   if (!s.installed) {
     return h('div.card.set-card.claude-card', head, intro,
@@ -210,44 +208,11 @@ export function claudeCard(repaint) {
 
   return h('div.card.set-card.claude-card', head, intro, login,
     h('div.ledger',
-      row('Pesquisar com o Claude', 'Desligado, os botões de pesquisa somem da importação e do acervo.', h('label.switch', on, h('span'))),
+      row('Pesquisar com o Claude', 'Desligado, os botões de pesquisa somem do acervo.', h('label.switch', on, h('span'))),
       row('Modelo', 'Em branco, o Claude Code escolhe. Ex.: sonnet, opus, haiku.', model),
       row('Tamanho da sinopse', 'Máximo de caracteres que o Claude escreve em cada sinopse.', max),
       h('div.setting-row.col-row', h('div.info', h('div.label', 'Instruções extras'), h('div.desc', 'Vão junto em todo pedido ao Claude.')), instr)),
     h('div.small.faint', `Claude Code ${s.version || '(versão não informada)'} · ${s.path || ''}`));
-}
-
-// ── Importação ───────────────────────────────────────────────────────────
-
-/** Selo na linha da obra: os dados vieram do Claude, com que confiança. */
-export function draftBadge(d) {
-  if (!d.claude) return null;
-  const c = d.claude.confidence;
-  return h(`span.badge.${c === 'alta' ? 'ok' : c === 'media' ? 'info' : 'outline'}`, { title: d.claude.note || 'Dados pesquisados pelo Claude' }, icon('sparkles'), c);
-}
-
-/** Aviso de como terminou a última pesquisa da importação. */
-export function importStrip() {
-  const c = K.last;
-  if (!c || K.job) return null;
-  if (c.state === 'error') return h('div.banner.error', icon('alert'), h('div.grow', h('div.title', 'O Claude não conseguiu pesquisar'), h('div.text', c.error)),
-    ['AUTH', 'NO_TOKEN', 'OFF'].includes(c.code) ? button('Abrir Configurações', { size: 'small', onClick: () => host.go('settings') }) : null);
-  if (c.state === 'done') return h('div.banner.ok', icon('sparkles'), h('div.grow', h('div.title', `Claude: ${plural(c.applied || 0, 'obra pesquisada', 'obras pesquisadas')}`), h('div.text', [c.summary, 'Confira as fichas: o que você editou à mão não foi trocado.'].filter(Boolean).join(' '))));
-  return null;
-}
-
-/** Botão "Pesquisar com o Claude" da lista de importação. ids: as marcadas (vazio = todas). */
-export function suggestDraftsButton(ids, total) {
-  if (hidden()) return null;
-  const n = ids.length || total;
-  if (!usable()) return button('Pesquisar com o Claude', { size: 'small', kind: 'signal-line', iconName: 'sparkles', title: `${claudeBlock()} Clique para configurar.`, onClick: () => host.go('settings') });
-  const running = !!K.job;
-  return busyButton(running ? 'Claude pesquisando…' : `Pesquisar com o Claude (${n})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: running || !n,
-    title: 'O Claude pesquisa estas obras na internet e preenche as fichas. Só os nomes dos arquivos e os dados já encontrados vão para ele.' }, async () => {
-    const r = await api.importer.suggest(ids);
-    if (r?.ok === false && !r.canceled) toast('error', r.error || 'O Claude não conseguiu pesquisar.');
-    else if (r?.ok) toast('success', `${plural(r.applied, 'ficha preenchida', 'fichas preenchidas')} pelo Claude.`);
-  });
 }
 
 // ── Uma obra do acervo ───────────────────────────────────────────────────
@@ -290,6 +255,22 @@ export function suggestWorkButton(w, onApplied) {
     toast('success', 'Dados atualizados.');
     onApplied?.(res.work);
   });
+}
+
+// ── Capa de uma obra do acervo ───────────────────────────────────────────
+
+/** Botão da ficha: o Claude procura a capa na internet e você escolhe entre as que baixaram. apply(origem) troca a capa. */
+export function findCoverButton(w, apply) {
+  if (hidden()) return null;
+  if (!usable()) return button('Procurar com o Claude', { size: 'small', iconName: 'sparkles', title: `${claudeBlock()} Clique para configurar.`, onClick: () => host.go('settings') });
+  return busyButton('Procurar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Procurando a capa…', disabled: !!K.job || !host.libraryOk() || !!w.missing,
+    title: 'O Claude procura a capa desta edição na internet (editora, livrarias, Skoob, Amazon…) e você escolhe uma. Leva até um minuto.' }, () => chooseCover({
+    load: () => api.work.findCover(w.id),
+    apply,
+    title: 'Capas achadas pelo Claude',
+    intro: (r) => [r.summary, 'Clique na capa desta edição. Passe o mouse para ver de que site veio.'].filter(Boolean).join(' '),
+    empty: 'O Claude não achou nenhuma capa que desse para baixar.',
+  }));
 }
 
 // ── Revisão do acervo em lotes ───────────────────────────────────────────

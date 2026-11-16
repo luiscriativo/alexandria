@@ -7,7 +7,8 @@ import { coverEl } from './shared/widgets.js';
 import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
-import { draftBadge, importStrip, suggestDraftsButton, suggestWorkButton, reviewStrip } from './claude-views.js';
+import { suggestWorkButton, findCoverButton, reviewStrip } from './claude-views.js';
+import { chooseCover, fromFileOptions } from './cover-picker.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
@@ -286,15 +287,22 @@ async function reconcile() {
   host.repaint({ keepScroll: true });
 }
 
-/** Botões da capa (trocar por uma imagem sua, ou tirar). send(arquivo) e remove() devolvem a resposta do servidor. */
-function coverButtons({ has, disabled, send, remove }) {
+/**
+ * Botões da capa: enviar uma imagem sua, escolher uma de dentro do arquivo, (na obra do acervo)
+ * pedir ao Claude para procurar, ou tirar. send(arquivo), remove(), picks() e apply(origem)
+ * devolvem a resposta do servidor; extra: botões a mais (o do Claude).
+ */
+function coverButtons({ has, disabled, send, remove, picks, apply, extra = null }) {
   return h('div.row.wrap', { style: { gap: '6px' } },
-    button(has ? 'Trocar capa' : 'Escolher capa', { size: 'small', iconName: 'image', disabled, onClick: async () => {
+    button(has ? 'Trocar capa' : 'Escolher capa', { size: 'small', iconName: 'image', disabled, title: 'Enviar uma imagem do seu computador', onClick: async () => {
       const [file] = await pickFiles({ accept: 'image/*' });
       if (!file) return;
       const r = await send(file);
       if (!r?.ok) toast('error', r?.error || 'Não foi possível usar essa imagem.');
     } }),
+    picks ? busyButton('Do arquivo', { size: 'small', iconName: 'file', busyLabel: 'Abrindo…', disabled, title: 'Escolher entre as imagens de dentro do arquivo (capa do EPUB, primeiras páginas da HQ ou do PDF)' },
+      () => chooseCover(fromFileOptions({ load: picks, apply }))) : null,
+    extra,
     has ? button('Sem capa', { size: 'small', kind: 'ghost', disabled, onClick: async () => { const r = await remove(); if (!r?.ok) toast('error', r?.error || 'Não foi possível tirar a capa.'); } }) : null);
 }
 
@@ -361,7 +369,14 @@ export function workInspector() {
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : '', fmtName(w.format), w.pages ? `${w.pages} páginas` : '', formatBytes(w.local?.size || 0)].filter(Boolean).join(' · ')),
-        coverButtons({ has: !!w.local?.cover, disabled: !canEdit, send: async (file) => applyCover(await api.work.uploadCover(w.id, file)), remove: async () => applyCover(await api.work.setCover(w.id, { kind: 'remove' })) }))),
+        coverButtons({
+          has: !!w.local?.cover, disabled: !canEdit || !!w.missing,
+          send: async (file) => applyCover(await api.work.uploadCover(w.id, file)),
+          remove: async () => applyCover(await api.work.setCover(w.id, { kind: 'remove' })),
+          picks: () => api.work.coverPicks(w.id),
+          apply: async (source) => applyCover(await api.work.setCover(w.id, source)),
+          extra: findCoverButton(w, async (source) => applyCover(await api.work.setCover(w.id, source))),
+        }))),
     w.missing ? banner('error', 'O arquivo desta obra não foi encontrado no HD', 'A pasta ou o arquivo saiu do lugar. Se você moveu a pasta dentro do acervo, use "Conferir com o HD".') : null,
     !canEdit ? banner('warn', 'Biblioteca desligada', 'Dá para ver a ficha, mas não para alterar.') : null,
     filesSection(w, canEdit),
@@ -544,7 +559,7 @@ function row(d) {
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
     h('span.fmt', fmtName(d.format)),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '190px', display: 'flex', justifyContent: 'flex-end', gap: '6px' } }, draftBadge(d), statusOf(d)));
+    h('div', { style: { width: '190px', display: 'flex', justifyContent: 'flex-end', gap: '6px' } }, statusOf(d)));
 }
 
 function appendRow(d) {
@@ -760,7 +775,6 @@ export function importView() {
         h('span.small.muted', checked.length ? `${plural(checked.length, 'marcada', 'marcadas')}` : 'Marque para escolher, ou guarde todas'),
         h('span.spacer'),
         checked.length ? button('Editar', { size: 'small', iconName: 'edit', title: 'Mudar série, editora, gênero… de todas as marcadas', onClick: () => bulkEditDrafts(checked.map((d) => d.id)) }) : null,
-        suggestDraftsButton(checked.filter((d) => !d.error).map((d) => d.id), drafts.filter((d) => !d.error).length),
         checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'x', title: 'O arquivo continua na pasta entrada; só deixa de aparecer aqui', onClick: async () => {
           const r = await api.importer.remove(checked.map((d) => d.id));
           if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
@@ -779,7 +793,6 @@ export function importView() {
       busyButton('Procurar na entrada', { iconName: 'refresh', busyLabel: 'Procurando…', disabled: !ok || busy }, () => scan())),
     ok && st?.folder ? h('div.small.faint', 'Arraste arquivos ou pastas para esta página, ou coloque-os na pasta de entrada do servidor: ', h('span.mono', st.folder)) : null,
     progressEl(),
-    importStrip(),
     st?.waiting ? banner('info', `${plural(st.waiting, 'arquivo ainda está', 'arquivos ainda estão')} chegando`, 'Parece que a cópia para a pasta entrada não terminou. Procure de novo daqui a pouco para incluí-los.') : null,
     body,
     st?.skipped?.length ? h('details.card.pad.skipped', h('summary', `${plural(st.skipped.length, 'arquivo ficou', 'arquivos ficaram')} de fora`),
@@ -815,11 +828,16 @@ export function draftInspector() {
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [fmtName(d.format), d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
-        coverButtons({ has: !!d.cover, disabled: !host.libraryOk(), send: async (file) => applyCover(await api.importer.uploadCover(d.id, file)), remove: async () => applyCover(await api.importer.setCover(d.id, { kind: 'remove' })) }))),
+        coverButtons({
+          has: !!d.cover, disabled: !host.libraryOk() || !!d.error,
+          send: async (file) => applyCover(await api.importer.uploadCover(d.id, file)),
+          remove: async () => applyCover(await api.importer.setCover(d.id, { kind: 'remove' })),
+          picks: () => api.importer.coverPicks(d.id),
+          apply: async (source) => applyCover(await api.importer.setCover(d.id, source)),
+        }))),
     d.error ? banner('error', 'Este arquivo não pôde ser lido', d.error) : null,
     d.saveError ? banner('error', 'Não foi possível guardar', d.saveError) : null,
     d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
-    d.claude?.note ? h('div.banner.info', icon('sparkles'), h('div.text', d.claude.note)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n.replace('no envio', 'ao guardar')))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',

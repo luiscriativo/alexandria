@@ -177,11 +177,11 @@ class ClaudeService extends EventEmitter {
   // ── Rodar ────────────────────────────────────────────────────────────────
 
   /** Uma pesquisa: devolve o objeto estruturado (ver shared/claude.js). */
-  run({ prompt, onProgress, signal, timeoutMs }) {
+  run({ prompt, schema, onProgress, signal, timeoutMs }) {
     this.assertReady();
     return claude.runClaude({
       exe: this.exe(), prompt, model: this.settings.get('claudeModel') || '', workDir: path.join(this.dir, 'trabalho'),
-      onProgress, signal, env: this.env(), loginHint: LOGIN_HINT, noCliMessage: NO_CLI, ...(timeoutMs ? { timeoutMs } : {}),
+      onProgress, signal, env: this.env(), loginHint: LOGIN_HINT, noCliMessage: NO_CLI, ...(schema ? { schema } : {}), ...(timeoutMs ? { timeoutMs } : {}),
     }).catch((err) => {
       // Login recusado: fica registrado para as Configurações e o Diagnóstico mostrarem
       if (err?.code === 'AUTH') this.settings.set({ claudeTest: { at: new Date().toISOString(), ok: false, search: false, error: err.message } });

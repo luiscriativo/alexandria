@@ -1,8 +1,8 @@
-// Pesquisa dos dados das obras com o Claude, no servidor — as mesmas três formas do Admin:
+// Pesquisa dos dados das obras com o Claude, no servidor — as mesmas duas formas do Admin
+// (a importação não pesquisa: o Claude trabalha só no acervo):
 //
-//  - Importação: as obras da lista (todas ou as marcadas) são pesquisadas e os dados entram
-//    direto nas fichas, sem trocar o que você editou à mão.
 //  - Uma obra do acervo: a sugestão volta para a tela e você escolhe campo a campo.
+//    (E a capa: o Claude acha imagens na internet, o servidor baixa e você escolhe uma.)
 //  - Revisão do acervo em lotes: as obras com menos dados primeiro; o resultado fica guardado
 //    (sobrevive a fechar a aba e a reiniciar o app) até você aplicar ou descartar.
 //
@@ -19,10 +19,9 @@ const review = require('./shared/review');
 const wm = require('./shared/work-meta');
 const { displayTitle, categories, tagsOf, publishers, seriesList } = require('./shared/catalog-view');
 const { readJson, writeJsonAtomic } = require('./shared/store');
-const { friendlyError, userError, isCancel } = require('./shared/errors');
+const { friendlyError, userError } = require('./shared/errors');
 
 const REVIEW_BATCH = 10;
-const MAX_PER_RUN = 40;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 class Research extends EventEmitter {
@@ -30,19 +29,18 @@ class Research extends EventEmitter {
    * @param {object} o
    * @param {import('./claude-service').ClaudeService} o.claude
    * @param {import('./library-store').LibraryStore} o.store
-   * @param {import('./inbox').Inbox} o.inbox
+   * @param {import('./cover-picks').CoverPicks} o.picks capas para escolher (a busca de capa)
    * @param {string} o.configDir
    * @param {(msg: string) => void} [o.log]
    */
-  constructor({ claude: service, store, inbox, configDir, log = () => {} }) {
+  constructor({ claude: service, store, picks, configDir, log = () => {} }) {
     super();
     this.claude = service;
     this.store = store;
-    this.inbox = inbox;
+    this.picks = picks;
     this.configDir = configDir;
     this.log = log;
     this.job = null;          // a pesquisa em andamento
-    this.last = null;         // como terminou a última pesquisa da importação (para a faixa da tela)
     this.pending = undefined; // lote de revisão esperando a conferência (undefined: ainda não lido do disco)
     this.pendingFor = null;
   }
@@ -51,7 +49,7 @@ class Research extends EventEmitter {
 
   publicJob() {
     const j = this.job;
-    return { job: j ? { id: j.id, kind: j.kind, title: j.title, count: j.count, workId: j.workId || null, startedAt: j.startedAt, log: j.log } : null, last: this.last };
+    return { job: j ? { id: j.id, kind: j.kind, title: j.title, count: j.count, workId: j.workId || null, startedAt: j.startedAt, log: j.log } : null };
   }
 
   _emit() { this.emit('job', this.publicJob()); }
@@ -72,11 +70,10 @@ class Research extends EventEmitter {
     this._assertFree();
     const job = { id: crypto.randomUUID(), kind, title, count, workId, startedAt: Date.now(), log: ['Abrindo o Claude Code…'], ac: new AbortController() };
     this.job = job;
-    if (kind === 'import') this.last = null;
     this._emit();
     const onProgress = (text) => { job.log = [...job.log.slice(-30), text]; this._emit(); };
     try {
-      return await fn((prompt) => this.claude.run({ prompt, onProgress, signal: job.ac.signal }));
+      return await fn((prompt, opts = {}) => this.claude.run({ prompt, onProgress, signal: job.ac.signal, ...opts }), { signal: job.ac.signal, progress: onProgress });
     } finally {
       this.job = null;
       this._emit();
@@ -93,34 +90,6 @@ class Research extends EventEmitter {
 
   _clean(raw) { return claude.cleanSuggestion(raw, { descriptionMax: this.claude.options().descriptionMax }); }
 
-  // ── Importação ───────────────────────────────────────────────────────────
-
-  /** Pesquisa as obras da lista (as de `ids`, ou todas) e põe os dados nas fichas. */
-  async suggestDrafts(ids) {
-    this._assertFree();
-    const pick = new Set(Array.isArray(ids) ? ids : []);
-    const targets = this.inbox.drafts.filter((d) => (!pick.size || pick.has(d.id)) && !d.error);
-    if (!targets.length) throw userError('Escolha as obras para pesquisar.', 'EMPTY');
-    if (targets.length > MAX_PER_RUN) throw userError(`Peça ao Claude no máximo ${MAX_PER_RUN} obras por vez (marque algumas na lista).`, 'TOO_MANY');
-    const targetIds = targets.map((d) => d.id);
-    try {
-      return await this._job({ kind: 'import', title: `Pesquisando ${plural(targets.length, 'obra', 'obras')} da importação`, count: targets.length }, async (run) => {
-        const sug = this._clean(await run(claude.buildPrompt(targets, this._context(this.store.works))));
-        let applied = 0;
-        // A lista pode ter mudado enquanto o Claude pesquisava: cada dado vai para a obra pelo código dela
-        targetIds.forEach((id, i) => { if (this.inbox.applySuggestion(id, sug.works.get(`W${i + 1}`))) applied++; });
-        this.inbox.addSeriesNotes(sug.seriesNotes);
-        this.inbox._emitState();
-        this.last = { state: 'done', applied, count: targets.length, summary: sug.summary, at: Date.now() };
-        return { ok: true, applied, count: targets.length, summary: sug.summary };
-      });
-    } catch (err) {
-      if (isCancel(err)) { this.last = null; this._emit(); return { ok: false, canceled: true }; }
-      if (!['BUSY', 'EMPTY', 'TOO_MANY'].includes(err?.code)) { this.last = { state: 'error', error: friendlyError(err), code: err?.code || null, at: Date.now() }; this._emit(); }
-      throw err;
-    }
-  }
-
   // ── Uma obra do acervo ───────────────────────────────────────────────────
 
   _asDraft(w) { return { name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w }; }
@@ -135,6 +104,26 @@ class Research extends EventEmitter {
       const data = sug.works.get('W1');
       if (!data) throw userError('O Claude não encontrou esta obra.', 'NOT_FOUND');
       return { ok: true, suggestion: wm.canonicalMeta(data, others), summary: sug.summary };
+    });
+  }
+
+  /**
+   * Procura a capa de uma obra do acervo: o Claude acha imagens e páginas na internet, o
+   * servidor baixa e devolve as que abriram, para você escolher. Nada muda na obra aqui.
+   * Devolve { ok, set, items, summary }.
+   */
+  async findCover(id) {
+    this._assertFree();
+    const w = this.store.getWork(id);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    return this._job({ kind: 'cover', title: `Procurando a capa de "${displayTitle(w)}"`, count: 1, workId: id }, async (run, { signal, progress }) => {
+      const ans = claude.cleanCoverAnswer(await run(claude.buildCoverPrompt(this._asDraft(w), this.claude.options()), { schema: claude.COVER_SCHEMA, timeoutMs: 5 * 60 * 1000 }));
+      const total = ans.images.length + ans.pages.length;
+      if (!total) throw userError(`O Claude não achou a capa na internet.${ans.summary ? ` ${ans.summary}` : ''}`, 'NOT_FOUND');
+      progress(`Baixando ${plural(total, 'capa encontrada', 'capas encontradas')}…`);
+      const r = await this.picks.fromUrls(ans, { signal });
+      if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou envie a imagem.', 'NOT_FOUND');
+      return { ok: true, ...r, summary: ans.summary };
     });
   }
 
@@ -217,4 +206,4 @@ class Research extends EventEmitter {
   shutdown() { this.job?.ac.abort(); }
 }
 
-module.exports = { Research, REVIEW_BATCH, MAX_PER_RUN };
+module.exports = { Research, REVIEW_BATCH };

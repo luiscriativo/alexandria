@@ -16,7 +16,6 @@ export const S = {
   impProgress: null,
   impSelected: null,    // obra da importação aberta no editor
   impChecked: new Set(),
-  claudeLog: [],
   selected: null,       // obra do acervo na ficha
   checked: new Set(),   // obras do acervo marcadas
   query: '',

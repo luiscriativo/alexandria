@@ -28,6 +28,7 @@ const { Imaging } = require('./imaging');
 const { Reading } = require('./reading');
 const { ClaudeService } = require('./claude-service');
 const { Research } = require('./research');
+const { CoverPicks } = require('./cover-picks');
 const { Channel } = require('./channel');
 const { ChannelSync } = require('./channel-sync');
 
@@ -77,7 +78,12 @@ class ServerCore extends EventEmitter {
     this.reading = new Reading({ store: this.store, configDir: this.configDir, log: (m) => this.log(m) });
     this.reading.on('pages', (p) => this.send('book:pages', p));
     this.claude = new ClaudeService({ settings: this.settings, configDir: this.configDir, log: (m) => this.log(m), ...(this.o.claude || {}) });
-    this.research = new Research({ claude: this.claude, store: this.store, inbox: this.inbox, configDir: this.configDir, log: (m) => this.log(m) });
+    // Capas para escolher (de dentro do arquivo ou achadas pelo Claude): nos temporários da biblioteca
+    this.picks = new CoverPicks({
+      dir: () => (this.library.current().state === 'ok' ? path.join(this.libraryDir, '.tmp', 'capas-escolha') : path.join(this.configDir, 'capas-escolha')),
+      imaging: this.imaging, log: (m) => this.log(m),
+    });
+    this.research = new Research({ claude: this.claude, store: this.store, picks: this.picks, configDir: this.configDir, log: (m) => this.log(m) });
     this.research.on('job', (j) => this.send('claude:job', j));
     // Telegram: opcional, e só recebe obras quando você pede (ver channel-sync.js)
     this.channel = new Channel({ settings: this.settings, configDir: this.configDir, appName: this.appName, version: this.version, fakeDir: process.env.ALEXANDRIA_TELEGRAM_FALSO || '', log: (m) => this.log(m), ...(this.o.channel || {}) });
@@ -147,6 +153,7 @@ class ServerCore extends EventEmitter {
     this.inbox?.flush();
     this.store?.flush();
     this.reading?.shutdown();
+    this.picks?.clear();
   }
 
   /**
@@ -251,6 +258,8 @@ class ServerCore extends EventEmitter {
     });
     this.handle('work:setCover', async (id, source) => {
       if (source?.kind === 'remove') return saved(await store.setCover(id, null));
+      // Uma das capas para escolher (de dentro do arquivo ou achada pelo Claude)
+      if (source?.kind === 'pick') return saved(await store.setCover(id, this.picks.need(source.set, source.name)));
       if (source?.kind !== 'url') throw userError('Origem de capa desconhecida.', 'INVALID');
       lib.assertWritable();
       // Baixa para os temporários da biblioteca, vira a capa e o arquivo baixado some
@@ -260,6 +269,17 @@ class ServerCore extends EventEmitter {
       if (!found) throw userError('Não foi possível baixar essa capa.', 'COVER');
       try { return saved(await store.setCover(id, found.file)); } finally { fs.rm(found.file, { force: true }, () => {}); }
     });
+    // As imagens de dentro dos arquivos da obra (o principal e os outros formatos), para escolher a capa
+    this.handle('work:coverPicks', async (id) => {
+      const w = store.getWork(id);
+      if (!w?.local) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+      const dir = store.dirOf(w);
+      const files = [{ file: path.join(dir, w.local.file), format: w.format }, ...(w.local.alternates || []).map((a) => ({ file: path.join(dir, a.file), format: a.format }))]
+        .filter((f) => fs.existsSync(f.file));
+      if (!files.length) throw userError('O arquivo desta obra não foi encontrado no HD.', 'MISSING');
+      return { ok: true, ...(await this.picks.fromFiles(files)) };
+    });
+    this.handle('work:findCover', (id) => this.research.findCover(id));
     this.handle('work:makePrimary', (id, format) => saved(store.makePrimary(id, format)));
     this.handle('work:removeAlternate', (id, format) => saved(store.removeAlternate(id, format)));
     this.handle('series:setInfo', (name, info) => ({ ok: true, series: store.setSeriesInfo(name, info) }));
@@ -293,7 +313,16 @@ class ServerCore extends EventEmitter {
     this.handle('import:update', (id, patch) => ({ ok: true, draft: inbox.update(id, patch) }));
     this.handle('import:bulk', (ids, patch) => ({ ok: true, state: inbox.bulk(ids, patch) }));
     this.handle('import:remove', (ids) => ({ ok: true, state: inbox.remove(Array.isArray(ids) ? ids : [ids]) }));
-    this.handle('import:setCover', async (id, source) => ({ ok: true, draft: await inbox.setCover(id, source) }));
+    this.handle('import:setCover', async (id, source) => {
+      const src = source?.kind === 'pick' ? { kind: 'data', buffer: fs.readFileSync(this.picks.need(source.set, source.name)), label: 'o arquivo' } : source;
+      return { ok: true, draft: await inbox.setCover(id, src) };
+    });
+    this.handle('import:coverPicks', async (id) => {
+      const d = inbox.drafts.find((x) => x.id === id);
+      if (!d) throw userError('Esta obra não está mais na lista.', 'NOT_FOUND');
+      if (!fs.existsSync(d.path)) throw userError('O arquivo não está mais na pasta entrada.', 'MISSING');
+      return { ok: true, ...(await this.picks.fromFiles([{ file: d.path, format: d.format, folder: !!d.folder }])) };
+    });
     this.handle('import:discard', (ids) => inbox.discard(Array.isArray(ids) ? ids : [ids]));
     this.handle('import:resolve', async (id, resolution) => ({ ok: true, state: await inbox.resolve(id, resolution) }));
     this.handle('import:commit', (ids) => inbox.commit(ids));
@@ -308,7 +337,6 @@ class ServerCore extends EventEmitter {
     this.handle('claude:test', async () => { const test = await cl.test(); return { ...(await claudeState()), test }; });
     this.handle('claude:settings', (patch) => { cl.setSettings(patch || {}); return claudeState(); });
     this.handle('claude:stop', () => research.stop());
-    this.handle('import:suggest', (ids) => research.suggestDrafts(ids));
     this.handle('work:suggest', (id) => research.suggestWork(id));
     this.handle('review:state', () => research.reviewState());
     this.handle('review:run', () => research.runReview());
@@ -371,6 +399,8 @@ class ServerCore extends EventEmitter {
       return path.join(this.store.dirOf(w), name);
     }
     if (kind === 'rascunho') return this.inbox.drafts.find((d) => d.id === id)?.cover?.file || null;
+    // "lote/1.jpg": uma das capas para escolher
+    if (kind === 'escolha') { const [set, name] = String(id).split('/'); return this.picks.file(set, name); }
     return null;
   }
 

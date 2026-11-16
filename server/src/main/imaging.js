@@ -4,7 +4,8 @@
 //  - Imagens (JPEG, PNG, WebP, AVIF, GIF, TIFF): sharp. O que o sharp não abre (BMP) tenta o
 //    desenho em canvas. Tudo sai como JPEG, com o maior lado limitado.
 //  - PDF: PDF.js lendo o arquivo por trechos (um PDF de 500 MB não vai inteiro para a
-//    memória) e desenhando a primeira página num canvas para servir de capa.
+//    memória) e desenhando a primeira página num canvas para servir de capa (ou as primeiras,
+//    para você escolher qual é a capa).
 //
 // Uma tarefa por vez: o servidor costuma ter pouca memória e as imagens podem ser grandes.
 'use strict';
@@ -99,7 +100,8 @@ class Imaging {
    * PDF: { pages, info, textPerPage (média de letras nas primeiras páginas), cover: { buffer,
    * width, height } | null }. A primeira página desenhada vira a capa.
    */
-  pdfInfo(file, { cover = true, maxSide = 1400, samplePages = 4 } = {}) {
+  /** Abre o PDF lendo por trechos, roda fn(doc, lib) e fecha tudo (uma tarefa da fila). */
+  _withPdf(file, fn) {
     return this._run(async () => {
       const lib = await this._pdfjs();
       const size = fs.statSync(file).size;
@@ -119,39 +121,62 @@ class Imaging {
         cMapUrl: `${base}/cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}/standard_fonts/`, wasmUrl: `${base}/wasm/`, iccUrl: `${base}/iccs/`, verbosity: 0,
       });
       try {
-        const doc = await task.promise;
-        const meta = await doc.getMetadata().catch(() => null);
-        const info = {};
-        for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) if (meta?.info?.[k]) info[k] = String(meta.info[k]);
-        // Letras por página nas primeiras páginas (pula a capa): pouca letra = HQ/revista escaneada
-        let chars = 0;
-        let sampled = 0;
-        for (let i = Math.min(2, doc.numPages); i <= Math.min(doc.numPages, samplePages + 1); i++) {
-          const page = await doc.getPage(i);
-          const tc = await page.getTextContent();
-          chars += tc.items.reduce((n, it) => n + (it.str ? it.str.trim().length : 0), 0);
-          sampled++;
-        }
-        let coverOut = null;
-        if (cover) {
-          try {
-            const page = await doc.getPage(1);
-            const vp1 = page.getViewport({ scale: 1 });
-            const vp = page.getViewport({ scale: maxSide / Math.max(vp1.width, vp1.height) });
-            const cc = doc.canvasFactory.create(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
-            cc.context.fillStyle = '#fff';
-            cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
-            await page.render({ canvas: cc.canvas, canvasContext: cc.context, viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
-            coverOut = { buffer: cc.canvas.toBuffer('image/jpeg', 86), width: cc.canvas.width, height: cc.canvas.height };
-            doc.canvasFactory.destroy(cc);
-          } catch { coverOut = null; } // a obra entra mesmo sem a capa desenhada
-        }
-        return { pages: doc.numPages, info, textPerPage: sampled ? Math.round(chars / sampled) : 0, cover: coverOut };
+        return await fn(await task.promise, lib);
       } finally {
         closed = true;
         await task.destroy().catch(() => {});
         fs.close(fd, () => {});
       }
+    });
+  }
+
+  /** Desenha a página n (1…) como JPEG: { buffer, width, height }. */
+  async _renderPage(doc, lib, n, maxSide) {
+    const page = await doc.getPage(n);
+    const vp1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: maxSide / Math.max(vp1.width, vp1.height) });
+    const cc = doc.canvasFactory.create(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+    try {
+      cc.context.fillStyle = '#fff';
+      cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
+      await page.render({ canvas: cc.canvas, canvasContext: cc.context, viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
+      return { buffer: cc.canvas.toBuffer('image/jpeg', 86), width: cc.canvas.width, height: cc.canvas.height };
+    } finally { doc.canvasFactory.destroy(cc); }
+  }
+
+  /**
+   * As primeiras páginas desenhadas (para escolher a capa quando ela não é a página 1):
+   * [{ page, buffer, width, height }]. Uma página que não desenha fica de fora.
+   */
+  pdfPages(file, { count = 6, maxSide = 1400 } = {}) {
+    return this._withPdf(file, async (doc, lib) => {
+      const out = [];
+      for (let n = 1; n <= Math.min(count, doc.numPages); n++) {
+        try { out.push({ page: n, ...(await this._renderPage(doc, lib, n, maxSide)) }); } catch { /* página estragada */ }
+      }
+      return out;
+    });
+  }
+
+  pdfInfo(file, { cover = true, maxSide = 1400, samplePages = 4 } = {}) {
+    return this._withPdf(file, async (doc, lib) => {
+      const meta = await doc.getMetadata().catch(() => null);
+      const info = {};
+      for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) if (meta?.info?.[k]) info[k] = String(meta.info[k]);
+      // Letras por página nas primeiras páginas (pula a capa): pouca letra = HQ/revista escaneada
+      let chars = 0;
+      let sampled = 0;
+      for (let i = Math.min(2, doc.numPages); i <= Math.min(doc.numPages, samplePages + 1); i++) {
+        const page = await doc.getPage(i);
+        const tc = await page.getTextContent();
+        chars += tc.items.reduce((n, it) => n + (it.str ? it.str.trim().length : 0), 0);
+        sampled++;
+      }
+      let coverOut = null;
+      if (cover) {
+        try { coverOut = await this._renderPage(doc, lib, 1, maxSide); } catch { coverOut = null; } // a obra entra mesmo sem a capa desenhada
+      }
+      return { pages: doc.numPages, info, textPerPage: sampled ? Math.round(chars / sampled) : 0, cover: coverOut };
     });
   }
 

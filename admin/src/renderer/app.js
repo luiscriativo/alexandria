@@ -814,11 +814,6 @@ async function boot() {
     const strip = root.querySelector('.import-list .progress > div');
     if (strip && p?.total) strip.style.width = `${Math.round((p.done / p.total) * 100)}%`;
   });
-  api.on('claude:progress', ({ text }) => {
-    S.claudeLog.push(text);
-    const el = document.getElementById('claude-log');
-    if (el) el.textContent = text;
-  });
   api.on('busy', (b) => { S.busy = b; paintBusy(); });
   api.on('toast', ({ kind, message }) => toast(kind, message));
 

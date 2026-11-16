@@ -26,8 +26,6 @@ const importer = require('./shared/importer');
 const covers = require('./shared/covers');
 const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
-const md = require('./shared/metadata');
-const { normalize } = require('./shared/catalog-view');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { relTo, isInside, safeSegment, existingName } = require('./library-paths');
@@ -63,7 +61,6 @@ class Inbox extends EventEmitter {
     this.saveTimer = null;
     this.scannedAt = null;
     this.complete = new Set(); // arquivos recebidos pelo navegador: já chegaram inteiros, não precisam esperar
-    this.seriesNotes = [];     // descrições de séries novas trazidas pelo Claude: entram quando a obra é guardada
     this.channelWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
   }
 
@@ -134,7 +131,7 @@ class Inbox extends EventEmitter {
     this.saveTimer = null;
     if (!this.libraryId) return;
     const edited = Object.fromEntries([...this.edited].map(([id, set]) => [id, [...set]]));
-    try { writeJsonAtomic(this._file(), JSON.stringify({ libraryId: this.libraryId, drafts: this.drafts, ignored: [...this.ignored], edited, scannedAt: this.scannedAt, seriesNotes: this.seriesNotes })); } catch (err) { this.log(`não foi possível gravar a lista de importação: ${friendlyError(err)}`); }
+    try { writeJsonAtomic(this._file(), JSON.stringify({ libraryId: this.libraryId, drafts: this.drafts, ignored: [...this.ignored], edited, scannedAt: this.scannedAt })); } catch (err) { this.log(`não foi possível gravar a lista de importação: ${friendlyError(err)}`); }
   }
 
   flush() { if (this.saveTimer) this._save(); }
@@ -153,10 +150,8 @@ class Inbox extends EventEmitter {
     this.skipped = [];
     this.edited = new Map();
     this.ignored = new Set();
-    this.seriesNotes = [];
     const raw = readJson(this._file(), null);
     if (raw && raw.libraryId === st.id) {
-      this.seriesNotes = (Array.isArray(raw.seriesNotes) ? raw.seriesNotes : []).filter((n) => n && n.name && n.description).slice(0, 200);
       this.ignored = new Set(Array.isArray(raw.ignored) ? raw.ignored : []);
       this.scannedAt = raw.scannedAt || null;
       for (const d of Array.isArray(raw.drafts) ? raw.drafts : []) {
@@ -341,45 +336,6 @@ class Inbox extends EventEmitter {
     return this.publicState();
   }
 
-  /**
-   * Dados pesquisados pelo Claude para uma obra da lista (já limpos por cleanSuggestion). O que
-   * você editou à mão não muda; com confiança baixa, só o que está vazio é preenchido.
-   */
-  applySuggestion(id, w) {
-    const d = this.drafts.find((x) => x.id === id);
-    if (!d || !w) return false;
-    const edited = this.edited.get(id) || new Set();
-    const data = wm.canonicalMeta({ ...w }, this.store.works);
-    for (const k of md.FIELDS) if (edited.has(k)) delete data[k];
-    md.merge(d.meta, d.sources, data, 'claude', { override: w.confidence !== 'baixa', onlyEmpty: w.confidence === 'baixa' });
-    if (w.kind && !edited.has('kind')) d.meta.kind = w.kind;
-    d.claude = { confidence: w.confidence, note: w.note || '' };
-    this._scheduleSave();
-    return true;
-  }
-
-  /** Descrições de séries que o Claude trouxe: guardadas até a primeira obra da série entrar no acervo. */
-  addSeriesNotes(notes) {
-    for (const n of Array.isArray(notes) ? notes : []) {
-      if (!n?.name || !n.description) continue;
-      this.seriesNotes = this.seriesNotes.filter((x) => normalize(x.name) !== normalize(n.name));
-      this.seriesNotes.push({ name: String(n.name), description: String(n.description), publisher: String(n.publisher || '') });
-    }
-    this.seriesNotes = this.seriesNotes.slice(-200);
-    this._scheduleSave();
-  }
-
-  /** A obra foi guardada: se a série dela é nova e o Claude a descreveu, a descrição entra junto. */
-  _useSeriesNote(work) {
-    if (!work?.series) return;
-    const key = normalize(work.series);
-    const note = this.seriesNotes.find((n) => normalize(n.name) === key);
-    if (!note) return;
-    this.seriesNotes = this.seriesNotes.filter((n) => n !== note);
-    if ((this.store.data?.series || []).some((s) => normalize(s.name) === key)) return;
-    try { this.store.setSeriesInfo(work.series, note); } catch (err) { this.log(`descrição da série "${work.series}" não foi gravada: ${friendlyError(err)}`); }
-  }
-
   bulk(ids, patch) {
     for (const id of ids || []) this.update(id, patch);
     return this.publicState();
@@ -535,7 +491,6 @@ class Inbox extends EventEmitter {
               work = await this.store.addFromDraft(d, { signal: ac.signal });
               newWorkOf.set(d.id, work.id);
               out.saved++;
-              this._useSeriesNote(work);
             } else {
               const workId = m.workId || newWorkOf.get(m.draftId);
               if (!workId) throw userError('A obra principal não foi guardada; este arquivo fica para depois.', 'WAITING');

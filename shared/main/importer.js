@@ -145,19 +145,95 @@ function coverEntry(pages) {
   return pages.find((p) => /(^|[\s/_-])(capa|cover|front|00+)([\s._-]|$)/i.test(path.posix.basename(p.name.replace(/\\/g, '/')))) || pages[0] || null;
 }
 
-async function epubDetails(file) {
+// Imagens pequenas demais para serem capa (vinhetas, logotipos, enfeites)
+const MIN_COVER_BYTES = 15 * 1024;
+
+/**
+ * As imagens de um EPUB em ordem de "cara de capa": a marcada como capa, depois as que
+ * aparecem nos capítulos na ordem de leitura, depois as que sobram no manifesto. Só as que
+ * existem no arquivo e não são pequenas demais. Devolve { opfPath, meta, images: [caminho] , early }:
+ * early = as que aparecem nas duas primeiras páginas do livro (onde a capa costuma estar).
+ */
+async function epubImages(file, { chapters = 6 } = {}) {
   const container = await archive.readEntry(file, 'META-INF/container.xml', 'cbz').catch(() => null);
   const opfPath = container ? md.opfPathFromContainer(container.toString('utf8')) : null;
-  if (!opfPath) return { meta: {}, cover: null };
-  const opf = await archive.readEntry(file, opfPath, 'cbz');
-  if (!opf) return { meta: {}, cover: null };
-  const meta = md.parseOpf(opf.toString('utf8'));
-  let cover = null;
-  if (meta.coverHref) {
-    const p = path.posix.normalize(path.posix.join(path.posix.dirname(opfPath), meta.coverHref));
-    cover = await archive.readEntry(file, p, 'cbz').catch(() => null);
+  if (!opfPath) return { opfPath: null, meta: {}, images: [], early: [] };
+  const opf = await archive.readEntry(file, opfPath, 'cbz').catch(() => null);
+  if (!opf) return { opfPath, meta: {}, images: [], early: [] };
+  const xml = opf.toString('utf8');
+  const meta = md.parseOpf(xml);
+  const { items, spine } = md.opfStructure(xml);
+  const all = await archive.listEntries(file, 'cbz').catch(() => []);
+  const sizes = new Map(all.map((e) => [e.name, e.size]));
+  const rel = (from, href) => path.posix.normalize(path.posix.join(path.posix.dirname(from), href));
+  const ok = (p) => (sizes.get(p) || 0) >= MIN_COVER_BYTES && formats.isImageName(p);
+  const ordered = [];
+  const add = (p) => { if (p && ok(p) && !ordered.includes(p)) ordered.push(p); };
+  if (meta.coverHref) add(rel(opfPath, meta.coverHref));
+  const early = [];
+  for (const [i, href] of spine.slice(0, chapters).entries()) {
+    const doc = rel(opfPath, href);
+    const content = await archive.readEntry(file, doc, 'cbz').catch(() => null);
+    for (const ref of md.imageRefs(content ? content.toString('utf8') : '')) {
+      const p = rel(doc, ref);
+      if (i < 2 && ok(p) && !early.includes(p)) early.push(p);
+      add(p);
+    }
   }
-  return { meta, cover };
+  for (const it of items) if (/^image\//.test(it.type)) add(rel(opfPath, it.href));
+  return { opfPath, meta, images: ordered, early };
+}
+
+async function epubDetails(file) {
+  const r = await epubImages(file, { chapters: 2 });
+  if (!r.opfPath) return { meta: {}, cover: null };
+  let cover = null;
+  if (r.meta.coverHref) cover = await archive.readEntry(file, path.posix.normalize(path.posix.join(path.posix.dirname(r.opfPath), r.meta.coverHref)), 'cbz').catch(() => null);
+  // Sem capa marcada: a primeira imagem das primeiras páginas do livro (a capa quase sempre está ali)
+  if (!cover && r.early[0]) cover = await archive.readEntry(file, r.early[0], 'cbz').catch(() => null);
+  return { meta: r.meta, cover };
+}
+
+/**
+ * Imagens de dentro de um arquivo para escolher a capa, em ordem de "cara de capa":
+ *  - EPUB: a capa marcada, as imagens dos primeiros capítulos na ordem de leitura, o resto.
+ *  - HQ compactada (CBZ/CBR/CB7/CBT) e pasta de imagens: as primeiras páginas (a capa às
+ *    vezes é a 2ª, depois de uma folha de rosto ou de um aviso do scan).
+ *  - PDF: as primeiras páginas desenhadas (imaging.pdfPages; sem ele, só a primeira).
+ *  - FB2, MOBI e AZW3: a capa guardada dentro, se houver.
+ * Devolve [{ input: Buffer | caminho, label }] — no máximo `limit`.
+ */
+async function fileImages({ file, format, folder = false }, { imaging, limit = 12, pages = 8 } = {}) {
+  if (folder) return imagesIn(file).slice(0, Math.min(limit, pages)).map((p, i) => ({ input: p, label: `Página ${i + 1}` }));
+  const out = [];
+  if (format === 'epub') {
+    const r = await epubImages(file);
+    for (const p of r.images.slice(0, limit)) {
+      const buf = await archive.readEntry(file, p, 'cbz').catch(() => null);
+      if (buf) out.push({ input: buf, label: r.early.includes(p) ? 'Começo do livro' : 'Imagem do livro' });
+    }
+  } else if (formats.COMIC_FORMATS.has(format)) {
+    const listing = await archive.listPages(file, format);
+    for (const [i, pg] of listing.pages.slice(0, Math.min(limit, pages)).entries()) {
+      const buf = await archive.readEntry(file, pg.name, format).catch(() => null);
+      if (buf) out.push({ input: buf, label: `Página ${i + 1}` });
+    }
+  } else if (format === 'pdf' && imaging) {
+    if (imaging.pdfPages) {
+      for (const pg of await imaging.pdfPages(file, { count: Math.min(limit, pages) })) out.push({ input: pg.buffer, label: `Página ${pg.page}` });
+    } else {
+      const r = await imaging.pdfInfo(file);
+      if (r.cover?.buffer) out.push({ input: r.cover.buffer, label: 'Página 1' });
+    }
+  } else if (format === 'fb2') {
+    const r = md.parseFb2(fs.readFileSync(file, 'utf8'));
+    if (r.coverBase64) out.push({ input: Buffer.from(r.coverBase64, 'base64'), label: 'Capa do FB2' });
+  } else if (format === 'mobi' || format === 'azw3') {
+    const r = md.parseMobi(readHead(file, 512 * 1024));
+    const buf = mobiRecord(file, r.records, r.coverRecord);
+    if (buf) out.push({ input: buf, label: `Capa do ${format.toUpperCase()}` });
+  }
+  return out;
 }
 
 /** Registro PalmDB `index` de um MOBI (a capa). */
@@ -286,4 +362,4 @@ function uploadName(work) {
   return formats.fileNameFor(base, work.format);
 }
 
-module.exports = { scanPaths, imagesIn, isImageFolder, fingerprint, folderFingerprint, guessKind, coverEntry, analyzeEntry, emptyMeta, uploadName };
+module.exports = { scanPaths, imagesIn, isImageFolder, fingerprint, folderFingerprint, guessKind, coverEntry, epubImages, fileImages, analyzeEntry, emptyMeta, uploadName };

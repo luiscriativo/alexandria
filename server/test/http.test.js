@@ -34,6 +34,23 @@ async function boot(t, { password = SENHA } = {}) {
   return { core, auth, web, base, post, get, cookieOf, cookie, rpc, configDir, libraryDir };
 }
 
+test('capas para escolher: /media/escolha/<lote>/<n>.jpg só com a sessão e só o que está no lote', async (t) => {
+  const s = await boot(t);
+  await s.rpc('library:init', {});
+  const dir = tmpDir('alexandria-srv-imgs-');
+  fs.writeFileSync(path.join(dir, '01.jpg'), await require('sharp')({ create: { width: 300, height: 450, channels: 3, background: '#a33' } }).jpeg().toBuffer());
+  const r = await s.core.picks.fromFiles([{ file: dir, format: 'cbz', folder: true }]);
+  assert.equal(r.items.length, 1);
+  const url = `/media/escolha/${r.set}/${r.items[0].name}`;
+  const ok = await s.get(url, { cookie: s.cookie });
+  assert.deepEqual([ok.status, ok.headers.get('content-type')], [200, 'image/jpeg']);
+  assert.ok((await ok.arrayBuffer()).byteLength > 500);
+  assert.equal((await s.get(url)).status, 401);
+  for (const bad of [`/media/escolha/${r.set}/9.jpg`, `/media/escolha/${r.set}/..%2F..%2Fsettings.json`, `/media/escolha/${r.set}`, '/media/escolha/0123456789abcdef/1.jpg']) {
+    assert.equal((await s.get(bad, { cookie: s.cookie })).status, 404, bad);
+  }
+});
+
 test('primeiro acesso → criar a senha → entrar e sair; o cookie não é legível por scripts', async (t) => {
   const s = await boot(t, { password: null });
   assert.deepEqual(await (await s.get('/api/health')).json(), { ok: true });
