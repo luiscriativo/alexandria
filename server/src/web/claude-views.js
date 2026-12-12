@@ -3,6 +3,7 @@
 // conferência (sugestões para uma obra e o lote de revisão) — o mesmo desenho do Admin.
 import { api } from './api.js';
 import { h, icon, button, busyButton, toast, banner, confirmDialog, modal } from './shared/ui.js';
+import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle } from './shared/catalog-view.js';
 import { plural } from './shared/format.js';
@@ -49,12 +50,15 @@ const showError = (r, fallback) => { if (r?.canceled) return; toast('error', r?.
 
 // ── Barra de andamento (em qualquer tela) ────────────────────────────────
 
+/** O passo de agora, com quantas buscas e páginas a pesquisa já fez. */
+const jobLine = (j) => `${j.searches || j.fetches ? `${plural(j.searches || 0, 'busca', 'buscas')}, ${plural(j.fetches || 0, 'página lida', 'páginas lidas')} · ` : ''}${j.log?.at(-1) || 'Começando…'}`;
+
 export function jobBar() {
   const j = K.job;
   if (!j) return h('div.claude-bar');
   return h('div.claude-bar.on', { role: 'status' },
     icon('sparkles'), h('span.led.busy'),
-    h('div.grow', { style: { minWidth: 0 } }, h('div.t.ellipsis', `Claude · ${j.title}`), h('div.small.mono.faint.ellipsis', { id: 'claude-log' }, j.log?.at(-1) || 'Começando…')),
+    h('div.grow', { style: { minWidth: 0 } }, h('div.t.ellipsis', `Claude · ${j.title}`), h('div.small.mono.faint.ellipsis', { id: 'claude-log' }, jobLine(j))),
     button('Parar', { size: 'small', iconName: 'x', title: 'Interrompe a pesquisa; nada do que já está nas fichas é desfeito', onClick: () => api.claude.stop() }));
 }
 
@@ -69,7 +73,7 @@ export function wireClaudeEvents() {
     K.job = x.job || null;
     const el = document.getElementById('claude-log');
     // Só mudou o passo: troca o texto sem mexer no resto da tela
-    if (was && K.job && was.id === K.job.id && el) { el.textContent = K.job.log?.at(-1) || ''; return; }
+    if (was && K.job && was.id === K.job.id && el) { el.textContent = jobLine(K.job); return; }
     paintJob();
     // Começou ou terminou: os botões e os avisos das listas mudam
     if (host.view() === 'library' && !document.querySelector('.modal-backdrop')) host.repaint({ keepPanel: true, keepScroll: true });
@@ -284,16 +288,26 @@ export function reviewStrip(all) {
   const left = all.length - done;
   const batch = K.review?.batch || 10;
   const pct = (done / Math.max(1, all.length)) * 100;
+  const size = batchInput({ value: batch, max: K.review?.batchMax || 50, disabled: !!K.job, onChange: async (n) => {
+    const r = await api.claude.settings({ reviewBatch: n });
+    if (!take(r)) { toast('error', r?.error || 'Não foi possível salvar.'); return false; }
+    if (K.review) K.review.batch = n;
+    host.repaint({ keepPanel: true, keepScroll: true });
+    return true;
+  } });
   let action;
   if (!left) action = h('span.small.faint', 'Todo o acervo já foi revisado');
   else if (!usable()) action = button('Configurar o Claude', { size: 'small', iconName: 'sparkles', title: claudeBlock(), onClick: () => host.go('settings') });
   else action = busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', busyLabel: 'Revisando…', disabled: !!K.job || !host.libraryOk(),
     title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha tudo o que achar. Só o que você editou à mão fica como está.' }, runReviewBatch);
-  return h('div.toolbar-row.review-strip',
+  return [h('div.toolbar-row.review-strip',
     icon('sparkles'),
     h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
     h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
-    h('span.spacer'), action);
+    h('span.spacer'),
+    left && usable() ? [h('span.small.muted', 'Obras por vez'), size] : null,
+    action),
+  lastReportRow(K.review?.last)];
 }
 
 async function runReviewBatch() {
@@ -303,6 +317,6 @@ async function runReviewBatch() {
   K.review = r;
   host.repaint({ keepPanel: true, keepScroll: true });
   if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
-  toast('success', `${plural(r.count, 'obra revisada', 'obras revisadas')} pelo Claude: ${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que ele achou.`);
+  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra revisada', 'obras revisadas')}.`);
 }
 

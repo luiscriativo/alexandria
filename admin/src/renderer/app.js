@@ -10,6 +10,7 @@ import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalo
 import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending } from './import-view.js';
 import { queueView } from './queue-view.js';
+import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 const root = document.getElementById('app');
@@ -296,14 +297,25 @@ function reviewStrip(all) {
   const left = all.length - done;
   const batch = S.review?.batch || 10;
   const pct = (done / Math.max(1, all.length)) * 100;
-  return h('div.toolbar-row.review-strip',
+  const size = batchInput({ value: batch, max: S.review?.batchMax || 50, onChange: async (n) => {
+    const r = await api.settings.set({ reviewBatch: n });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    if (S.review) S.review.batch = n;
+    renderContent({ keepTop: true });
+    return true;
+  } });
+  return [h('div.toolbar-row.review-strip',
     icon('sparkles'),
     h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
     h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
     h('span.spacer'),
+    left ? h('span.small.muted', 'Obras por vez') : null,
+    left ? size : null,
     left
       ? busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha tudo o que achar. Só o que você editou à mão fica como está.' }, runReviewBatch)
-      : h('span.small.faint', 'Todo o acervo já foi revisado'));
+      : h('span.small.faint', 'Todo o acervo já foi revisado')),
+  lastReportRow(S.review?.last)];
 }
 
 async function runReviewBatch() {
@@ -313,7 +325,7 @@ async function runReviewBatch() {
   S.review = r;
   renderContent({ keepTop: true });
   if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
-  toast('success', `${plural(r.count, 'obra revisada', 'obras revisadas')} pelo Claude: ${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que ele achou.`);
+  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra revisada', 'obras revisadas')}.`);
 }
 
 async function retry(ids) {

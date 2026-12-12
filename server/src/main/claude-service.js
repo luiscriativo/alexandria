@@ -15,9 +15,10 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const claude = require('./shared/claude');
+const review = require('./shared/review');
 const { userError } = require('./shared/errors');
 
-const SETTINGS = ['claudeOn', 'claudeModel', 'claudeInstructions', 'descriptionMax'];
+const SETTINGS = ['claudeOn', 'claudeModel', 'claudeInstructions', 'descriptionMax', 'reviewBatch'];
 const TEST_TIMEOUT_MS = 3 * 60 * 1000;
 /** Outros logins que, se estivessem no ambiente do container, passariam na frente do código da sua conta. */
 const OTHER_LOGINS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'ANTHROPIC_BASE_URL'];
@@ -145,9 +146,13 @@ class ClaudeService extends EventEmitter {
       if (!Number.isFinite(n) || n < 100 || n > 2000) throw userError('O tamanho da sinopse deve ficar entre 100 e 2000 caracteres.', 'INVALID');
       clean.descriptionMax = n;
     }
+    if ('reviewBatch' in patch) clean.reviewBatch = review.cleanBatch(patch.reviewBatch);
     this.settings.set(clean);
     return this.publicState();
   }
+
+  /** Quantas obras a revisão em lote manda ao Claude por vez. */
+  reviewBatch() { try { return review.cleanBatch(this.settings.get('reviewBatch')); } catch { return review.BATCH_DEFAULT; } }
 
   options() {
     return { descriptionMax: this.settings.get('descriptionMax') || 600, instructions: this.settings.get('claudeInstructions') || '' };
@@ -177,11 +182,11 @@ class ClaudeService extends EventEmitter {
   // ── Rodar ────────────────────────────────────────────────────────────────
 
   /** Uma pesquisa: devolve o objeto estruturado (ver shared/claude.js). */
-  run({ prompt, schema, onProgress, signal, timeoutMs }) {
+  run({ prompt, schema, onProgress, onStats, signal, timeoutMs }) {
     this.assertReady();
     return claude.runClaude({
       exe: this.exe(), prompt, model: this.settings.get('claudeModel') || '', workDir: path.join(this.dir, 'trabalho'),
-      onProgress, signal, env: this.env(), loginHint: LOGIN_HINT, noCliMessage: NO_CLI, ...(schema ? { schema } : {}), ...(timeoutMs ? { timeoutMs } : {}),
+      onProgress, onStats, signal, env: this.env(), loginHint: LOGIN_HINT, noCliMessage: NO_CLI, ...(schema ? { schema } : {}), ...(timeoutMs ? { timeoutMs } : {}),
     }).catch((err) => {
       // Login recusado: fica registrado para as Configurações e o Diagnóstico mostrarem
       if (err?.code === 'AUTH') this.settings.set({ claudeTest: { at: new Date().toISOString(), ok: false, search: false, error: err.message } });

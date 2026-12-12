@@ -41,3 +41,26 @@ test('revisão: a marca de revisada e a origem dos campos ficam no catálogo pub
   // Obra antiga, sem o campo: entra como não revisada
   assert.equal(s.saveWork({ kind: 'book', format: 'epub', title: 'Livro' }).claudeReview, null);
 });
+
+test('revisão em lotes: tamanho do lote escolhido, tempo limite e relatório do que mudou', () => {
+  const { cleanBatch, batchTimeout, buildReport, BATCH_MAX } = require('../src/main/review');
+  assert.equal(cleanBatch('25'), 25);
+  for (const bad of [0, -1, BATCH_MAX + 1, 'abc', null]) assert.throws(() => cleanBatch(bad), /de 1 a/);
+  assert.equal(batchTimeout(1), 8 * 60000);
+  assert.equal(batchTimeout(10), 8 * 60000);
+  assert.equal(batchTimeout(30), 23 * 60000, 'lote maior ganha mais tempo');
+  const r = buildReport({ at: '2026-12-12T10:00:00Z', summary: 'ok', stats: { inputTokens: 10 }, applied: 1, titleOf: (id) => `Obra ${id}`,
+    items: [{ id: 'a', confidence: 'alta', note: 'edição de 1975', rows: [{ field: 'publisher' }, { field: 'year' }] }, { id: 'b', confidence: 'baixa', note: '', rows: [] }] });
+  assert.deepEqual([r.count, r.applied, r.stats.inputTokens], [2, 1, 10]);
+  assert.deepEqual(r.items, [{ id: 'a', title: 'Obra a', confidence: 'alta', note: 'edição de 1975', fields: ['publisher', 'year'] }, { id: 'b', title: 'Obra b', confidence: 'baixa', note: '', fields: [] }]);
+});
+
+test('gasto de uma pesquisa: tokens lidos (com o cache), escritos, preço, buscas e modelo', () => {
+  const { usageOf } = require('../src/main/claude');
+  const u = usageOf({ total_cost_usd: 3.15, num_turns: 2, usage: { input_tokens: 2, cache_creation_input_tokens: 196762, cache_read_input_tokens: 1000, output_tokens: 93, server_tool_use: { web_search_requests: 7 } }, modelUsage: { 'claude-x': {} } }, { startedAt: Date.now() - 50, searches: 5, fetches: 2 });
+  assert.deepEqual([u.inputTokens, u.cachedTokens, u.outputTokens, u.costUsd, u.turns, u.searches, u.fetches, u.model], [197764, 1000, 93, 3.15, 2, 7, 2, 'claude-x']);
+  assert.ok(u.durationMs >= 50);
+  // Um Claude Code que não informa nada: zeros, sem quebrar
+  const empty = usageOf({});
+  assert.deepEqual([empty.inputTokens, empty.outputTokens, empty.costUsd, empty.model], [0, 0, null, '']);
+});

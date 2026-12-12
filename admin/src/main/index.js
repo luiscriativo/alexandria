@@ -36,7 +36,7 @@ const core = new AppCore({
   appName: 'Alexandria Admin',
   defaults: {
     theme: 'dark', onlineLookup: true, setupExported: false,
-    claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '',
+    claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '', reviewBatch: review.BATCH_DEFAULT,
   },
   settingsRules: {
     onlineLookup: (v) => !!v,
@@ -48,6 +48,7 @@ const core = new AppCore({
     claudeModel: (v) => String(v || '').trim().slice(0, 60),
     descriptionMax: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 200 || n > 2000) throw new Error('Use um tamanho entre 200 e 2000 caracteres.'); return n; },
     claudeInstructions: (v) => String(v || '').slice(0, 1000),
+    reviewBatch: (v) => review.cleanBatch(v),
   },
   rendererDir: path.join(__dirname, '..', 'renderer'),
   preload: path.join(__dirname, 'preload.js'),
@@ -675,21 +676,23 @@ let workClaudeAc = null;
 // por uma versão anterior (review.json, quando ainda era preciso conferir) é gravado no
 // próximo clique.
 
-const REVIEW_BATCH = 10;
+const reviewBatch = () => { try { return review.cleanBatch(core.settings.get('reviewBatch')); } catch { return review.BATCH_DEFAULT; } };
+const lastReviewFile = () => userDir('review-last.json');
+let lastReview = null; // relatório do último lote: quanto gastou e o que mudou (shared/review.js buildReport)
 const reviewFile = () => userDir('review.json');
 let pendingReview = null; // { at, summary, items: [{ id, confidence, note, rows }] }
 
 function reviewState() {
   const all = works();
   const reviewed = all.filter((w) => w.claudeReview).length;
-  return { total: all.length, reviewed, batch: REVIEW_BATCH, pending: pendingReview };
+  return { total: all.length, reviewed, batch: reviewBatch(), batchMax: review.BATCH_MAX, pending: pendingReview, last: lastReview };
 }
 
 async function runReview() {
   if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
   if (pendingReview) applyReview(null, { all: true }); // lote guardado por uma versão anterior
   const all = works();
-  const targets = review.pickForReview(all, REVIEW_BATCH);
+  const targets = review.pickForReview(all, reviewBatch());
   if (!targets.length) return { ok: true, ...reviewState(), empty: true };
   const drafts = targets.map((w) => ({ name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w }));
   const ids = new Set(targets.map((w) => w.id));
@@ -702,8 +705,14 @@ async function runReview() {
   core.send('busy', { message: `${head}…`, cancel: 'claude' });
   const ac = new AbortController();
   workClaudeAc = ac;
+  let stats = null;
   try {
-    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, onProgress: (text) => core.send('busy', { message: `${head} · ${text}`, cancel: 'claude' }) });
+    const raw = await claude.runClaude({
+      exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, timeoutMs: review.batchTimeout(targets.length),
+      onStats: (s) => { stats = s; },
+      // Na tela de espera: quantas buscas e páginas até agora, e o que ele está fazendo
+      onProgress: (text, n) => core.send('busy', { message: `${head} · ${plural(n?.searches || 0, 'busca', 'buscas')}, ${plural(n?.fetches || 0, 'página lida', 'páginas lidas')} · ${text}`, cancel: 'claude' }),
+    });
     const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
     const items = targets.map((w, i) => {
       const data = sug.works.get(`W${i + 1}`);
@@ -712,8 +721,11 @@ async function runReview() {
     });
     pendingReview = { at: new Date().toISOString(), summary: sug.summary, items };
     // Tudo o que o Claude achou entra na ficha, sem passar por uma janela de conferência
+    const titles = new Map(targets.map((w) => [w.id, displayTitle(w)]));
     const done = applyReview(null, { all: true });
-    return { ...done, count: items.length, summary: sug.summary };
+    lastReview = review.buildReport({ at: new Date().toISOString(), summary: sug.summary, stats, items, titleOf: (id) => titles.get(id) || '', applied: done.applied });
+    writeJsonAtomic(lastReviewFile(), lastReview);
+    return { ...done, last: lastReview, count: items.length, summary: sug.summary };
   } finally {
     workClaudeAc = null;
     core.send('busy', null);
@@ -859,6 +871,8 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = 'dark';
   const ud = app.getPath('userData');
   sources = readJson(path.join(ud, 'sources.json'), {});
+  lastReview = readJson(path.join(ud, 'review-last.json'), null);
+  if (!Array.isArray(lastReview?.items)) lastReview = null;
   pendingReview = readJson(path.join(ud, 'review.json'), null);
   if (!Array.isArray(pendingReview?.items)) pendingReview = null;
   store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), writer: `Alexandria Admin · ${os.hostname()}` });

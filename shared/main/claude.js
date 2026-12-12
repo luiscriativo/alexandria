@@ -136,12 +136,17 @@ const isAuthError = (msg) => /log ?in|authenticat|unauthori[sz]ed|credential|api
  * Roda o Claude e devolve o objeto estruturado. onProgress(texto) recebe "Pesquisando: …".
  * Lança ClaudeError com mensagem amigável; AbortError se cancelado.
  *
+ * onStats(gasto) recebe, no fim, quanto a pesquisa gastou (ver usageOf) — também quando ela falha
+ * depois de o Claude ter respondido.
+ *
  * No servidor: `env` leva o login (token) só para este processo, e `loginHint` / `noCliMessage`
  * trocam as orientações de "abra um terminal" pelas da tela de Configurações.
  */
-function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgress, signal, timeoutMs = TIMEOUT_MS, env = null, loginHint = LOGIN_HINT, noCliMessage = NO_CLI }) {
+function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgress, onStats, signal, timeoutMs = TIMEOUT_MS, env = null, loginHint = LOGIN_HINT, noCliMessage = NO_CLI }) {
   return new Promise((resolve, reject) => {
     if (!exe) { reject(new ClaudeError(noCliMessage, 'NO_CLI')); return; }
+    const startedAt = Date.now();
+    const tools = { searches: 0, fetches: 0 };
     fs.mkdirSync(workDir, { recursive: true });
     const args = ['-p', '--output-format', 'stream-json', '--verbose',
       '--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch',
@@ -172,7 +177,10 @@ function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgre
         try { ev = JSON.parse(line); } catch { continue; }
         if (ev.type === 'assistant') {
           for (const c of ev.message?.content || []) {
-            if (c.type === 'tool_use') { const t = describeTool(c.name, c.input); if (t) onProgress?.(t); }
+            if (c.type !== 'tool_use') continue;
+            if (c.name === 'WebSearch') tools.searches++; else if (c.name === 'WebFetch') tools.fetches++;
+            const t = describeTool(c.name, c.input);
+            if (t) onProgress?.(t, { ...tools });
           }
         } else if (ev.type === 'result') result = ev;
       }
@@ -183,6 +191,7 @@ function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgre
     child.stdin.end(prompt, 'utf8');
     child.on('error', (err) => finish(() => reject(new ClaudeError(`Não foi possível iniciar o Claude: ${err.message}`, 'SPAWN'))));
     child.on('close', (code) => finish(() => {
+      if (result) { try { onStats?.(usageOf(result, { startedAt, ...tools })); } catch { /* quem ouve é que trata */ } }
       if (signal?.aborted) { reject(Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' })); return; }
       if (!result) {
         if (timedOut) { reject(new ClaudeError(`O Claude demorou mais de ${Math.round(timeoutMs / 60000)} minutos e foi interrompido.`, 'TIMEOUT')); return; }
@@ -205,6 +214,30 @@ function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgre
       resolve(data);
     }));
   });
+}
+
+/**
+ * Quanto uma pesquisa gastou, pelo que o Claude Code informa no fim ("result"):
+ *  - inputTokens: tudo o que o Claude leu (o pedido, as páginas, e o contexto do próprio Claude
+ *    Code, que vai em toda conversa); cachedTokens: a parte disso que veio do cache (mais barata).
+ *  - outputTokens: o que ele escreveu.
+ *  - costUsd: o preço de tabela da API para esse uso. Com o login de um plano (Pro, Max…) não é
+ *    cobrado à parte: sai da cota do plano.
+ */
+function usageOf(result, { startedAt = Date.now(), searches = 0, fetches = 0 } = {}) {
+  const u = result?.usage || {};
+  const n = (v) => (Number.isFinite(v) ? v : 0);
+  return {
+    inputTokens: n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens),
+    cachedTokens: n(u.cache_read_input_tokens),
+    outputTokens: n(u.output_tokens),
+    costUsd: Number.isFinite(result?.total_cost_usd) ? result.total_cost_usd : null,
+    turns: n(result?.num_turns),
+    durationMs: Date.now() - startedAt,
+    searches: Math.max(searches, n(u.server_tool_use?.web_search_requests)),
+    fetches: Math.max(fetches, n(u.server_tool_use?.web_fetch_requests)),
+    model: Object.keys(result?.modelUsage || {})[0] || '',
+  };
 }
 
 /** Limpa a resposta (tipos, tamanhos, URLs) antes de usar. Devolve { works: Map(ref → dados), seriesNotes, summary }. */
@@ -283,4 +316,4 @@ function cleanCoverAnswer(data) {
   return { images, pages, summary: t(data?.summary, 600) };
 }
 
-module.exports = { SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, cleanSuggestion, ClaudeError, killTree, isAuthError };
+module.exports = { SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };

@@ -50,7 +50,7 @@ function fakeClaude(mode = {}) {
         const refs = [...input.matchAll(/^(W\\d+) · arquivo "([^"]*)"/gm)];
         out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', input: { query: 'busca de teste' } }] } });
         const works = refs.map(([, ref, name]) => ({ ref, ...mode.base, ...((mode.byName || {})[name] || {}) })).filter((w) => !w.skip);
-        out({ type: 'result', is_error: false, structured_output: { works, seriesNotes: mode.seriesNotes || [], summary: mode.summary || 'Encontrei tudo.' } });
+        out({ type: 'result', is_error: false, num_turns: 4, total_cost_usd: 0.42, usage: { input_tokens: 100, cache_creation_input_tokens: 20000, cache_read_input_tokens: 5000, output_tokens: 900 }, modelUsage: { 'claude-teste': {} }, structured_output: { works, seriesNotes: mode.seriesNotes || [], summary: mode.summary || 'Encontrei tudo.' } });
       };
       if (mode.mode === 'slow') setTimeout(run, mode.delay || 60000); else run();
     });
@@ -305,11 +305,23 @@ test('revisão do acervo em lotes: tudo o que o Claude achou é gravado direto, 
   s.core.on('event', (channel, data) => events.push({ channel, data }));
 
   let st = await s.rpc('review:state');
-  assert.deepEqual([st.ok, st.total, st.reviewed, st.batch, st.pending], [true, total, 0, REVIEW_BATCH, null]);
+  assert.deepEqual([st.ok, st.total, st.reviewed, st.batch, st.pending, st.last], [true, total, 0, REVIEW_BATCH, null, null]);
+  // O tamanho do lote é seu: fora da faixa é recusado, e o escolhido vale para o próximo lote
+  assert.equal((await s.rpc('claude:settings', { reviewBatch: 0 })).ok, false);
+  assert.equal((await s.rpc('claude:settings', { reviewBatch: 3 })).reviewBatch, 3);
+  assert.equal((await s.rpc('review:state')).batch, 3);
+  await s.rpc('claude:settings', { reviewBatch: REVIEW_BATCH });
   st = await s.rpc('review:run');
   assert.match(s.fake.calls().at(-1).prompt, new RegExp(`W${REVIEW_BATCH} · arquivo`));
   // Nada fica esperando conferência: o lote inteiro já está nas fichas
   assert.deepEqual([st.ok, st.count, st.applied, st.reviewed, st.pending, st.summary, 'saved' in st], [true, REVIEW_BATCH, REVIEW_BATCH, REVIEW_BATCH, null, 'Lote pesquisado.', false]);
+  // O relatório do lote: quanto gastou e o que mudou em cada obra (fica guardado)
+  assert.deepEqual([st.last.count, st.last.applied, st.last.items.length, st.last.summary], [REVIEW_BATCH, REVIEW_BATCH, REVIEW_BATCH, 'Lote pesquisado.']);
+  assert.deepEqual([st.last.stats.inputTokens, st.last.stats.cachedTokens, st.last.stats.outputTokens, st.last.stats.costUsd, st.last.stats.turns, st.last.stats.model], [25100, 5000, 900, 0.42, 4, 'claude-teste']);
+  assert.ok(st.last.stats.durationMs >= 0);
+  const entry = st.last.items.find((x) => x.id !== hand.id);
+  assert.ok(entry.title && entry.fields.includes('publisher') && entry.confidence === 'alta');
+  assert.deepEqual((await s.rpc('review:state')).last.stats.costUsd, 0.42);
   const done = s.core.store.works.filter((w) => w.claudeReview);
   assert.equal(done.length, REVIEW_BATCH);
   const w = done.find((x) => x.id !== hand.id);

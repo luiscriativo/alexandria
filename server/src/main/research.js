@@ -3,8 +3,9 @@
 //
 //  - Uma obra do acervo: a sugestão volta para a tela e você escolhe campo a campo.
 //    (E a capa: o Claude acha imagens na internet, o servidor baixa e você escolhe uma.)
-//  - Revisão do acervo em lotes: as obras com menos dados primeiro; o resultado fica guardado
-//    (sobrevive a fechar a aba e a reiniciar o app) até você aplicar ou descartar.
+//  - Revisão do acervo em lotes (do tamanho que você escolher): as obras com menos dados
+//    primeiro; tudo o que o Claude achar é gravado na ficha, e fica guardado o relatório do
+//    último lote — quanto gastou (tokens, buscas, tempo) e o que mudou em cada obra.
 //
 // Uma pesquisa por vez no servidor inteiro. O andamento vai para todas as abas (aviso
 // "claude:job"), então dá para acompanhar e parar de qualquer navegador.
@@ -21,7 +22,7 @@ const { displayTitle, categories, tagsOf, publishers, seriesList } = require('./
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError } = require('./shared/errors');
 
-const REVIEW_BATCH = 10;
+const REVIEW_BATCH = review.BATCH_DEFAULT;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 class Research extends EventEmitter {
@@ -49,7 +50,7 @@ class Research extends EventEmitter {
 
   publicJob() {
     const j = this.job;
-    return { job: j ? { id: j.id, kind: j.kind, title: j.title, count: j.count, workId: j.workId || null, startedAt: j.startedAt, log: j.log } : null };
+    return { job: j ? { id: j.id, kind: j.kind, title: j.title, count: j.count, workId: j.workId || null, startedAt: j.startedAt, log: j.log, searches: j.searches || 0, fetches: j.fetches || 0 } : null };
   }
 
   _emit() { this.emit('job', this.publicJob()); }
@@ -71,7 +72,7 @@ class Research extends EventEmitter {
     const job = { id: crypto.randomUUID(), kind, title, count, workId, startedAt: Date.now(), log: ['Abrindo o Claude Code…'], ac: new AbortController() };
     this.job = job;
     this._emit();
-    const onProgress = (text) => { job.log = [...job.log.slice(-30), text]; this._emit(); };
+    const onProgress = (text, n) => { job.log = [...job.log.slice(-30), text]; if (n) { job.searches = n.searches; job.fetches = n.fetches; } this._emit(); };
     try {
       return await fn((prompt, opts = {}) => this.claude.run({ prompt, onProgress, signal: job.ac.signal, ...opts }), { signal: job.ac.signal, progress: onProgress });
     } finally {
@@ -131,6 +132,19 @@ class Research extends EventEmitter {
 
   _reviewFile() { return path.join(this.configDir, `revisao-${String(this.store.libraryId).slice(0, 8)}.json`); }
 
+  _lastFile() { return path.join(this.configDir, `revisao-ultima-${String(this.store.libraryId).slice(0, 8)}.json`); }
+
+  /** Relatório do último lote desta biblioteca. */
+  _last() {
+    const id = this.store.libraryId || null;
+    if (this.last === undefined || this.lastFor !== id) {
+      this.lastFor = id;
+      const raw = id ? readJson(this._lastFile(), null) : null;
+      this.last = raw && Array.isArray(raw.items) ? raw : null;
+    }
+    return this.last;
+  }
+
   _pending() {
     const id = this.store.libraryId || null;
     if (this.pending === undefined || this.pendingFor !== id) {
@@ -143,7 +157,7 @@ class Research extends EventEmitter {
 
   reviewState() {
     const all = this.store.works;
-    return { ok: true, total: all.length, reviewed: all.filter((w) => w.claudeReview).length, batch: REVIEW_BATCH, pending: this._pending() };
+    return { ok: true, total: all.length, reviewed: all.filter((w) => w.claudeReview).length, batch: this.claude.reviewBatch(), batchMax: review.BATCH_MAX, pending: this._pending(), last: this._last() };
   }
 
   async runReview() {
@@ -153,12 +167,13 @@ class Research extends EventEmitter {
     // Lote guardado por uma versão anterior (quando ainda era preciso conferir): é gravado agora
     const before = this._pending() ? this.applyReview(null, { all: true }).saved : [];
     const all = this.store.works;
-    const targets = review.pickForReview(all, REVIEW_BATCH);
+    const targets = review.pickForReview(all, this.claude.reviewBatch());
     if (!targets.length) return { ...this.reviewState(), empty: true, saved: before };
     const ids = new Set(targets.map((w) => w.id));
     const others = all.filter((x) => !ids.has(x.id));
     return this._job({ kind: 'review', title: `Revisando ${plural(targets.length, 'obra', 'obras')} do acervo`, count: targets.length }, async (run) => {
-      const sug = this._clean(await run(claude.buildPrompt(targets.map((w) => this._asDraft(w)), this._context(others))));
+      let stats = null;
+      const sug = this._clean(await run(claude.buildPrompt(targets.map((w) => this._asDraft(w)), this._context(others)), { timeoutMs: review.batchTimeout(targets.length), onStats: (s) => { stats = s; } }));
       const items = targets.map((w, i) => {
         const data = sug.works.get(`W${i + 1}`);
         const confidence = data?.confidence || 'baixa';
@@ -167,8 +182,12 @@ class Research extends EventEmitter {
       this.pending = { at: new Date().toISOString(), summary: sug.summary, items };
       this.pendingFor = this.store.libraryId;
       // Tudo o que o Claude achou entra na ficha, sem passar por uma janela de conferência
+      const titles = new Map(targets.map((w) => [w.id, displayTitle(w)]));
       const done = this.applyReview(null, { all: true });
-      return { ...done, saved: [...before, ...done.saved], count: items.length, summary: sug.summary };
+      this.last = review.buildReport({ at: new Date().toISOString(), summary: sug.summary, stats, items, titleOf: (id) => titles.get(id) || '', applied: done.applied });
+      this.lastFor = this.store.libraryId || null;
+      try { writeJsonAtomic(this._lastFile(), this.last); } catch (err) { this.log(`revisão: o relatório do lote não pôde ser gravado: ${friendlyError(err)}`); }
+      return { ...done, last: this.last, saved: [...before, ...done.saved], count: items.length, summary: sug.summary };
     });
   }
 

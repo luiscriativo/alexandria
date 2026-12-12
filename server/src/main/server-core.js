@@ -59,7 +59,7 @@ class ServerCore extends EventEmitter {
     fs.mkdirSync(this.configDir, { recursive: true });
     this.secrets = new SecretBox(path.join(this.configDir, 'chave.bin'));
     this.settings = new SettingsStore(path.join(this.configDir, 'settings.json'), {
-      defaults: { theme: 'system', libraryId: null, timezone: '', apiId: null, channelId: null, channelTitle: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
+      defaults: { theme: 'system', libraryId: null, timezone: '', apiId: null, channelId: null, channelTitle: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, reviewBatch: 10, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
       secretKeys: ['apiHash', 'session', 'claudeToken'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
     });

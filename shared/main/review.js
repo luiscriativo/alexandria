@@ -45,4 +45,30 @@ function reviewRows(work, suggestion, confidence) {
     });
 }
 
-module.exports = { REVIEW_FIELDS, missingScore, pickForReview, reviewRows };
+// ── Tamanho do lote e relatório ──────────────────────────────────────────
+
+const BATCH_DEFAULT = 10;
+const BATCH_MAX = 50;
+
+/** Quantas obras por lote (você escolhe). Valor inválido lança erro com a faixa aceita. */
+function cleanBatch(v) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n < 1 || n > BATCH_MAX) throw Object.assign(new Error(`Escolha de 1 a ${BATCH_MAX} obras por vez.`), { friendly: true, code: 'INVALID' });
+  return n;
+}
+
+/** Tempo limite da pesquisa: 8 minutos até 10 obras, mais 45 s por obra além disso. */
+const batchTimeout = (n) => Math.round((8 + Math.max(0, n - 10) * 0.75) * 60 * 1000);
+
+/**
+ * O que ficou de um lote, para você ver depois: quanto gastou (stats: ver usageOf em claude.js)
+ * e, obra a obra, a confiança, a observação do Claude e os campos que mudaram.
+ */
+function buildReport({ at, summary = '', stats = null, items = [], titleOf = () => '', applied = 0 }) {
+  return {
+    at, summary, stats, count: items.length, applied,
+    items: items.map((it) => ({ id: it.id, title: titleOf(it.id), confidence: it.confidence, note: it.note || '', fields: (it.rows || []).map((r) => r.field) })),
+  };
+}
+
+module.exports = { REVIEW_FIELDS, missingScore, pickForReview, reviewRows, BATCH_DEFAULT, BATCH_MAX, cleanBatch, batchTimeout, buildReport };
