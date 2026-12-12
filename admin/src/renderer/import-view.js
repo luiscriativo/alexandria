@@ -1,5 +1,7 @@
-// Importar: escolher arquivos/pastas, revisar os dados de cada obra (com a busca online e o
-// Claude) e enviar. A lista fica à esquerda; a ficha da obra escolhida, à direita.
+// Importar: escolher arquivos/pastas. O que não depende de uma decisão vai direto para o
+// catálogo e para a fila de envio; na lista fica só o que espera você (repetida para escolher,
+// arquivo com erro, grande demais). A lista fica à esquerda; a ficha da obra escolhida, à direita.
+// Sem o canal aberto nada é enviado sozinho: a lista aparece inteira, com o botão de enviar.
 import { h, clear, icon, button, busyButton, toast, modal, confirmDialog } from './shared/ui.js';
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
@@ -10,7 +12,12 @@ import { metaForm, lookupPanel, lookupPatch } from './form.js';
 let repaint = () => {};
 export function setImportRepaint(fn) { repaint = fn; }
 
-const drafts = () => S.imp?.drafts || [];
+const allDrafts = () => S.imp?.drafts || [];
+/** O que aparece na lista: com o envio direto ligado, só o que espera uma decisão. */
+const drafts = () => (S.imp?.auto ? allDrafts().filter((d) => d.needs) : allDrafts());
+/** Obras lidas que estão a caminho da fila de envio (não aparecem na lista). */
+const onTheWay = () => (S.imp?.auto ? allDrafts().length - drafts().length : 0);
+export const importPending = () => drafts().length;
 const draftById = (id) => drafts().find((d) => d.id === id) || null;
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
 const checkedIds = () => drafts().filter((d) => S.impChecked.has(d.id)).map((d) => d.id);
@@ -178,8 +185,13 @@ function scanStrip() {
   const sc = S.impProgress || S.imp?.scan;
   if (!sc) return null;
   const pct = sc.total ? Math.round((sc.done / sc.total) * 100) : 0;
+  const way = onTheWay();
+  const reading = (sc.done || 0) < (sc.total || 0);
+  const title = sc.stage === 'scanning' ? `Procurando obras… ${plural(sc.found || 0, 'encontrada', 'encontradas')}`
+    : reading ? `Analisando ${Math.min((sc.done || 0) + 1, sc.total || 1)} de ${sc.total}` : `Mandando para a fila de envio… ${plural(way, 'obra', 'obras')}`;
   return h('div.panel.pad.col', { style: { gap: '8px' } },
-    h('div.row', icon('loader', 'spin'), h('b', sc.stage === 'scanning' ? `Procurando obras… ${plural(sc.found || 0, 'encontrada', 'encontradas')}` : `Analisando ${Math.min((sc.done || 0) + 1, sc.total || 1)} de ${sc.total}`), h('span.small.muted.ellipsis.grow', sc.current || '')),
+    h('div.row', icon('loader', 'spin'), h('b', title), h('span.small.muted.ellipsis.grow', reading ? sc.current || '' : ''),
+      way && reading ? h('span.small.faint', `${plural(way, 'obra', 'obras')} a caminho da fila de envio`) : null),
     sc.stage === 'analyzing' ? h('div.progress', h('div', { style: { width: `${pct}%` } })) : h('div.progress.indeterminate', h('div')));
 }
 
@@ -207,7 +219,7 @@ function dropzone() {
     h('div.row', { style: { gap: '8px', justifyContent: 'center' } },
       button('Escolher arquivos', { kind: 'primary', iconName: 'file-in', onClick: pickFiles }),
       button('Escolher pasta', { iconName: 'folder-open', onClick: pickFolder })),
-    h('p.small.faint', 'Os dados vêm do nome do arquivo e de dentro dele (ComicInfo.xml, EPUB, PDF). Depois dá para completar com o Google Books, a Open Library ou o Claude.'));
+    h('p.small.faint', 'Cada obra vai direto para a fila de envio com os dados do nome do arquivo e de dentro dele (ComicInfo.xml, EPUB, PDF). Só fica aqui o que precisar de uma decisão sua, como uma obra repetida. Depois dá para completar a ficha no Acervo.'));
 }
 
 function bulkDialog(ids) {
@@ -289,7 +301,7 @@ export function importView() {
     el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); addPaths(filesFromDrop(e)); });
     return el;
   };
-  if (!list.length && !S.imp?.scan) {
+  if (!list.length && !S.imp?.scan && !onTheWay()) {
     return {
       chips: [h('span.chip', (S.catalog?.works || []).length ? 'nada na importação' : 'acervo vazio')],
       actions: [],
@@ -302,18 +314,23 @@ export function importView() {
   const ready = readyOf(list.filter((d) => target.includes(d.id)));
   const allOn = checked.length > 0 && checked.length === list.length;
   const totalSize = list.reduce((n, d) => n + (d.size || 0), 0);
+  const auto = !!S.imp?.auto;
   const body = dropTarget(h('div.import-list',
     scanStrip(),
+    auto ? h('div.small.faint', list.length
+      ? 'O que não depende de você já foi para a fila de envio. Aqui fica só o que espera uma decisão sua.'
+      : 'Nada espera você até agora: o que é lido vai direto para a fila de envio.') : null,
+    !list.length ? null : [
     h('div.row.list-tools',
       h(`button.ck${allOn ? '.on' : ''}`, { title: allOn ? 'Desmarcar todas' : 'Marcar todas', onclick: () => { if (allOn) S.impChecked.clear(); else list.forEach((d) => S.impChecked.add(d.id)); repaint(); } }, allOn ? icon('check') : null),
       h('span.small.muted', checked.length ? `${checked.length} marcada(s)` : 'Marque para editar várias de uma vez'),
       checked.length > 1 ? button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkDialog(checked) }) : null,
       checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'trash', onClick: () => apply(api.importer.remove(checked)) }) : null,
       h('span.spacer'), h('span.small.faint', 'Arraste mais arquivos para cá')),
-    h('div.items', list.map(row)),
+    h('div.items', list.map(row))],
     S.imp?.skipped?.length ? skippedPanel() : null));
   return {
-    chips: [h('span.chip', plural(list.length, 'obra', 'obras'))],
+    chips: [h('span.chip', auto ? (list.length ? plural(list.length, 'obra espera você', 'obras esperam você') : 'nada esperando você') : plural(list.length, 'obra', 'obras'))],
     actions: [
       button('Arquivos', { size: 'small', iconName: 'file-in', onClick: pickFiles, title: 'Acrescentar arquivos' }),
       button('Pasta', { size: 'small', iconName: 'folder-open', onClick: pickFolder, title: 'Acrescentar uma pasta' }),
@@ -327,7 +344,7 @@ export function importView() {
         if (!(await confirmDialog({ title: 'Descartar a importação?', message: 'A lista e o que você editou aqui são descartados. Os arquivos originais não são tocados.', confirmLabel: 'Descartar', danger: true }))) return;
         await api.importer.clear(); S.imp = null; S.impChecked.clear(); S.impSelected = null; repaint();
       } }),
-      busyButton(sendLabel(ready), { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || !!S.imp?.scan }, () => commit(checked))),
+      busyButton(sendLabel(ready), { kind: 'primary', iconName: 'cloud-upload', disabled: !ready.length || (!auto && !!S.imp?.scan) }, () => commit(checked))),
   };
 }
 

@@ -324,7 +324,12 @@ class ServerCore extends EventEmitter {
       return { ok: true, ...(await this.picks.fromFiles([{ file: d.path, format: d.format, folder: !!d.folder }])) };
     });
     this.handle('import:discard', (ids) => inbox.discard(Array.isArray(ids) ? ids : [ids]));
-    this.handle('import:resolve', async (id, resolution) => ({ ok: true, state: await inbox.resolve(id, resolution) }));
+    // Escolhido o que fazer com a repetida, ela não espera mais nada: é guardada na hora
+    this.handle('import:resolve', async (id, resolution) => {
+      await inbox.resolve(id, resolution);
+      const auto = await inbox.autoNow();
+      return { ok: true, state: inbox.publicState(), auto };
+    });
     this.handle('import:commit', (ids) => inbox.commit(ids));
 
     // Claude: o login da sua conta e a pesquisa dos dados das obras

@@ -171,18 +171,39 @@ const { workFromDraft } = wm;
 let session = null;
 
 function newSession() {
-  session = { id: crypto.randomUUID(), drafts: [], skipped: [], scan: null, ac: new AbortController(), edited: new Map() };
+  session = {
+    id: crypto.randomUUID(), drafts: [], skipped: [], scan: null, ac: new AbortController(), edited: new Map(),
+    todo: [],              // arquivos achados que ainda vão ser lidos
+    running: false,        // há uma leitura em andamento (os novos arquivos entram na mesma fila)
+    recent: new Set(),     // obras criadas nesta importação (para o melhor formato virar o principal)
+    sent: newTally(),      // o que foi direto para a fila de envio desde a última vez que avisei
+    autoOff: false,        // o envio direto falhou: a lista aparece inteira, com o botão de enviar
+  };
   return session;
+}
+
+const newTally = () => ({ works: 0, extras: 0, replaced: 0, same: 0 });
+
+/** Dá para enviar agora sem perguntar nada? (canal aberto, catálogo carregado e sem conflito) */
+const canAuto = () => !!(core.telegram.channel && store?.catalog && !store.publicStatus().conflict);
+
+/** O que entra sozinho e o que espera você (shared/duplicates.js), com o limite do Telegram. */
+function planOf(s, dups) {
+  const limit = uploadLimit(isPremium());
+  return duplicates.autoPlan(s.drafts, dups, { blocked: (d) => (!d.pack && d.size > limit ? 'big' : null) });
 }
 
 function publicState() {
   if (!session) return null;
   const dups = duplicates.findDuplicates(session.drafts, works());
+  const { pending } = planOf(session, dups);
   return {
     id: session.id,
     scan: session.scan,
     skipped: session.skipped.slice(0, 200),
-    drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
+    // auto: o que não tem "needs" está a caminho da fila de envio e não precisa aparecer na lista
+    auto: canAuto() && !session.autoOff,
+    drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, needs: pending.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
   };
 }
 
@@ -211,6 +232,8 @@ function resolveDuplicate(id, resolution) {
   } else d.resolution = resolution;
   if (!s.drafts.length && !s.scan) session = null;
   cleanCovers();
+  // Escolhido o que fazer, a obra não espera mais nada: vai para a fila
+  if (session) autoSend(session);
   return publicState();
 }
 
@@ -229,33 +252,99 @@ function draftById(id) {
 
 const saveCover = (input) => covers.prepareImage(input, coverDir(), imaging, { source: 'arquivo' });
 
-/** Acrescenta arquivos/pastas à importação: acha as obras e analisa uma a uma (a lista vai aparecendo). */
+/**
+ * Acrescenta arquivos/pastas à importação: acha as obras e lê uma a uma. Cada obra lida que não
+ * depende de uma decisão sua vai na hora para o catálogo e para a fila de envio; na lista fica
+ * só o que espera você (repetida para escolher, arquivo com erro, grande demais). Dá para
+ * acrescentar mais arquivos enquanto os anteriores ainda estão sendo lidos ou enviados: entram
+ * na mesma fila, e o que for igual ao que já foi é reconhecido pelo catálogo.
+ */
 async function addToImport(paths) {
   const s = session || newSession();
   const list = (paths || []).filter((p) => typeof p === 'string' && p);
   if (!list.length) return publicState();
   core.settings.set({ lastFolder: path.dirname(list[0]) });
-  s.scan = { stage: 'scanning', found: 0, scanned: 0, done: 0, total: 0 };
+  s.autoOff = false;
+  const before = s.scan || { done: 0, total: 0 };
+  s.scan = { ...before, stage: 'scanning', found: 0, scanned: 0 };
   sendState();
   const { entries, skipped } = importer.scanPaths(list, { signal: s.ac.signal, onProgress: (p) => { s.scan = { ...s.scan, ...p }; core.send('import:progress', s.scan); } });
   s.skipped.push(...skipped.map((x) => ({ ...x, name: path.basename(x.path) })));
-  const known = new Set(s.drafts.map((d) => path.resolve(d.path).toLowerCase()));
-  const fresh = entries.filter((e) => !known.has(path.resolve(e.path).toLowerCase()));
-  s.scan = { stage: 'analyzing', found: entries.length, done: 0, total: fresh.length };
+  const key = (p) => path.resolve(p).toLowerCase();
+  const known = new Set([...s.drafts.map((d) => key(d.path)), ...s.todo.map((e) => key(e.path))]);
+  const fresh = entries.filter((e) => !known.has(key(e.path)));
+  s.todo.push(...fresh);
+  s.scan = { stage: 'analyzing', found: entries.length, done: before.done, total: before.total + fresh.length };
   sendState();
-  for (const e of fresh) {
-    if (session !== s) return null;
-    core.send('import:progress', { ...s.scan, current: e.name });
-    const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal });
-    if (session !== s) return null;
-    fitToCatalog(d);
-    s.drafts.push(d);
-    s.scan = { ...s.scan, done: s.scan.done + 1 };
-    sendState();
+  if (s.running) return publicState(); // a leitura em andamento chega nestes também
+  s.running = true;
+  try {
+    while (s.todo.length) {
+      if (session !== s) return null;
+      const e = s.todo.shift();
+      core.send('import:progress', { ...s.scan, current: e.name });
+      const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal });
+      if (session !== s) return null;
+      fitToCatalog(d);
+      s.drafts.push(d);
+      s.scan = { ...s.scan, done: s.scan.done + 1 };
+      sendState();
+      autoSend(s);
+    }
+    await commitChain; // o que foi lido por último ainda pode estar entrando no catálogo
+  } finally {
+    s.running = false;
   }
+  if (session !== s) return null;
   s.scan = null;
+  reportAuto(s);
+  if (!s.drafts.length) session = null;
+  cleanCovers();
   sendState();
   return publicState();
+}
+
+// Cadastrar mexe na lista e espera o Telegram (as capas): um por vez, seja o envio direto, seja o botão
+let commitChain = Promise.resolve();
+function serial(fn) {
+  const run = commitChain.then(fn);
+  commitChain = run.then(() => {}, () => {});
+  return run;
+}
+
+/** Envio direto: manda para o catálogo e para a fila tudo o que não espera uma decisão. */
+function autoSend(s) {
+  serial(async () => {
+    if (session !== s || s.autoOff || !canAuto()) return;
+    let dups = duplicates.findDuplicates(s.drafts, works());
+    if (duplicates.preferBetterFormat(s.drafts, dups, works(), s.recent)) dups = duplicates.findDuplicates(s.drafts, works());
+    const { ids } = planOf(s, dups);
+    if (!ids.length) return;
+    try {
+      const r = await commitImport(ids, { auto: true });
+      s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same;
+    } catch (err) {
+      // Não deu (sem conexão, catálogo em conflito…): a lista aparece inteira e o botão de enviar continua lá
+      s.autoOff = true;
+      core.toast('error', `Não foi possível enviar direto: ${friendlyError(err)} As obras ficaram na lista de Importar.`);
+      if (session === s) sendState();
+    }
+  }).catch(() => {});
+}
+
+/** Avisa o que foi direto para a fila e o que ficou esperando. */
+function reportAuto(s) {
+  const t = s.sent;
+  s.sent = newTally();
+  const parts = [
+    t.works ? plural(t.works, 'obra foi', 'obras foram') + ' direto para a fila de envio' : '',
+    t.extras ? plural(t.extras, 'formato novo entrou', 'formatos novos entraram') + ' em obras que já existem' : '',
+    t.replaced ? plural(t.replaced, 'arquivo trocado', 'arquivos trocados') : '',
+    t.same ? plural(t.same, 'arquivo já estava', 'arquivos já estavam') + ` no acervo e ${t.same === 1 ? 'ficou' : 'ficaram'} de fora` : '',
+  ].filter(Boolean);
+  const left = session === s && !s.autoOff ? planOf(s, duplicates.findDuplicates(s.drafts, works())).pending.size : 0;
+  if (left) parts.push(`${plural(left, 'espera', 'esperam')} você em Importar`);
+  if (parts.length) core.toast(left ? 'warn' : 'success', `${parts.join('; ')}.`);
 }
 
 function clearImport() {
@@ -311,8 +400,12 @@ async function coverFrom(source) {
   return covers.prepareImage(file, coverDir(), imaging);
 }
 
-/** As obras escolhidas viram obras no catálogo + fila de envio dos arquivos. */
-async function commitImport(ids) {
+/**
+ * As obras escolhidas viram obras no catálogo + fila de envio dos arquivos. auto: chamado pelo
+ * envio direto (sem a tela de "aguarde": a leitura dos outros arquivos continua).
+ */
+async function commitImport(ids, { auto = false } = {}) {
+  const busy = (b) => { if (!auto) core.send('busy', b); };
   const s = requireSession();
   const chosen = s.drafts.filter((d) => (!ids?.length || ids.includes(d.id)));
   const ready = chosen.filter((d) => !d.error && d.format);
@@ -338,7 +431,7 @@ async function commitImport(ids) {
   if (!go.length && !extras.length) {
     if (same.length && !tooBig.length) {
       s.drafts = s.drafts.filter((d) => !same.includes(d));
-      if (!s.drafts.length) session = null;
+      if (!s.drafts.length && !s.scan) session = null;
       sendState();
       return { ok: true, works: 0, extras: 0, replaced: 0, same: same.length, skipped: [], waiting: [] };
     }
@@ -348,7 +441,7 @@ async function commitImport(ids) {
   try {
     const items = [];
     for (const [i, d] of go.entries()) {
-      core.send('busy', { message: `Enviando as capas… ${i + 1} de ${go.length}` });
+      busy({ message: `Enviando as capas… ${i + 1} de ${go.length}` });
       const w = workFromDraft(d);
       if (d.cover?.file && fs.existsSync(d.cover.file)) {
         const ref = await core.telegram.sendPhoto(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`);
@@ -356,8 +449,9 @@ async function commitImport(ids) {
       }
       items.push({ d, w });
     }
-    core.send('busy', { message: 'Salvando no catálogo…' });
+    busy({ message: 'Salvando no catálogo…' });
     const saved = items.length ? store.saveWorks(items.map((x) => x.w)) : [];
+    for (const w of saved) s.recent.add(w.id);
     const jobs = saved.map((w, i) => {
       const d = items[i].d;
       sources[w.id] = { path: d.path, pack: !!d.pack };
@@ -382,7 +476,8 @@ async function commitImport(ids) {
     queue.add(jobs);
     const sent = new Set([...go, ...extras, ...same].map((d) => d.id));
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
-    if (!s.drafts.length) { session = null; cleanCovers(); } else cleanCovers();
+    if (!s.drafts.length && !s.scan) session = null;
+    cleanCovers();
     sendState();
     return {
       ok: true, works: saved.length, same: same.length,
@@ -390,7 +485,7 @@ async function commitImport(ids) {
       skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`), waiting: waiting.map((d) => d.name),
     };
   } finally {
-    core.send('busy', null);
+    busy(null);
   }
 }
 
@@ -641,7 +736,7 @@ function registerIpc() {
     return { ok: true, state: publicState() };
   });
   handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
-  handle('import:commit', (ids) => commitImport(ids));
+  handle('import:commit', (ids) => serial(() => commitImport(ids)));
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 
   handle('meta:lookup', (query) => lookup(query));
@@ -730,6 +825,8 @@ app.whenReady().then(async () => {
   core.on('channel-ready', async () => {
     await store.load();
     queue.setPaused(false);
+    // O canal abriu com obras já lidas na importação: as que não esperam nada vão agora
+    if (session) { session.autoOff = false; autoSend(session); sendState(); }
   });
   core.on('channel-changed', () => { queue.setPaused(true); store.reset(); });
   core.on('logged-out', () => { queue.setPaused(true); store.reset(); });

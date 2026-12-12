@@ -1,5 +1,5 @@
-// Telas de cadastro do servidor: Acervo (o que já está guardado no HD) e Importar (o que está
-// na pasta entrada, esperando a sua conferência). A lista fica à esquerda e a ficha da obra
+// Telas de cadastro do servidor: Acervo (o que já está guardado no HD) e Importar (o que chegou
+// à pasta entrada e espera uma decisão sua; o resto é guardado no acervo assim que é lido). A lista fica à esquerda e a ficha da obra
 // escolhida, à direita — o mesmo desenho do Admin, com a mesma ficha (shared/meta-form.js).
 import { api } from './api.js';
 import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, lazyFill } from './shared/ui.js';
@@ -234,7 +234,7 @@ export function libraryView() {
     body = emptyState('send', 'Nada só no Telegram', 'Tudo o que está no canal também está no HD.');
   } else if (!C.works.length && !remote) {
     body = emptyState('library', 'O acervo está vazio',
-      ok ? 'Abra Importar e arraste os arquivos para a página (ou coloque-os na pasta entrada da biblioteca): o Alexandria monta a ficha de cada obra para você conferir e guardar.' : 'Ligue a biblioteca no Painel para começar a cadastrar.',
+      ok ? 'Abra Importar e arraste os arquivos para a página (ou coloque-os na pasta entrada da biblioteca): o Alexandria monta a ficha de cada obra e guarda no acervo; só o que precisar de uma decisão sua espera em Importar.' : 'Ligue a biblioteca no Painel para começar a cadastrar.',
       ok ? button('Ir para Importar', { kind: 'primary', iconName: 'file-in', onClick: () => host.go('import') }) : button('Abrir o Painel', { kind: 'primary', onClick: () => host.go('home') }));
   } else if (!list.length) {
     body = h('div.empty-line', icon('search'), 'Nenhuma obra com essa busca.');
@@ -421,11 +421,27 @@ function statusOf(d) {
   return h('span.badge.outline', 'pronta');
 }
 
+/**
+ * Resultado do "guardar direto": o que entrou no acervo sem passar pela lista. left: quantas
+ * obras ficaram esperando uma decisão. Devolve true se avisou alguma coisa.
+ */
+function autoToast(a, left = 0) {
+  if (!a) return false;
+  const done = [a.saved && `${plural(a.saved, 'obra guardada', 'obras guardadas')} no acervo`, a.linked && `${plural(a.linked, 'obra ligada', 'obras ligadas')} à que já está no Telegram`, a.extras && `${plural(a.extras, 'formato juntado', 'formatos juntados')} a obras que já existiam`, a.replaced && `${plural(a.replaced, 'arquivo trocado', 'arquivos trocados')}`].filter(Boolean);
+  if (left) done.push(`${plural(left, 'espera', 'esperam')} a sua decisão aqui`);
+  if (done.length) toast(left ? 'warn' : 'success', `${done.join('; ')}.`);
+  if (a.same) toast('info', `${plural(a.same, 'arquivo já estava', 'arquivos já estavam')} no acervo: ${a.same === 1 ? 'foi' : 'foram'} para a lixeira da biblioteca (30 dias).`);
+  if (a.failed?.length) toast('error', `${plural(a.failed.length, 'arquivo não pôde', 'arquivos não puderam')} ser guardado${a.failed.length === 1 ? '' : 's'}: ${a.failed[0].error}`);
+  if (a.error) toast('error', `Parei de guardar direto no acervo: ${a.error}`);
+  return !!(done.length || a.same || a.failed?.length || a.error);
+}
+
 /** Devolve true se a escolha foi aplicada. */
 async function resolve(id, resolution) {
   const r = await api.importer.resolve(id, resolution);
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível aplicar a escolha.'); return false; }
   setImportState(r.state);
+  autoToast(r.auto);
   host.repaint({ keepScroll: true });
   return true;
 }
@@ -567,7 +583,7 @@ function appendRow(d) {
   if (!items) { host.repaint({ keepPanel: true }); return; }
   items.append(row(d));
   const chip = document.querySelector('.cat-head .chip');
-  if (chip) chip.textContent = plural(importCount(), 'obra na lista', 'obras na lista');
+  if (chip) chip.textContent = plural(importCount(), 'obra espera você', 'obras esperam você');
 }
 
 function refreshRow(id) {
@@ -578,7 +594,7 @@ function refreshRow(id) {
   if (d && t && C.impSelected === id) t.textContent = displayTitle(asWork(d));
 }
 
-const STAGE = { scanning: 'Procurando arquivos na pasta entrada…', analyzing: 'Lendo', saving: 'Guardando no acervo' };
+const STAGE = { scanning: 'Procurando arquivos na pasta entrada…', analyzing: 'Lendo e guardando no acervo', saving: 'Guardando no acervo' };
 
 function progressEl() {
   const u = C.upload;
@@ -607,7 +623,8 @@ async function scan(opts) {
   if (!r?.ok) { toast('error', r?.error || 'Não foi possível procurar na pasta entrada.'); return; }
   setImportState(r.state);
   host.repaint({ keepScroll: true });
-  if (!r.state.drafts.length && !r.state.waiting) toast('info', 'Nada novo na pasta entrada.');
+  const told = autoToast(r.state.auto, r.state.drafts.length);
+  if (!told && !r.state.drafts.length && !r.state.waiting) toast('info', 'Nada novo na pasta entrada.');
 }
 
 async function commit(ids) {
@@ -759,7 +776,7 @@ export function importView() {
     body = h('div.import-empty',
       h('div.dropzone', icon('file-in'),
         h('h2', 'Arraste as obras para cá'),
-        h('p.muted', 'Arquivos ou pastas inteiras do seu computador. Eles são enviados para a pasta entrada da biblioteca e o Alexandria monta a ficha de cada obra para você conferir.'),
+        h('p.muted', 'Arquivos ou pastas inteiras do seu computador. Eles são enviados para a pasta entrada da biblioteca; o Alexandria monta a ficha de cada obra e já guarda no acervo. Aqui fica só o que precisar de uma decisão sua, como uma obra repetida.'),
         h('div.row', sendButtons()),
         h('p.small.faint', 'Aceita CBZ, CBR, CB7, CBT, PDF, EPUB, MOBI, AZW3 e FB2. Uma pasta só com imagens vira uma HQ.')),
       h('div.card.import-how',
@@ -772,7 +789,7 @@ export function importView() {
     body = h('div.import-list',
       h('div.toolbar-row',
         h(`button.ck${allOn ? '.on' : ''}`, { type: 'button', title: allOn ? 'Desmarcar todas' : 'Marcar todas', onclick: () => { if (allOn) C.impChecked.clear(); else drafts.forEach((d) => C.impChecked.add(d.id)); host.repaint({ keepPanel: true, keepScroll: true }); } }, allOn ? icon('check') : null),
-        h('span.small.muted', checked.length ? `${plural(checked.length, 'marcada', 'marcadas')}` : 'Marque para escolher, ou guarde todas'),
+        h('span.small.muted', checked.length ? `${plural(checked.length, 'marcada', 'marcadas')}` : 'O resto já foi para o acervo. Estas esperam você'),
         h('span.spacer'),
         checked.length ? button('Editar', { size: 'small', iconName: 'edit', title: 'Mudar série, editora, gênero… de todas as marcadas', onClick: () => bulkEditDrafts(checked.map((d) => d.id)) }) : null,
         checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'x', title: 'O arquivo continua na pasta entrada; só deixa de aparecer aqui', onClick: async () => {
@@ -786,7 +803,7 @@ export function importView() {
 
   return makeDropTarget(h('div.cat-page.import-page',
     h('header.cat-head',
-      h('h1', 'Importar'), h('span.chip', plural(drafts.length, 'obra na lista', 'obras na lista')),
+      h('h1', 'Importar'), h('span.chip', drafts.length ? plural(drafts.length, 'obra espera você', 'obras esperam você') : 'nada esperando você'),
       h('span.spacer'),
       st?.ignored ? button(`Mostrar ${plural(st.ignored, 'tirada', 'tiradas')} da lista`, { size: 'small', kind: 'ghost', onClick: () => scan({ includeIgnored: true }) }) : null,
       drafts.length ? sendButtons() : null,

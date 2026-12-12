@@ -2,8 +2,10 @@
 //
 // No desktop você arrasta os arquivos para a janela. Aqui os arquivos chegam pela rede (ou
 // pelo navegador) à pasta entrada/; o servidor acha as obras, monta a ficha e a capa de cada
-// uma (o mesmo importador do Admin) e deixa a lista pronta para você conferir. "Guardar no
-// acervo" MOVE cada arquivo para a pasta da obra — dentro do mesmo HD, instantâneo.
+// uma (o mesmo importador do Admin) e GUARDA NO ACERVO, na hora, o que não depende de você:
+// cada arquivo é MOVIDO para a pasta da obra — dentro do mesmo HD, instantâneo. Na lista fica
+// só o que espera uma decisão (obra repetida para escolher, arquivo que não pôde ser lido ou
+// guardado); para esses, "Guardar no acervo" continua sendo um botão.
 //
 //  - Arquivo que ainda está sendo copiado (mudou há poucos segundos) espera a próxima busca.
 //  - A lista vive no servidor e fica gravada: fechar a aba ou reiniciar o app não a perde.
@@ -39,15 +41,18 @@ class Inbox extends EventEmitter {
    * @param {object} o.imaging
    * @param {string} o.configDir
    * @param {number} [o.settleMs]   tempo sem mudar para um arquivo ser considerado completo
+   * @param {boolean} [o.auto]      guardar direto no acervo o que não espera uma decisão
    * @param {(msg: string) => void} [o.log]
    */
-  constructor({ library, store, imaging, configDir, settleMs = 15000, log = () => {} }) {
+  constructor({ library, store, imaging, configDir, settleMs = 15000, auto = true, log = () => {} }) {
     super();
     this.library = library;
     this.store = store;
     this.imaging = imaging;
     this.configDir = configDir;
     this.settleMs = settleMs;
+    this.auto = auto;
+    this.recent = new Set(); // obras criadas na busca em andamento (para o melhor formato virar o principal)
     this.log = log;
     this.drafts = [];
     this.skipped = [];
@@ -211,6 +216,7 @@ class Inbox extends EventEmitter {
       if (includeIgnored) this.ignored.clear();
       const ac = new AbortController();
       this.ac = ac;
+      const tally = newTally();
       try {
         this._setProgress({ stage: 'scanning', done: 0, total: 0, current: '' });
         const { entries, skipped } = importer.scanPaths([this.dir], { signal: ac.signal });
@@ -234,6 +240,9 @@ class Inbox extends EventEmitter {
         const have = new Set(this.drafts.map((d) => d.key));
         const fresh = [...current].filter(([k]) => !have.has(k) && !this.ignored.has(k));
         if (before !== this.drafts.length || fresh.length) this._emitState();
+        this.recent = new Set();
+        // O que já estava na lista e não espera nada (de antes desta versão, ou de uma busca parada no meio)
+        await this._auto(ac.signal, tally);
         let done = 0;
         for (const [key, e] of fresh) {
           if (ac.signal.aborted) break;
@@ -244,7 +253,9 @@ class Inbox extends EventEmitter {
           wm.fitToCatalog(d, this.store.works);
           this.drafts.push(d);
           done++;
-          this.emit('draft', this._public(d, null));
+          await this._auto(ac.signal, tally);
+          // Só aparece na lista o que ficou esperando você
+          if (this.drafts.includes(d)) this.emit('draft', this._public(d, this._dups()));
           this._scheduleSave();
         }
         this.scannedAt = Date.now();
@@ -257,11 +268,57 @@ class Inbox extends EventEmitter {
         this._save();
         this._emitState();
       }
-      return this.publicState();
+      return { ...this.publicState(), auto: tally };
     });
   }
 
   stop() { this.ac?.abort(); }
+
+  // ── Guardar direto ───────────────────────────────────────────────────────
+
+  /**
+   * Guarda no acervo tudo o que não espera uma decisão: obra nova, outro formato de uma obra,
+   * a mesma obra que já está no canal, e a cópia de um arquivo que já está lá (vai para a
+   * lixeira). O que falhou ao guardar não é tentado de novo sozinho. Soma o resultado em tally.
+   */
+  async _auto(signal, tally) {
+    if (!this.auto || tally.error || signal?.aborted) return;
+    let dups = this._dups();
+    if (duplicates.preferBetterFormat(this.drafts, dups, this._works(), this.recent)) dups = this._dups();
+    const { ids } = duplicates.autoPlan(this.drafts, dups, { blocked: (d) => (d.saveError ? 'failed' : null) });
+    if (!ids.length) return;
+    try {
+      const r = await this._commit(ids, { signal, nested: true });
+      tally.saved += r.saved; tally.linked += r.linked; tally.extras += r.extras; tally.replaced += r.replaced;
+      tally.same += r.same.length;
+      tally.failed.push(...r.failed);
+    } catch (err) {
+      if (isCancel(err)) throw err;
+      // HD desligado no meio, sem espaço…: para de guardar sozinho nesta busca; a lista fica como está
+      tally.error = friendlyError(err);
+    }
+  }
+
+  /** Guarda direto agora (depois de você escolher o que fazer com uma repetida). Devolve o resultado. */
+  autoNow() {
+    return this._exclusive(async () => {
+      const tally = newTally();
+      if (!this.auto || this.library.current().state !== 'ok') return tally;
+      const ac = new AbortController();
+      this.ac = ac;
+      try {
+        await this._auto(ac.signal, tally);
+      } catch (err) {
+        if (!isCancel(err)) throw err;
+      } finally {
+        this.ac = null;
+        this._cleanCovers();
+        this._save();
+        this._emitState();
+      }
+      return tally;
+    });
+  }
 
   /** Apaga as capas preparadas que nenhuma obra da lista usa mais. */
   _cleanCovers() {
@@ -447,7 +504,12 @@ class Inbox extends EventEmitter {
    * lixeira. Devolve { saved, linked, extras, replaced, same, ask, waiting, failed }.
    */
   commit(ids) {
-    return this._exclusive(async () => {
+    return this._exclusive(() => this._commit(ids));
+  }
+
+  /** nested: chamado de dentro de uma busca (guardar direto) — o andamento e o "parar" são os dela. */
+  async _commit(ids, { signal = null, nested = false } = {}) {
+    {
       this.library.assertWritable();
       const pick = new Set(ids || []);
       const chosen = this.drafts.filter((d) => (!pick.size || pick.has(d.id)) && !d.error && d.format);
@@ -467,8 +529,8 @@ class Inbox extends EventEmitter {
       out.waiting = extraAll.filter((d) => !extras.includes(d)).map((d) => d.name);
       const todo = [...go, ...extras];
       const newWorkOf = new Map(); // id do rascunho → id da obra criada
-      const ac = new AbortController();
-      this.ac = ac;
+      const ac = nested ? { signal } : new AbortController();
+      if (!nested) this.ac = ac;
       const gone = new Set(); // rascunhos que saíram da lista porque foram guardados
       const drop = (d) => { this.drafts = this.drafts.filter((x) => x !== d); this.edited.delete(d.id); gone.add(d.id); };
       // A cópia só sai da entrada se o arquivo igual existe de verdade: no acervo, ou (veio duas vezes) ainda na lista
@@ -478,7 +540,7 @@ class Inbox extends EventEmitter {
         let done = 0;
         for (const d of todo) {
           if (ac.signal.aborted) break;
-          this._setProgress({ stage: 'saving', done, total: todo.length, current: d.name });
+          if (!nested) this._setProgress({ stage: 'saving', done, total: todo.length, current: d.name });
           try {
             let work;
             const m = dups.get(d.id);
@@ -490,6 +552,7 @@ class Inbox extends EventEmitter {
             } else if (!m || m.action === 'new') {
               work = await this.store.addFromDraft(d, { signal: ac.signal });
               newWorkOf.set(d.id, work.id);
+              this.recent.add(work.id);
               out.saved++;
             } else {
               const workId = m.workId || newWorkOf.get(m.draftId);
@@ -526,15 +589,19 @@ class Inbox extends EventEmitter {
           }
         }
       } finally {
-        this.ac = null;
-        this._setProgress(null);
-        this._cleanCovers();
-        this._save();
-        this._emitState();
+        if (!nested) {
+          this.ac = null;
+          this._setProgress(null);
+          this._cleanCovers();
+          this._save();
+          this._emitState();
+        }
       }
       return { ok: true, ...out };
-    });
+    }
   }
 }
+
+const newTally = () => ({ saved: 0, linked: 0, extras: 0, replaced: 0, same: 0, failed: [], error: null });
 
 module.exports = { Inbox };

@@ -111,4 +111,54 @@ function findDuplicates(drafts, works) {
 /** Resoluções aceitas para cada tipo (o que a interface pode mandar). */
 const RESOLUTIONS = { same: ['skip', 'new'], version: ['keep', 'replace', 'new'], format: ['alternate', 'primary', 'new'] };
 
-module.exports = { findDuplicates, slotsOf, sameWork, classify, formatRank, RESOLUTIONS };
+// ── Importação direta ────────────────────────────────────────────────────
+//
+// O que não depende de você entra sozinho (obra nova, outro formato de uma obra, a cópia de um
+// arquivo que já está lá). Fica na lista só o que espera uma decisão.
+
+/**
+ * Separa os rascunhos. dups: o resultado de findDuplicates. blocked(d): outro motivo para
+ * esperar (ex.: 'big', acima do limite do Telegram), ou null.
+ * Devolve { ids: os que entram sozinhos, pending: Map id → motivo }. Motivos: 'error' (o arquivo
+ * não pôde ser lido), 'ask' (falta escolher o que fazer com a repetida), 'waiting' (é outro
+ * formato de uma obra da lista que também está esperando) ou o que blocked devolver.
+ */
+function autoPlan(drafts, dups, { blocked = () => null } = {}) {
+  const pending = new Map();
+  for (const d of drafts) {
+    const why = d.error || !d.format ? 'error' : blocked(d) || (dups.get(d.id)?.action === 'ask' ? 'ask' : null);
+    if (why) pending.set(d.id, why);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const d of drafts) {
+      const m = dups.get(d.id);
+      if (pending.has(d.id) || !m?.draftId || !['alternate', 'replace'].includes(m.action) || !pending.has(m.draftId)) continue;
+      pending.set(d.id, 'waiting');
+      changed = true;
+    }
+  }
+  return { ids: drafts.filter((d) => !pending.has(d.id)).map((d) => d.id), pending };
+}
+
+/**
+ * Na importação direta as obras entram uma a uma, na ordem em que são lidas; o PDF de uma HQ
+ * pode entrar antes do CBZ dela. Para o resultado ser o mesmo de quando chegam juntos, o
+ * formato melhor para ler vira o principal da obra que acabou de entrar (recent: os códigos
+ * das obras criadas nesta importação). Obra que já estava no acervo não muda sem você pedir.
+ * Devolve true se marcou algum rascunho (as repetidas precisam ser calculadas de novo).
+ */
+function preferBetterFormat(drafts, dups, works, recent) {
+  let changed = false;
+  for (const d of drafts) {
+    const m = dups.get(d.id);
+    if (d.resolution || m?.type !== 'format' || m.action !== 'alternate' || !m.workId || !recent?.has(m.workId)) continue;
+    const w = works.find((x) => x.id === m.workId);
+    if (!w || formatRank(d.format, w.kind) >= formatRank(w.format, w.kind)) continue;
+    d.resolution = 'primary';
+    changed = true;
+  }
+  return changed;
+}
+
+module.exports = { findDuplicates, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };

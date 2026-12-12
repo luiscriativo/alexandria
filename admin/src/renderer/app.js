@@ -8,7 +8,7 @@ import { coverEl, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize } from './shared/catalog-view.js';
 import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
-import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps } from './import-view.js';
+import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
@@ -27,7 +27,7 @@ setNavigate(async (name, params = {}) => {
 });
 
 const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', settings: 'Configurações', diagnostics: 'Diagnóstico' };
-const hasPanel = () => S.view.name === 'import' ? !!(S.imp?.drafts?.length) : S.view.name === 'library' && !!S.selected && !!workById(S.selected);
+const hasPanel = () => S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected);
 
 // ── Estrutura: barra de ícones + cabeçalho + conteúdo (+ ficha) + rodapé ──
 
@@ -42,7 +42,7 @@ const syncText = (st) => `${(SYNC[st.state] || ['warn', ''])[1]}${st.revision ? 
 function rail() {
   const q = S.queueSummary || {};
   const stats = catalogStats(S.catalog);
-  const nDrafts = S.imp?.drafts?.length || 0;
+  const nDrafts = importPending(); // só o que espera uma decisão
   const item = (name, label, ic, count, err) => h(`button.r${S.view.name === name ? '.on' : ''}`, { title: label, 'aria-label': label, onclick: () => go(name) },
     icon(ic), count ? h(`span.cnt${err ? '.err' : ''}`, String(count > 99 ? '99+' : count)) : null);
   const st = S.catStatus || {};

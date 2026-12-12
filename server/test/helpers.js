@@ -66,12 +66,15 @@ async function makeEpub(file, { title = 'Livro de Teste', author = 'Autora de Te
   aged(file);
 }
 
-/** Servidor com uma biblioteca já preparada, em pastas temporárias. */
-function boot({ settleMs = 0, core: extra = {} } = {}) {
+/**
+ * Servidor com uma biblioteca já preparada, em pastas temporárias. auto: guardar direto no
+ * acervo o que não espera decisão (ligado no servidor de verdade; aqui só nos testes dele).
+ */
+function boot({ settleMs = 0, auto = false, core: extra = {} } = {}) {
   const configDir = tmpDir('alexandria-cat-cfg-');
   const libraryDir = tmpDir('alexandria-cat-hd-');
   const make = () => {
-    const core = new ServerCore({ appName: 'Alexandria', version: '9.9.9', configDir, libraryDir, manageTmp: false, volume: { inContainer: false }, inbox: { settleMs }, store: { saveDelayMs: 5, snapshotDelayMs: 20 }, ...extra });
+    const core = new ServerCore({ appName: 'Alexandria', version: '9.9.9', configDir, libraryDir, manageTmp: false, volume: { inContainer: false }, inbox: { settleMs, auto }, store: { saveDelayMs: 5, snapshotDelayMs: 20 }, ...extra });
     core.init();
     core.start();
     return core;

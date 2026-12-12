@@ -190,3 +190,41 @@ test('catálogo: obra com outros formatos passa na validação; sem o campo cont
   assert.equal(v.work.alternates[0].format, 'pdf');
   assert.equal(validateWork({ ...base, alternates: [{ messageId: 3, format: 'docx' }] }).ok, false);
 });
+
+// ── Importação direta: o que entra sozinho e o que espera uma decisão ─────
+
+test('importação direta: só erro, repetida para escolher e quem depende delas ficam esperando', () => {
+  const { autoPlan } = require('../src/main/duplicates');
+  const drafts = [
+    draft({ id: 'nova', name: 'Zagor 005.cbz', fingerprint: 'z1' }, { title: 'Zagor', series: 'Zagor', number: '5' }),
+    draft({ id: 'igual', name: 'copia.cbr', fingerprint: 'aaa' }),                        // o mesmo arquivo do acervo
+    draft({ id: 'versao', name: 'Tex 012 scan novo.cbr', fingerprint: 'ccc' }),           // outro arquivo, mesmo formato
+    draft({ id: 'formato', name: 'Tex 012.pdf', format: 'pdf', fingerprint: 'ddd' }),     // outro formato de obra do acervo
+    draft({ id: 'ruim', name: 'quebrado.cbz', fingerprint: '', error: 'Não foi possível ler' }),
+    draft({ id: 'grande', name: 'Ken Parker 001.cbz', format: 'cbz', fingerprint: 'k1', size: 3e9 }, { title: 'Ken Parker', series: 'Ken Parker', number: '1' }),
+    draft({ id: 'extra', name: 'Ken Parker 001.pdf', format: 'pdf', fingerprint: 'k2' }, { title: 'Ken Parker', series: 'Ken Parker', number: '1' }),
+  ];
+  const dups = findDuplicates(drafts, [work()]);
+  const plan = autoPlan(drafts, dups, { blocked: (d) => (d.size > 2e9 ? 'big' : null) });
+  assert.deepEqual(plan.ids, ['nova', 'igual', 'formato']);
+  assert.deepEqual([...plan.pending], [['versao', 'ask'], ['ruim', 'error'], ['grande', 'big'], ['extra', 'waiting']]);
+  // Depois de escolher, a repetida também vai sozinha
+  drafts[2].resolution = 'replace';
+  assert.ok(autoPlan(drafts, findDuplicates(drafts, [work()])).ids.includes('versao'));
+});
+
+test('importação direta: o formato melhor vira o principal só em obra criada na mesma importação', () => {
+  const { preferBetterFormat } = require('../src/main/duplicates');
+  const pdfWork = work({ format: 'pdf', sourceName: 'Tex 012.pdf', file: { messageId: 10, size: 1, name: 'Tex nº 012.pdf' } });
+  const d = draft({ format: 'cbz', name: 'Tex 012.cbz' });
+  let dups = findDuplicates([d], [pdfWork]);
+  assert.equal(dups.get('d1').action, 'alternate');
+  assert.equal(preferBetterFormat([d], dups, [pdfWork], new Set()), false, 'obra antiga do acervo não muda sozinha');
+  assert.equal(preferBetterFormat([d], dups, [pdfWork], new Set(['w1'])), true);
+  dups = findDuplicates([d], [pdfWork]);
+  assert.deepEqual([dups.get('d1').action, dups.get('d1').promote], ['alternate', true]);
+  // O contrário (PDF chegando depois do CBZ) fica como formato extra
+  const d2 = draft({ id: 'd2', format: 'pdf', name: 'Tex 012.pdf' });
+  const cbz = work({ format: 'cbz', sourceName: 'Tex 012.cbz' });
+  assert.equal(preferBetterFormat([d2], findDuplicates([d2], [cbz]), [cbz], new Set(['w1'])), false);
+});
