@@ -291,57 +291,48 @@ test('capa com o Claude: endereços da Amazon viram a imagem original, sem o tam
   assert.deepEqual(r, { images: ['https://m.media-amazon.com/images/I/81abcXYZ.jpg'], pages: ['https://www.skoob.com.br/livro/123'], summary: 'ok' });
 });
 
-test('revisão do acervo em lotes: o lote fica guardado até você aplicar ou descartar', async (t) => {
+test('revisão do acervo em lotes: tudo o que o Claude achou é gravado direto, menos o que foi editado à mão', async (t) => {
   const s = server(t, { mode: { base: { ...BASE, series: '', number: '', title: '', confidence: 'alta' }, summary: 'Lote pesquisado.' } });
   const total = REVIEW_BATCH + 2;
   const names = Array.from({ length: total }, (_, i) => `Serie ${String(i + 1).padStart(3, '0')}.cbz`);
   await draftsFrom(s, names);
   await s.core.inbox.commit([]);
   assert.equal(s.core.store.works.length, total);
-  // Uma já tem editora, escrita à mão: o Claude não sugere por cima
+  // Uma já tem editora, escrita à mão: o Claude não troca
   const hand = s.core.store.works[0];
   s.core.store.updateWork(hand.id, { publisher: 'Editora Escolhida' }, { source: 'manual' });
+  const events = [];
+  s.core.on('event', (channel, data) => events.push({ channel, data }));
 
   let st = await s.rpc('review:state');
   assert.deepEqual([st.ok, st.total, st.reviewed, st.batch, st.pending], [true, total, 0, REVIEW_BATCH, null]);
   st = await s.rpc('review:run');
-  assert.equal(st.pending.items.length, REVIEW_BATCH);
-  assert.equal(st.pending.summary, 'Lote pesquisado.');
   assert.match(s.fake.calls().at(-1).prompt, new RegExp(`W${REVIEW_BATCH} · arquivo`));
-  const item = st.pending.items.find((x) => x.id !== hand.id);
-  const row = item.rows.find((x) => x.field === 'publisher');
-  assert.deepEqual([row.now, row.next, row.fill, row.checked], ['', 'Editora Vecchi', true, true]);
-  const handItem = st.pending.items.find((x) => x.id === hand.id);
-  if (handItem) assert.equal(handItem.rows.some((x) => x.field === 'publisher'), false, 'campo editado à mão não entra');
-  assert.equal(s.core.store.works.some((w) => w.claudeReview), false, 'nada muda antes de você conferir');
-  assert.equal((await s.rpc('review:run')).code, 'PENDING');
-
-  // Fechou o navegador, reiniciou o app: o lote continua lá
+  // Nada fica esperando conferência: o lote inteiro já está nas fichas
+  assert.deepEqual([st.ok, st.count, st.applied, st.reviewed, st.pending, st.summary, 'saved' in st], [true, REVIEW_BATCH, REVIEW_BATCH, REVIEW_BATCH, null, 'Lote pesquisado.', false]);
+  const done = s.core.store.works.filter((w) => w.claudeReview);
+  assert.equal(done.length, REVIEW_BATCH);
+  const w = done.find((x) => x.id !== hand.id);
+  assert.deepEqual([w.publisher, w.sources.publisher, w.claudeReview.confidence], ['Editora Vecchi', 'claude', 'alta']);
+  assert.ok(w.year, 'todos os campos que o Claude achou entram, não só os marcados');
+  assert.equal(s.core.store.getWork(hand.id).publisher, 'Editora Escolhida', 'campo editado à mão fica como está');
+  assert.equal(events.filter((e) => e.channel === 'work:saved').length, REVIEW_BATCH, 'a tela recebe as fichas atualizadas');
   const file = path.join(s.configDir, `revisao-${s.core.store.libraryId.slice(0, 8)}.json`);
-  assert.ok(fs.existsSync(file));
+  assert.equal(fs.existsSync(file), false, 'nenhum lote guardado para depois');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.core.store.dirOf(w), 'obra.json'), 'utf8')).work.claudeReview.confidence, 'alta', 'a marca vai para a ficha no HD');
+
+  // Lote que uma versão anterior deixou guardado para conferir: é gravado no próximo clique, junto com o novo
+  const left = s.core.store.works.filter((x) => !x.claudeReview);
+  assert.equal(left.length, 2);
+  fs.writeFileSync(file, JSON.stringify({ at: '2026-11-01T00:00:00.000Z', summary: 'antigo', items: [{ id: left[0].id, confidence: 'media', note: '', rows: [{ field: 'category', now: '', next: 'Faroeste', fill: true, checked: false }] }] }));
   s.core.shutdown();
   const again = s.reopen();
   t.after(() => again.shutdown());
-  const events = [];
-  again.on('event', (channel, data) => events.push({ channel, data }));
-  const pending = (await again.invoke('review:state')).pending;
-  assert.equal(pending.items.length, REVIEW_BATCH);
-
-  // Aplica só a editora da primeira; todas do lote ficam marcadas como revisadas
-  const done = await again.invoke('review:apply', [{ [item.id]: ['publisher', 'campo-que-nao-existe'] }]);
-  assert.deepEqual([done.ok, done.applied, done.reviewed, done.pending, 'saved' in done], [true, 1, REVIEW_BATCH, null, false]);
-  const w = again.store.getWork(item.id);
-  assert.deepEqual([w.publisher, w.sources.publisher, w.claudeReview.confidence, w.year], ['Editora Vecchi', 'claude', 'alta', null]);
-  assert.equal(events.filter((e) => e.channel === 'work:saved').length, REVIEW_BATCH);
-  assert.equal(fs.existsSync(file), false);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(again.store.dirOf(w), 'obra.json'), 'utf8')).work.claudeReview.confidence, 'alta', 'a marca vai para a ficha no HD');
-
-  // O próximo lote traz só as que faltam; descartar não marca ninguém
   const next = await again.invoke('review:run');
-  assert.equal(next.pending.items.length, 2);
-  const gone = await again.invoke('review:discard');
-  assert.deepEqual([gone.pending, gone.reviewed], [null, REVIEW_BATCH]);
-  assert.equal((await again.invoke('review:apply', [{}])).applied, 0);
+  assert.deepEqual([next.ok, next.count, next.reviewed, next.pending], [true, 1, total, null]);
+  assert.deepEqual([again.store.getWork(left[0].id).category, again.store.getWork(left[0].id).claudeReview.confidence], ['Faroeste', 'media']);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal((await again.invoke('review:run')).empty, true);
 });
 
 test('Diagnóstico: diz o que falta para o Claude funcionar', async (t) => {

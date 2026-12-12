@@ -149,10 +149,12 @@ class Research extends EventEmitter {
   async runReview() {
     this._assertFree();
     if (!this.store.loaded) throw userError('O acervo ainda não foi aberto.', 'NO_CATALOG');
-    if (this._pending()) throw userError('Confira o lote anterior antes de pedir outro.', 'PENDING');
+    this.store.library.assertWritable();
+    // Lote guardado por uma versão anterior (quando ainda era preciso conferir): é gravado agora
+    const before = this._pending() ? this.applyReview(null, { all: true }).saved : [];
     const all = this.store.works;
     const targets = review.pickForReview(all, REVIEW_BATCH);
-    if (!targets.length) return { ...this.reviewState(), empty: true };
+    if (!targets.length) return { ...this.reviewState(), empty: true, saved: before };
     const ids = new Set(targets.map((w) => w.id));
     const others = all.filter((x) => !ids.has(x.id));
     return this._job({ kind: 'review', title: `Revisando ${plural(targets.length, 'obra', 'obras')} do acervo`, count: targets.length }, async (run) => {
@@ -164,13 +166,17 @@ class Research extends EventEmitter {
       });
       this.pending = { at: new Date().toISOString(), summary: sug.summary, items };
       this.pendingFor = this.store.libraryId;
-      writeJsonAtomic(this._reviewFile(), this.pending);
-      return this.reviewState();
+      // Tudo o que o Claude achou entra na ficha, sem passar por uma janela de conferência
+      const done = this.applyReview(null, { all: true });
+      return { ...done, saved: [...before, ...done.saved], count: items.length, summary: sug.summary };
     });
   }
 
-  /** choices: { [obra]: [campos marcados] }. Grava o que foi marcado e marca todas do lote como revisadas. */
-  applyReview(choices = {}) {
+  /**
+   * Grava o lote e marca todas as obras dele como revisadas. all: tudo o que o Claude achou
+   * (campo editado à mão nunca entra no lote); senão, choices: { [obra]: [campos marcados] }.
+   */
+  applyReview(choices = {}, { all = false } = {}) {
     const pending = this._pending();
     if (!pending) return { ...this.reviewState(), applied: 0, saved: [] };
     this.store.library.assertWritable();
@@ -180,7 +186,7 @@ class Research extends EventEmitter {
       if (!this.store.getWork(item.id)) continue; // foi para a lixeira enquanto isso
       const picked = new Set(Array.isArray(choices?.[item.id]) ? choices[item.id] : []);
       const patch = {};
-      for (const r of item.rows) if (picked.has(r.field)) patch[r.field] = r.next;
+      for (const r of item.rows) if (all || picked.has(r.field)) patch[r.field] = r.next;
       // Uma obra que não aceitar os dados fica de fora (e volta num próximo lote), sem travar as outras
       try {
         const clean = wm.cleanMeta(patch, this.store.works);

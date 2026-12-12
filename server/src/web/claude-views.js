@@ -220,7 +220,6 @@ export function claudeCard(repaint) {
 const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
 const KIND_PT = { comic: 'HQ', manga: 'Mangá', book: 'Livro', magazine: 'Revista' };
 const show = (v, k) => (k === 'kind' ? KIND_PT[v] || '' : Array.isArray(v) ? v.join(', ') : v === true ? 'sim' : v === false ? 'não' : v == null ? '' : String(v));
-const CONF_BADGE = { alta: 'ok', media: 'info', baixa: 'outline' };
 
 const suggestTable = (rows) => h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))), h('tbody', rows));
 
@@ -283,15 +282,13 @@ export function reviewStrip(all) {
   }
   const done = all.filter((w) => w.claudeReview).length;
   const left = all.length - done;
-  const pending = K.review?.pending;
   const batch = K.review?.batch || 10;
   const pct = (done / Math.max(1, all.length)) * 100;
   let action;
-  if (pending) action = button(`Ver lote revisado (${plural(pending.items.length, 'obra', 'obras')})`, { kind: 'primary', size: 'small', iconName: 'sparkles', onClick: openReview });
-  else if (!left) action = h('span.small.faint', 'Todo o acervo já foi revisado');
+  if (!left) action = h('span.small.faint', 'Todo o acervo já foi revisado');
   else if (!usable()) action = button('Configurar o Claude', { size: 'small', iconName: 'sparkles', title: claudeBlock(), onClick: () => host.go('settings') });
   else action = busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', busyLabel: 'Revisando…', disabled: !!K.job || !host.libraryOk(),
-    title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados. Nada muda sem você conferir.' }, runReviewBatch);
+    title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha tudo o que achar. Só o que você editou à mão fica como está.' }, runReviewBatch);
   return h('div.toolbar-row.review-strip',
     icon('sparkles'),
     h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
@@ -306,51 +303,6 @@ async function runReviewBatch() {
   K.review = r;
   host.repaint({ keepPanel: true, keepScroll: true });
   if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
-  openReview();
+  toast('success', `${plural(r.count, 'obra revisada', 'obras revisadas')} pelo Claude: ${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que ele achou.`);
 }
 
-async function openReview() {
-  const p = K.review?.pending;
-  if (!p) return;
-  const boxes = new Map(); // obra → { campo: caixa de marcar }
-  const items = p.items.map((it) => ({ ...it, w: host.workById(it.id) })).filter((it) => it.w);
-  const withRows = items.filter((it) => it.rows.length);
-  const without = items.filter((it) => !it.rows.length);
-  const section = (it) => {
-    const b = {};
-    boxes.set(it.id, b);
-    return h('div.review-item',
-      h('div.review-head', h('div.review-cover', coverEl(it.w, host.coverUrl(it.w, true), { label: false })),
-        h('div.grow', h('b', displayTitle(it.w)), it.note ? h('div.small.muted', it.note) : null),
-        h(`span.badge.${CONF_BADGE[it.confidence] || 'outline'}`, { title: 'Confiança do Claude' }, it.confidence)),
-      suggestTable(it.rows.map((r) => h('tr', h('td', (b[r.field] = h('input.check', { type: 'checkbox', checked: r.checked }))),
-        h('td.label', FIELD_LABEL[r.field] || r.field), h('td.small.faint', show(r.now, r.field) || '—'), h('td.small', show(r.next, r.field))))));
-  };
-  const markFills = () => { for (const it of withRows) for (const r of it.rows) if (r.fill) boxes.get(it.id)[r.field].checked = true; };
-  const v = await modal({
-    title: `Lote revisado pelo Claude · ${plural(items.length, 'obra', 'obras')}`, iconName: 'sparkles', wide: true,
-    body: h('div.col.review-body', { style: { gap: '14px' } },
-      h('p.small.muted', [p.summary, 'Já vem marcado só o que preenche um campo vazio com confiança alta. Trocar um dado que já existe fica desmarcado; o que você editou à mão não aparece aqui.'].filter(Boolean).join(' ')),
-      withRows.length ? h('div.row', button('Marcar todos os campos vazios', { size: 'small', kind: 'ghost', iconName: 'check', onClick: markFills })) : null,
-      ...withRows.map(section),
-      without.length ? h('p.small.faint', `Sem nada para mudar: ${without.map((it) => displayTitle(it.w)).join(' · ')}.`) : null),
-    actions: [{ label: 'Descartar lote', kind: 'ghost danger', value: 'discard' }, { label: 'Depois', value: null }, { label: 'Aplicar marcados', kind: 'primary', value: 'apply' }],
-    dismissValue: null,
-  });
-  if (v === 'discard') {
-    const ok = await confirmDialog({ title: 'Descartar este lote?', message: 'As sugestões somem e estas obras não ganham a marca de revisadas: entram de novo nos próximos lotes.', confirmLabel: 'Descartar', danger: true });
-    if (!ok) return;
-    const r = await api.review.discard();
-    if (r?.ok) K.review = r;
-    host.repaint({ keepPanel: true, keepScroll: true });
-    return;
-  }
-  if (v !== 'apply') return;
-  const choices = {};
-  for (const [id, b] of boxes) choices[id] = Object.entries(b).filter(([, el]) => el.checked).map(([k]) => k);
-  const r = await api.review.apply(choices);
-  if (!r?.ok) { toast('error', r?.error || 'Não foi possível aplicar o lote.'); return; }
-  K.review = r;
-  toast('success', `${plural(r.applied, 'obra atualizada', 'obras atualizadas')} · ${plural(items.length, 'marcada', 'marcadas')} como revisada${items.length === 1 ? '' : 's'}.`);
-  host.repaint({ keepScroll: true });
-}

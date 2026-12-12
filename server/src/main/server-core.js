@@ -344,7 +344,11 @@ class ServerCore extends EventEmitter {
     this.handle('claude:stop', () => research.stop());
     this.handle('work:suggest', (id) => research.suggestWork(id));
     this.handle('review:state', () => research.reviewState());
-    this.handle('review:run', () => research.runReview());
+    this.handle('review:run', async () => {
+      const { saved = [], ...r } = await research.runReview();
+      for (const w of saved) this.send('work:saved', w);
+      return r;
+    });
     this.handle('review:apply', (choices) => {
       const { saved, ...r } = research.applyReview(choices || {});
       for (const w of saved) this.send('work:saved', w);

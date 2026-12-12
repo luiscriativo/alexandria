@@ -295,6 +295,7 @@ async function addToImport(paths) {
   } finally {
     s.running = false;
   }
+  notifyDone(); // a fila pode ter esvaziado durante a leitura: o aviso de "envios concluídos" sai agora
   if (session !== s) return null;
   s.scan = null;
   reportAuto(s);
@@ -330,6 +331,19 @@ function autoSend(s) {
       if (session === s) sendState();
     }
   }).catch(() => {});
+}
+
+// Envios concluídos desde o último aviso do sistema
+let doneInBatch = 0;
+
+/**
+ * Um aviso só, quando tudo terminou. Com o envio direto as obras entram na fila uma a uma e a
+ * fila esvazia entre uma e outra: enquanto a importação ainda está lendo arquivos, o aviso espera.
+ */
+function notifyDone() {
+  if (session?.running || queue.activeCount()) return;
+  if (doneInBatch) core.notify('Envios concluídos', `${plural(doneInBatch, 'obra enviada e publicada', 'obras enviadas e publicadas')} no catálogo.`);
+  doneInBatch = 0;
 }
 
 /** Avisa o que foi direto para a fila e o que ficou esperando. */
@@ -608,9 +622,11 @@ let workClaudeAc = null;
 
 // ── Revisão do acervo em lotes ───────────────────────────────────────────
 //
-// Cada clique manda as próximas obras não revisadas ao Claude. O resultado fica guardado
-// (review.json, sobrevive a fechar o app) até você aplicar ou descartar; ao aplicar, as obras
-// ganham a marca claudeReview no catálogo e não entram de novo nos próximos lotes.
+// Cada clique manda as próximas obras não revisadas ao Claude e grava direto na ficha tudo o
+// que ele achou (só o que você editou à mão fica como está). As obras ganham a marca
+// claudeReview no catálogo e não entram de novo nos próximos lotes. Um lote que ficou guardado
+// por uma versão anterior (review.json, quando ainda era preciso conferir) é gravado no
+// próximo clique.
 
 const REVIEW_BATCH = 10;
 const reviewFile = () => userDir('review.json');
@@ -623,8 +639,8 @@ function reviewState() {
 }
 
 async function runReview() {
-  if (pendingReview) throw userError('Confira o lote anterior antes de pedir outro.', 'PENDING');
   if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
+  if (pendingReview) applyReview(null, { all: true }); // lote guardado por uma versão anterior
   const all = works();
   const targets = review.pickForReview(all, REVIEW_BATCH);
   if (!targets.length) return { ok: true, ...reviewState(), empty: true };
@@ -648,23 +664,27 @@ async function runReview() {
       return { id: w.id, confidence, note: data ? data.note : 'O Claude não devolveu esta obra.', rows: data ? review.reviewRows(w, canonicalMeta({ ...data }), confidence) : [] };
     });
     pendingReview = { at: new Date().toISOString(), summary: sug.summary, items };
-    writeJsonAtomic(reviewFile(), pendingReview);
-    return { ok: true, ...reviewState() };
+    // Tudo o que o Claude achou entra na ficha, sem passar por uma janela de conferência
+    const done = applyReview(null, { all: true });
+    return { ...done, count: items.length, summary: sug.summary };
   } finally {
     workClaudeAc = null;
     core.send('busy', null);
   }
 }
 
-/** choices: { [workId]: [campos marcados] }. Grava o que foi marcado e põe a marca de revisada em todas do lote. */
-function applyReview(choices = {}) {
+/**
+ * Grava o lote e põe a marca de revisada em todas as obras dele. all: tudo o que o Claude achou;
+ * senão, choices: { [workId]: [campos marcados] }.
+ */
+function applyReview(choices = {}, { all = false } = {}) {
   if (!pendingReview) return { ok: true, ...reviewState(), applied: 0 };
   let applied = 0;
   for (const item of pendingReview.items) {
     if (!store.getWork(item.id)) continue; // apagada enquanto isso
-    const picked = new Set(Array.isArray(choices[item.id]) ? choices[item.id] : []);
+    const picked = new Set(Array.isArray(choices?.[item.id]) ? choices[item.id] : []);
     const patch = {};
-    for (const r of item.rows) if (picked.has(r.field)) patch[r.field] = r.next;
+    for (const r of item.rows) if (all || picked.has(r.field)) patch[r.field] = r.next;
     const clean = cleanMeta(patch);
     if (Object.keys(clean).length) applied++;
     store.updateWork(item.id, { ...clean, claudeReview: { at: pendingReview.at, confidence: item.confidence } }, { source: 'claude' });
@@ -814,13 +834,9 @@ app.whenReady().then(async () => {
     core.send('queue:summary', s);
     if (core.win && !core.win.isDestroyed()) core.win.setProgressBar(s.overall == null ? -1 : Math.max(0.01, s.overall));
   });
-  let doneInBatch = 0;
   queue.on('done', () => { doneInBatch++; });
   queue.on('failed', (job) => core.notify('Um envio falhou', `${job.label}: ${job.error}`));
-  queue.on('idle', () => {
-    if (doneInBatch) core.notify('Envios concluídos', `${plural(doneInBatch, 'obra enviada e publicada', 'obras enviadas e publicadas')} no catálogo.`);
-    doneInBatch = 0;
-  });
+  queue.on('idle', notifyDone);
 
   core.on('channel-ready', async () => {
     await store.load();
