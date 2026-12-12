@@ -2,7 +2,7 @@
   "name": "alexandria-server",
   "private": true,
   "description": "Alexandria para servidor caseiro (ZimaOS / Docker): a biblioteca de HQs e livros num HD, com cadastro e leitura pelo navegador.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "main": "src/main/index.js",
   "author": {
     "name": "Luis Criativo",
