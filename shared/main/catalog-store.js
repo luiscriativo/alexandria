@@ -290,6 +290,13 @@ class CatalogStore extends EventEmitter {
     });
   }
 
+  /** A obra seria aceita pelo catálogo? Devolve o motivo da recusa, ou null. */
+  checkWork(input) {
+    const now = nowIso();
+    const v = validateWork({ ...input, id: input.id || newId(), addedAt: now, updatedAt: now });
+    return v.ok ? null : v.error;
+  }
+
   /** Várias obras de uma vez (uma publicação só). Devolve as obras salvas, na ordem. */
   saveWorks(inputs) {
     // Valida todas antes de gravar: uma inválida não deixa as outras pela metade

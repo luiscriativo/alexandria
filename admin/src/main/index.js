@@ -8,7 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { windowsIdentity } = require('./shared/win-shortcut');
-const { friendlyError, userError, floodWaitSeconds, formatWait } = require('./shared/errors');
+const { friendlyError, userError, floodWaitSeconds, formatWait, rawMessage } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
 const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
@@ -186,7 +186,7 @@ function newSession() {
   return session;
 }
 
-const newTally = () => ({ works: 0, extras: 0, replaced: 0, same: 0 });
+const newTally = () => ({ works: 0, extras: 0, replaced: 0, same: 0, noCover: 0 });
 
 /** Dá para enviar agora sem perguntar nada? (canal aberto, catálogo carregado e sem conflito) */
 const canAuto = () => !!(core.telegram.channel && store?.catalog && !store.publicStatus().conflict);
@@ -194,7 +194,8 @@ const canAuto = () => !!(core.telegram.channel && store?.catalog && !store.publi
 /** O que entra sozinho e o que espera você (shared/duplicates.js), com o limite do Telegram. */
 function planOf(s, dups) {
   const limit = uploadLimit(isPremium());
-  return duplicates.autoPlan(s.drafts, dups, { blocked: (d) => (!d.pack && d.size > limit ? 'big' : null) });
+  // sendError: o catálogo recusou os dados desta obra — ela espera você corrigir, sem segurar as outras
+  return duplicates.autoPlan(s.drafts, dups, { blocked: (d) => (d.sendError ? 'failed' : !d.pack && d.size > limit ? 'big' : null) });
 }
 
 function publicState() {
@@ -326,7 +327,7 @@ function serial(fn) {
  */
 function autoSend(s) {
   serial(async () => {
-    if (session !== s || s.autoOff || !canAuto() || Date.now() < s.autoUntil) return;
+    if (session !== s || !canAuto() || Date.now() < s.autoUntil) return;
     let dups = duplicates.findDuplicates(s.drafts, works());
     if (duplicates.preferBetterFormat(s.drafts, dups, works(), s.recent)) dups = duplicates.findDuplicates(s.drafts, works());
     const { ids } = planOf(s, dups);
@@ -334,25 +335,37 @@ function autoSend(s) {
     let failure = null;
     try {
       const r = await commitImport(ids, { auto: true });
-      s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same;
+      s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same; s.sent.noCover += r.noCover || 0;
       failure = r.failed || null; // parou no meio: o que já tinha capa foi; o resto fica para a próxima tentativa
     } catch (err) {
       failure = err;
     }
-    if (!failure) { s.autoFails = 0; if (s.autoNote) { s.autoNote = ''; if (session === s) sendState(); } return; }
+    if (!failure) {
+      s.stale = 0;
+      s.autoFails = 0;
+      if (s.autoNote || s.autoOff) { s.autoNote = ''; s.autoOff = false; if (session === s) sendState(); }
+      return;
+    }
+    // A lista mudou entre o plano e o envio (outra obra foi lida, você escolheu uma repetida):
+    // não é uma falha — é só refazer o plano
+    if (['ASK', 'WAITING', 'EMPTY', 'NOT_FOUND', 'TOO_BIG'].includes(failure.code) && (s.stale = (s.stale || 0) + 1) <= 3) {
+      setImmediate(() => { if (session === s) autoSend(s); });
+      return;
+    }
     const wait = floodWaitSeconds(failure);
     s.autoFails = wait ? s.autoFails : s.autoFails + 1;
-    if (s.autoFails > 5) {
-      s.autoOff = true;
-      s.autoNote = '';
-      core.toast('error', `Não foi possível enviar direto: ${friendlyError(failure)} As obras ficaram na lista de Importar.`);
-    } else {
-      const sec = wait ? wait + 2 : Math.min(120, 10 * 2 ** (s.autoFails - 1));
-      s.autoUntil = Date.now() + sec * 1000;
-      s.autoNote = wait ? `O Telegram pediu uma pausa de ${formatWait(wait)}. O envio continua sozinho depois.` : `${friendlyError(failure)} Tentando de novo em ${formatWait(sec)}.`;
-      const t = setTimeout(() => { if (session === s) autoSend(s); }, sec * 1000 + 50);
-      t.unref?.();
-    }
+    logImport(`envio direto falhou (${s.autoFails}): ${rawMessage(failure)}`);
+    // Muitas falhas seguidas: a lista aparece inteira, com o botão de enviar — mas ele continua tentando
+    const gaveUp = s.autoFails > 5;
+    if (gaveUp && !s.autoOff) core.toast('error', `O envio direto não está conseguindo: ${friendlyError(failure)} As obras lidas estão na lista de Importar.`);
+    s.autoOff = gaveUp;
+    const sec = wait ? wait + 2 : Math.min(120, 10 * 2 ** (Math.min(s.autoFails, 5) - 1));
+    s.autoUntil = Date.now() + sec * 1000;
+    s.autoNote = wait ? `O Telegram pediu uma pausa de ${formatWait(wait)}. O envio continua sozinho depois.`
+      : gaveUp ? `O envio direto não está conseguindo: ${friendlyError(failure)} Ele tenta de novo a cada 2 minutos; se preferir, use o botão de enviar, no rodapé.`
+        : `${friendlyError(failure)} Tentando de novo em ${formatWait(sec)}.`;
+    const t = setTimeout(() => { if (session === s) autoSend(s); }, sec * 1000 + 50);
+    t.unref?.();
     if (session === s) sendState();
   }).catch(() => {});
 }
@@ -370,6 +383,28 @@ function notifyDone() {
   doneInBatch = 0;
 }
 
+/** Registro das falhas da importação (importacao.log, na pasta de dados do app), para descobrir o motivo depois. */
+function logImport(line) {
+  fs.appendFile(userDir('importacao.log'), `${new Date().toISOString()} ${line}\n`, () => {});
+}
+
+const FIELD_PT = { title: 'título', originalTitle: 'título original', series: 'série', number: 'nº', volume: 'volume', authors: 'autoria', artists: 'arte', translators: 'tradução', publisher: 'editora', year: 'ano', month: 'mês', language: 'idioma', isbn: 'ISBN', category: 'gênero', tags: 'tags', description: 'sinopse', links: 'links', pages: 'páginas' };
+
+/** "title: Too big: expected string to have <=300 characters" → "o campo título passa de 300 caracteres" */
+function plainRefusal(text) {
+  const m = /^([\w.]+): (.*)$/.exec(String(text));
+  if (!m) return String(text);
+  const field = FIELD_PT[m[1].split('.')[0]] || m[1];
+  const big = /Too big: expected (string|array) to have <=(\d+)/i.exec(m[2]);
+  if (big) return `o campo ${field} passa de ${big[2]} ${big[1] === 'string' ? 'caracteres' : 'itens'}`;
+  const num = /Too (big|small): expected number to be ([<>]=?)(\d+)/i.exec(m[2]);
+  if (num) return `o campo ${field} está fora da faixa aceita (${num[2]} ${num[3]})`;
+  return `o campo ${field} não foi aceito (${m[2]})`;
+}
+
+/** Falha passageira (pausa pedida pelo Telegram, conexão): vale esperar e tentar de novo. */
+const isTransient = (err) => !!floodWaitSeconds(err) || /ENOTFOUND|EAI_AGAIN|ENETUNREACH|getaddrinfo|ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|Not connected|TIMEOUT|Connection closed|disconnect/i.test(rawMessage(err));
+
 /** Avisa o que foi direto para a fila e o que ficou esperando. */
 function reportAuto(s) {
   const t = s.sent;
@@ -379,6 +414,7 @@ function reportAuto(s) {
     t.extras ? plural(t.extras, 'formato novo entrou', 'formatos novos entraram') + ' em obras que já existem' : '',
     t.replaced ? plural(t.replaced, 'arquivo trocado', 'arquivos trocados') : '',
     t.same ? plural(t.same, 'arquivo já estava', 'arquivos já estavam') + ` no acervo e ${t.same === 1 ? 'ficou' : 'ficaram'} de fora` : '',
+    t.noCover ? plural(t.noCover, 'foi', 'foram') + ' sem capa (o Telegram recusou a imagem)' : '',
   ].filter(Boolean);
   const left = session === s && !s.autoOff ? planOf(s, duplicates.findDuplicates(s.drafts, works())).pending.size : 0;
   if (left) parts.push(`${plural(left, 'espera', 'esperam')} você em Importar`);
@@ -406,6 +442,8 @@ function updateDraft(id, patch) {
   const edited = session.edited.get(id) || new Set();
   for (const k of Object.keys(clean)) { edited.add(k); d.sources[k] = 'manual'; }
   session.edited.set(id, edited);
+  // Dados corrigidos numa obra que o catálogo tinha recusado: ela tenta ir de novo
+  if (d.sendError) { delete d.sendError; autoSend(session); }
   return d;
 }
 
@@ -478,18 +516,32 @@ async function commitImport(ids, { auto = false } = {}) {
   }
   try {
     const items = [];
-    let failed = null; // a capa de uma obra não foi: as anteriores entram mesmo assim (as capas delas já estão no canal)
+    let failed = null; // parou numa falha passageira: as anteriores entram mesmo assim (as capas delas já estão no canal)
+    let noCover = 0;   // capas que o Telegram recusou: a obra vai sem capa
     for (const [i, d] of go.entries()) {
       busy({ message: `Enviando as capas… ${i + 1} de ${go.length}` });
       const w = workFromDraft(d);
+      // Conferido antes de mandar a capa: uma obra com dado que o catálogo recusa não pode travar as outras
+      const refused = store.checkWork(w);
+      if (refused) {
+        if (!auto) throw userError(`"${w.title || d.name}" não pôde ser salva: ${refused}`, 'INVALID');
+        d.sendError = `O catálogo recusou os dados desta obra: ${plainRefusal(refused)}.`;
+        logImport(`"${d.name}" recusada pelo catálogo: ${refused}`);
+        continue;
+      }
       if (d.cover?.file && fs.existsSync(d.cover.file)) {
         try {
           const ref = await sendCover(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`, busy);
           w.cover = { messageId: ref.messageId, width: d.cover.width || 0, height: d.cover.height || 0 };
         } catch (err) {
-          if (!items.length && !auto) throw err;
-          failed = err;
-          break;
+          if (isTransient(err)) {
+            if (!items.length && !auto) throw err;
+            failed = err;
+            break;
+          }
+          // O Telegram não aceitou esta imagem (formato, proporção): a obra segue sem capa
+          noCover++;
+          logImport(`capa de "${d.name}" recusada: ${rawMessage(err)}`);
         }
       }
       items.push({ d, w });
@@ -528,7 +580,7 @@ async function commitImport(ids, { auto = false } = {}) {
     sendState();
     if (failed && !auto) throw failed; // pelo botão: o que deu certo já está na fila; o aviso diz por que parou
     return {
-      ok: true, works: saved.length, same: failed ? 0 : same.length, failed,
+      ok: true, works: saved.length, same: failed ? 0 : same.length, failed, noCover,
       extras: queued.filter((d) => dups.get(d.id).action === 'alternate').length, replaced: queued.filter((d) => dups.get(d.id).action === 'replace').length,
       skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`), waiting: waiting.map((d) => d.name),
     };

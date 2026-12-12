@@ -58,6 +58,7 @@ async function apply(promise, { paint = true } = {}) {
 
 function statusOf(d) {
   if (d.error) return h('span.badge.err', { title: d.error }, icon('alert'), 'erro');
+  if (d.sendError) return h('span.badge.err', { title: d.sendError }, icon('alert'), 'não enviou');
   if (tooBig(d)) return h('span.badge.err', { title: `O Telegram aceita ${limitLabel()}.${isPremium() ? '' : ' Com o Telegram Premium o limite sobe para 4 GB.'}` }, icon('alert'), 'grande demais');
   if (d.duplicateOf) return dupBadge(d);
   if (extrasOf(d).length) return h('span.badge.ok', { title: `Arquivo principal; vai junto: ${extrasOf(d).map((x) => fmtName(x.format)).join(', ')}` }, icon('check'), 'principal');
@@ -317,7 +318,7 @@ export function importView() {
   const auto = !!S.imp?.auto;
   const body = dropTarget(h('div.import-list',
     scanStrip(),
-    auto && S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', `${S.imp.autoNote} ${plural(onTheWay(), 'obra espera', 'obras esperam')} para entrar na fila de envio.`)) : null,
+    S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', auto ? `${S.imp.autoNote} ${plural(onTheWay(), 'obra espera', 'obras esperam')} para entrar na fila de envio.` : S.imp.autoNote)) : null,
     auto ? h('div.small.faint', list.length
       ? 'O que não depende de você já foi para a fila de envio. Aqui fica só o que espera uma decisão sua.'
       : 'Nada espera você até agora: o que é lido vai direto para a fila de envio.') : null,
@@ -391,6 +392,7 @@ export function draftInspector() {
           button('Trocar capa', { size: 'small', iconName: 'image', onClick: () => setCover({ kind: 'file' }) }),
           d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
+    d.sendError ? h('div.banner.error', icon('alert'), h('div.text', `${d.sendError} Corrija o dado na ficha abaixo: a obra vai para a fila assim que for aceita.`)) : null,
     d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
