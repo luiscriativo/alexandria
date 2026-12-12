@@ -317,6 +317,7 @@ export function importView() {
   const auto = !!S.imp?.auto;
   const body = dropTarget(h('div.import-list',
     scanStrip(),
+    auto && S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', `${S.imp.autoNote} ${plural(onTheWay(), 'obra espera', 'obras esperam')} para entrar na fila de envio.`)) : null,
     auto ? h('div.small.faint', list.length
       ? 'O que não depende de você já foi para a fila de envio. Aqui fica só o que espera uma decisão sua.'
       : 'Nada espera você até agora: o que é lido vai direto para a fila de envio.') : null,

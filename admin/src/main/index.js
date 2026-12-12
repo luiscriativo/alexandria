@@ -8,7 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile } = require('./shared/app-core');
 const { windowsIdentity } = require('./shared/win-shortcut');
-const { friendlyError, userError } = require('./shared/errors');
+const { friendlyError, userError, floodWaitSeconds, formatWait } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
 const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
@@ -177,7 +177,10 @@ function newSession() {
     running: false,        // há uma leitura em andamento (os novos arquivos entram na mesma fila)
     recent: new Set(),     // obras criadas nesta importação (para o melhor formato virar o principal)
     sent: newTally(),      // o que foi direto para a fila de envio desde a última vez que avisei
-    autoOff: false,        // o envio direto falhou: a lista aparece inteira, com o botão de enviar
+    autoOff: false,        // o envio direto desistiu: a lista aparece inteira, com o botão de enviar
+    autoFails: 0,          // tentativas seguidas que falharam
+    autoUntil: 0,          // não tentar de novo antes desta hora (pausa pedida pelo Telegram, queda de conexão)
+    autoNote: '',          // por que o envio direto está esperando (aparece na tela)
   };
   return session;
 }
@@ -203,6 +206,7 @@ function publicState() {
     skipped: session.skipped.slice(0, 200),
     // auto: o que não tem "needs" está a caminho da fila de envio e não precisa aparecer na lista
     auto: canAuto() && !session.autoOff,
+    autoNote: session.autoNote,
     drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, needs: pending.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
   };
 }
@@ -265,6 +269,7 @@ async function addToImport(paths) {
   if (!list.length) return publicState();
   core.settings.set({ lastFolder: path.dirname(list[0]) });
   s.autoOff = false;
+  s.autoFails = 0;
   const before = s.scan || { done: 0, total: 0 };
   s.scan = { ...before, stage: 'scanning', found: 0, scanned: 0 };
   sendState();
@@ -313,23 +318,41 @@ function serial(fn) {
   return run;
 }
 
-/** Envio direto: manda para o catálogo e para a fila tudo o que não espera uma decisão. */
+/**
+ * Envio direto: manda para o catálogo e para a fila tudo o que não espera uma decisão. Se o
+ * Telegram pedir uma pausa ou a conexão cair, espera e tenta de novo sozinho (o que já foi não
+ * volta); só depois de várias falhas seguidas desiste e mostra a lista inteira, com o botão.
+ */
 function autoSend(s) {
   serial(async () => {
-    if (session !== s || s.autoOff || !canAuto()) return;
+    if (session !== s || s.autoOff || !canAuto() || Date.now() < s.autoUntil) return;
     let dups = duplicates.findDuplicates(s.drafts, works());
     if (duplicates.preferBetterFormat(s.drafts, dups, works(), s.recent)) dups = duplicates.findDuplicates(s.drafts, works());
     const { ids } = planOf(s, dups);
     if (!ids.length) return;
+    let failure = null;
     try {
       const r = await commitImport(ids, { auto: true });
       s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same;
+      failure = r.failed || null; // parou no meio: o que já tinha capa foi; o resto fica para a próxima tentativa
     } catch (err) {
-      // Não deu (sem conexão, catálogo em conflito…): a lista aparece inteira e o botão de enviar continua lá
-      s.autoOff = true;
-      core.toast('error', `Não foi possível enviar direto: ${friendlyError(err)} As obras ficaram na lista de Importar.`);
-      if (session === s) sendState();
+      failure = err;
     }
+    if (!failure) { s.autoFails = 0; if (s.autoNote) { s.autoNote = ''; if (session === s) sendState(); } return; }
+    const wait = floodWaitSeconds(failure);
+    s.autoFails = wait ? s.autoFails : s.autoFails + 1;
+    if (s.autoFails > 5) {
+      s.autoOff = true;
+      s.autoNote = '';
+      core.toast('error', `Não foi possível enviar direto: ${friendlyError(failure)} As obras ficaram na lista de Importar.`);
+    } else {
+      const sec = wait ? wait + 2 : Math.min(120, 10 * 2 ** (s.autoFails - 1));
+      s.autoUntil = Date.now() + sec * 1000;
+      s.autoNote = wait ? `O Telegram pediu uma pausa de ${formatWait(wait)}. O envio continua sozinho depois.` : `${friendlyError(failure)} Tentando de novo em ${formatWait(sec)}.`;
+      const t = setTimeout(() => { if (session === s) autoSend(s); }, sec * 1000 + 50);
+      t.unref?.();
+    }
+    if (session === s) sendState();
   }).catch(() => {});
 }
 
@@ -454,12 +477,19 @@ async function commitImport(ids, { auto = false } = {}) {
   }
   try {
     const items = [];
+    let failed = null; // a capa de uma obra não foi: as anteriores entram mesmo assim (as capas delas já estão no canal)
     for (const [i, d] of go.entries()) {
       busy({ message: `Enviando as capas… ${i + 1} de ${go.length}` });
       const w = workFromDraft(d);
       if (d.cover?.file && fs.existsSync(d.cover.file)) {
-        const ref = await core.telegram.sendPhoto(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`);
-        w.cover = { messageId: ref.messageId, width: d.cover.width || 0, height: d.cover.height || 0 };
+        try {
+          const ref = await sendCover(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`, busy);
+          w.cover = { messageId: ref.messageId, width: d.cover.width || 0, height: d.cover.height || 0 };
+        } catch (err) {
+          if (!items.length && !auto) throw err;
+          failed = err;
+          break;
+        }
       }
       items.push({ d, w });
     }
@@ -473,11 +503,13 @@ async function commitImport(ids, { auto = false } = {}) {
     });
     // Arquivos de obras que já existem (no acervo ou que acabaram de entrar)
     const newWorkOf = new Map(items.map((x, i) => [x.d.id, saved[i].id]));
+    const queued = []; // os de outro formato que entraram de fato (a obra deles existe)
     for (const d of extras) {
       const m = dups.get(d.id);
       const workId = m.workId || newWorkOf.get(m.draftId);
       const w = store.getWork(workId);
       if (!w) continue;
+      queued.push(d);
       const replace = m.action === 'replace';
       const slot = replace ? m.slot : d.format;
       if (replace && slot === 'main') sources[workId] = { path: d.path, pack: !!d.pack };
@@ -488,18 +520,33 @@ async function commitImport(ids, { auto = false } = {}) {
     }
     writeJsonAtomic(userDir('sources.json'), sources);
     queue.add(jobs);
-    const sent = new Set([...go, ...extras, ...same].map((d) => d.id));
+    const sent = new Set([...items.map((x) => x.d), ...queued, ...(failed ? [] : same)].map((d) => d.id));
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
     if (!s.drafts.length && !s.scan) session = null;
     cleanCovers();
     sendState();
+    if (failed && !auto) throw failed; // pelo botão: o que deu certo já está na fila; o aviso diz por que parou
     return {
-      ok: true, works: saved.length, same: same.length,
-      extras: extras.filter((d) => dups.get(d.id).action === 'alternate').length, replaced: extras.filter((d) => dups.get(d.id).action === 'replace').length,
+      ok: true, works: saved.length, same: failed ? 0 : same.length, failed,
+      extras: queued.filter((d) => dups.get(d.id).action === 'alternate').length, replaced: queued.filter((d) => dups.get(d.id).action === 'replace').length,
       skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`), waiting: waiting.map((d) => d.name),
     };
   } finally {
     busy(null);
+  }
+}
+
+/** Manda uma capa para o canal. Pausa curta pedida pelo Telegram (até 2 min) é esperada aqui mesmo. */
+async function sendCover(buffer, caption, busy = () => {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await core.telegram.sendPhoto(buffer, caption);
+    } catch (err) {
+      const wait = floodWaitSeconds(err);
+      if (!wait || wait > 120 || attempt >= 2) throw err;
+      busy({ message: `O Telegram pediu uma pausa de ${formatWait(wait)}…` });
+      await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
+    }
   }
 }
 
@@ -818,7 +865,14 @@ app.whenReady().then(async () => {
   queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, isPremium, captionFor });
 
   store.on('catalog', (c) => core.send('catalog', c));
-  store.on('status', (s) => core.send('catalog:status', s));
+  let couldAuto = false;
+  store.on('status', (s) => {
+    core.send('catalog:status', s);
+    // O conflito do catálogo foi resolvido (ou o catálogo carregou): o envio direto volta
+    const can = canAuto();
+    if (can && !couldAuto && session) { autoSend(session); sendState(); }
+    couldAuto = can;
+  });
   store.on('conflict', (c) => core.notify(c?.massRemoval ? 'O catálogo do canal perdeu obras' : 'A mesma obra foi editada em dois lugares', 'Abra o Alexandria Admin para escolher qual versão fica.'));
   // Outro app publicou enquanto havia alterações daqui: as duas foram juntadas (quando este app só recebe, a tela já mostra)
   store.on('merged', (m) => {
@@ -842,7 +896,7 @@ app.whenReady().then(async () => {
     await store.load();
     queue.setPaused(false);
     // O canal abriu com obras já lidas na importação: as que não esperam nada vão agora
-    if (session) { session.autoOff = false; autoSend(session); sendState(); }
+    if (session) { session.autoOff = false; session.autoUntil = 0; autoSend(session); sendState(); }
   });
   core.on('channel-changed', () => { queue.setPaused(true); store.reset(); });
   core.on('logged-out', () => { queue.setPaused(true); store.reset(); });
@@ -851,6 +905,9 @@ app.whenReady().then(async () => {
   core.createWindow();
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
+  // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
+  // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo
+  core.win.once('closed', () => app.quit());
   core.win.on('close', (e) => {
     if (quitConfirmed || core.quitting || !queue.isBusy()) return;
     e.preventDefault();
