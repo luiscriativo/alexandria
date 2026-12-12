@@ -66,3 +66,17 @@ test('conversão para módulo ES (interface)', () => {
   assert.ok(!out.includes('use strict'));
   assert.throws(() => toEsm("const x = require('fs');\nmodule.exports = { x };", 'y.js'), /require/);
 });
+
+test('obra lida do arquivo cabe nos limites do catálogo em vez de ser recusada', () => {
+  const { workFromDraft } = require('../main/work-meta');
+  const { validateWork } = require('../main/catalog');
+  const d = { name: 'Direito.epub', format: 'epub', pages: 0, fingerprint: 'f', sources: {}, meta: {
+    kind: 'book', title: 'T'.repeat(400), series: '', number: '', volume: 99999, authors: Array.from({ length: 60 }, (_, i) => `Autor ${i}`), artists: [], translators: [],
+    publisher: 'Saraiva', year: 0, month: 13, language: 'pt', isbn: '', category: '', tags: ['x'.repeat(100)], description: `${'palavra '.repeat(900)}fim`, rtl: false, links: ['não é link', 'https://exemplo.com/a'],
+  } };
+  const w = workFromDraft(d);
+  assert.equal(w.description.length <= 5000 && w.description.endsWith('…'), true);
+  assert.deepEqual([w.title.length, w.authors.length, w.year, w.month, w.volume, w.tags[0].length, w.links], [300, 40, null, null, null, 60, ['https://exemplo.com/a']]);
+  const v = validateWork({ ...w, id: 'abc', addedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+  assert.equal(v.ok, true, v.error);
+});

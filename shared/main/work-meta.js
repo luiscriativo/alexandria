@@ -99,15 +99,44 @@ function fitToCatalog(d, works = []) {
   }
 }
 
-/** Obra pronta para o catálogo a partir do rascunho. */
+// Limites do catálogo (shared/schema.js). O que vem de dentro dos arquivos às vezes passa deles —
+// um EPUB com a sinopse de 8 mil caracteres, 60 "autores", ano 0 — e a obra seria recusada.
+const TEXT_MAX = { title: 300, originalTitle: 300, series: 200, number: 24, publisher: 160, language: 16, isbn: 20, category: 80, description: 5000 };
+
+/** Corta um texto no limite, na última palavra inteira, com reticências. */
+function clip(v, max) {
+  const t = String(v ?? '').trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max * 0.8 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+}
+
+/**
+ * Ajusta a obra aos limites do catálogo em vez de deixá-la ser recusada: textos cortados,
+ * listas encurtadas, número fora da faixa vira vazio, link inválido sai.
+ */
+function fitLimits(w) {
+  for (const [k, max] of Object.entries(TEXT_MAX)) if (typeof w[k] === 'string') w[k] = clip(w[k], max);
+  const names = (v) => (Array.isArray(v) ? v : []).map((x) => clip(x, 160)).filter(Boolean).slice(0, 40);
+  w.authors = names(w.authors); w.artists = names(w.artists); w.translators = names(w.translators);
+  w.tags = (Array.isArray(w.tags) ? w.tags : []).map((x) => clip(x, 60)).filter(Boolean).slice(0, 20);
+  const int = (v, min, max) => (Number.isInteger(v) && v >= min && v <= max ? v : null);
+  w.volume = int(w.volume, 0, 9999); w.year = int(w.year, 1450, 2100); w.month = int(w.month, 1, 12);
+  w.links = (Array.isArray(w.links) ? w.links : []).filter((u) => typeof u === 'string' && u.length <= 500 && /^https?:\/\/\S+$/i.test(u)).slice(0, 8);
+  w.pages = Number.isInteger(w.pages) && w.pages > 0 ? w.pages : 0;
+  return w;
+}
+
+/** Obra pronta para o catálogo a partir do rascunho (já dentro dos limites do catálogo). */
 function workFromDraft(d) {
   const m = d.meta;
-  return {
+  return fitLimits({
     kind: m.kind, format: d.format, title: (m.title || m.series || d.name).trim(), originalTitle: m.originalTitle || '', series: m.series || '', number: m.number || '',
     volume: m.volume ?? null, authors: m.authors || [], artists: m.artists || [], translators: m.translators || [], publisher: m.publisher || '', year: m.year ?? null,
     month: m.month ?? null, language: m.language || '', isbn: m.isbn || '', category: m.category || '', tags: m.tags || [], description: m.description || '',
     rtl: !!m.rtl, pages: d.pages || 0, cover: null, file: null, links: m.links || [], sources: { ...d.sources }, sourceName: d.name, fingerprint: d.fingerprint || '',
-  };
+  });
 }
 
-module.exports = { cleanMeta, knownSeries, canonicalMeta, fitToCatalog, workFromDraft, TEXT_FIELDS, LIST_FIELDS };
+module.exports = { cleanMeta, knownSeries, canonicalMeta, fitToCatalog, workFromDraft, fitLimits, TEXT_FIELDS, LIST_FIELDS };
