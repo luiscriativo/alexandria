@@ -1,0 +1,318 @@
+// Buscar livros e Downloads: leitura dos nomes, "já tenho", as três fontes (Prowlarr e os dois
+// sites diretos, com páginas), o caminho do download até o acervo e as travas do "Excluir".
+// Tudo contra servidores de mentira (scripts/fake-downloads.js): nada toca o servidor de verdade.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
+const { startFake } = require('../../scripts/fake-downloads');
+const { parseRelease } = require('../src/main/downloads/release-title');
+const { indexWorks, findOwned, knownAuthor } = require('../src/main/downloads/owned');
+const { Prowlarr, bookTargets, onePerSite, cleanGuid } = require('../src/main/downloads/prowlarr');
+const { Transmission } = require('../src/main/downloads/transmission');
+const { Capybara } = require('../src/main/downloads/capybara');
+const { Amigos } = require('../src/main/downloads/amigos');
+const { Downloads } = require('../src/main/downloads/downloads');
+const { seedInfo, siteKey } = require('../src/main/downloads/sites');
+const { isUnder } = require('../src/main/downloads/wire');
+const { CoverFinder } = require('../src/main/downloads/cover-finder');
+const archive = require('../src/main/shared/archive');
+
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+// ── Nomes ────────────────────────────────────────────────────────────────
+
+test('nome do torrent: título, autor, formato e ano, no jeito de cada site', () => {
+  const p = (t) => { const r = parseRelease(t); return [r.title, r.author, r.format, r.year]; };
+  assert.deepEqual(p('As bactérias que nos curam (Alexandra Vasconcelos).epub'), ['As bactérias que nos curam', 'Alexandra Vasconcelos', 'epub', null]);
+  assert.deepEqual(p('Xiran Jay Zhao - Viuva de ferro.mobi'), ['Viuva de ferro', 'Xiran Jay Zhao', 'mobi', null]);
+  assert.deepEqual(p('-s- Historias de Tia Nastacia - Monteiro Lobato.pdf'), ['Historias de Tia Nastacia', 'Monteiro Lobato', 'pdf', null]);
+  assert.deepEqual(p('Orixas_ Os Deuses que Habitam e - Reginaldo Prandi.epub'), ['Orixas: Os Deuses que Habitam e', 'Reginaldo Prandi', 'epub', null]);
+  assert.deepEqual(p('Como e Dificil Ser Gente!_ Um N - Bueno, Sandra.epub'), ['Como e Dificil Ser Gente!: Um N', 'Sandra Bueno', 'epub', null]);
+  assert.deepEqual(p('O Senhor dos Anéis: A Sociedade do Anel - J.R.R. Tolkien [1954]'), ['O Senhor dos Anéis: A Sociedade do Anel', 'J.R.R. Tolkien', '', 1954]);
+  assert.deepEqual(p('Econometrics Analysis - Greene 2017.English.pdf'), ['Econometrics Analysis', 'Greene', 'pdf', 2017]);
+  assert.deepEqual(p('Meu Amor É De Outro Planeta'), ['Meu Amor É De Outro Planeta', '', '', null]);
+});
+
+test('audiolivro é reconhecido pelo nome (não entra na grade de e-books)', () => {
+  assert.equal(parseRelease('O Hobbit - J.R.R. Tolkien, Reinaldo José Lopes [2019] [AUDIOBOOK]').audio, true);
+  assert.equal(parseRelease('Série Ziraldo: A Bela Borboleta Vol. 5 - Ziraldo [2026] [AUDIOBOOK] [BiOMA]').audio, true);
+  assert.equal(parseRelease('O Hobbit - J.R.R. Tolkien [1937]').audio, false);
+});
+
+// ── Já tenho? ────────────────────────────────────────────────────────────
+
+const WORKS = [
+  { id: '1', title: 'O Senhor dos Anéis: A Sociedade do Anel', authors: ['J.R.R. Tolkien'], format: 'epub', file: { size: 2100000 } },
+  { id: '2', title: 'Orixás: Os Deuses que Habitam em Nós', authors: ['Reginaldo Prandi'], format: 'epub' },
+  { id: '3', title: 'Viúva de Ferro', authors: ['Xiran Jay Zhao'], format: 'mobi', alternates: [{ format: 'epub' }] },
+  { id: '4', title: 'It', authors: ['Stephen King'], format: 'epub' },
+  { id: '5', title: 'Lacerda', authors: [], format: 'pdf' },
+  { id: '6', title: 'Dom Casmurro', authors: ['Machado de Assis'], format: 'epub' },
+];
+
+test('já tenho: acha pelo título e autor, sem acento, cortado e nas duas ordens', () => {
+  const idx = indexWorks(WORKS);
+  const has = (t) => findOwned(parseRelease(t, { knownAuthor: knownAuthor(idx) }), idx)?.id || null;
+  assert.equal(has('O Senhor dos Anéis: A Sociedade do Anel - J.R.R. Tolkien [1954]'), '1');
+  assert.equal(has('O Senhor dos Aneis_ A Sociedade - J.R.R. Tolkien.epub'), '1', 'título cortado pelo BJ-Share');
+  assert.equal(has('Orixas_ Os Deuses que Habitam e - Reginaldo Prandi.epub'), '2');
+  assert.equal(has('Xiran Jay Zhao - Viuva de ferro.mobi'), '3', 'autor primeiro');
+  assert.equal(has('Lacerda - Mário Magalhães'), '5', 'obra sem autor no acervo vale pelo título');
+  assert.deepEqual(findOwned(parseRelease('Xiran Jay Zhao - Viuva de ferro.mobi'), idx).formats, ['mobi', 'epub']);
+});
+
+test('já tenho: não confunde título curto, outro autor ou livro parecido', () => {
+  const idx = indexWorks(WORKS);
+  const has = (t) => findOwned(parseRelease(t, { knownAuthor: knownAuthor(idx) }), idx)?.id || null;
+  assert.equal(has('It a Coisa - Stephen King.epub'), null, '"It" é curto demais para valer como começo');
+  assert.equal(has('Dom Casmurro - Outro Autor Qualquer.epub'), null, 'mesmo título, outro autor');
+  assert.equal(has('Dom Quixote - Miguel de Cervantes.epub'), null);
+  assert.equal(findOwned(parseRelease('Arthur Conan Doyle - Sherlock Holmes - The Complete Collection'), indexWorks([{ id: '9', title: 'Um Estudo em Vermelho', series: 'Sherlock Holmes', authors: ['Arthur Conan Doyle'], format: 'epub' }])), null, 'a coleção não é um livro da série');
+  assert.equal(has('It'), null, 'sem autor, uma palavra só não convence');
+  assert.equal(has('Dom Casmurro'), '6', 'sem autor, o título inteiro de duas palavras vale');
+  assert.equal(findOwned(parseRelease('qualquer'), indexWorks([])), null);
+});
+
+// ── Fontes ───────────────────────────────────────────────────────────────
+
+test('Prowlarr: uma busca por site só na categoria de livros dele, com a capa quando vem', async () => {
+  const fake = await startFake({ dir: tmpDir('alx-dl-') });
+  try {
+    const pw = new Prowlarr(() => ({ url: fake.base, key: 'demo' }));
+    const targets = onePerSite(bookTargets(await pw.indexers()));
+    assert.deepEqual(targets.map((t) => [t.site, t.categories]).sort(), [['amigosshare', [100058]], ['bjshare', [100010]], ['capybarabr', [100011]]], 'HQs e audiolivros ficam de fora; BJ-Share duplicado conta uma vez');
+    const amigos = targets.find((t) => t.site === 'amigosshare');
+    const list = await pw.latest({ indexerIds: [amigos.id], categories: amigos.categories });
+    assert.equal(list.length, 100);
+    assert.match(list[0].poster, /^https:\/\/amigos-share\.club\//);
+    assert.ok(!/SEGREDO|signature/.test(list[0].guid), 'o código guardado não leva a assinatura do link');
+    assert.equal((await pw.latest({ indexerIds: [amigos.id], categories: amigos.categories, offset: 100 })).length, 0, 'o Prowlarr não pagina');
+    const tolkien = await pw.search('tolkien', { indexerIds: [targets.find((t) => t.site === 'bjshare').id], categories: [100010] });
+    assert.deepEqual(tolkien.map((r) => r.title).sort(), ['Em Busca de Tolkien_ Uma Odisse - Erico Borgo.epub', 'O Senhor dos Aneis_ A Sociedade - J.R.R. Tolkien.epub']);
+    const bad = new Prowlarr(() => ({ url: fake.base, key: 'errada' }));
+    await assert.rejects(() => bad.test(), /recusou a chave/);
+  } finally { await fake.close(); }
+});
+
+test('código de um resultado nunca guarda a chave pessoal', () => {
+  assert.equal(cleanGuid('https://capybarabr.com/torrent/download/107730.abcdef0123456789abcdef0123456789'), 'https://capybarabr.com/torrents/107730');
+  assert.equal(cleanGuid('https://amigos-share.club/api/v1/torrents/77808/download/354?signature=0123456789abcdef0123456789abcdef'), 'https://amigos-share.club/torrents/77808', 'sem a assinatura nem o número da conta; igual ao código do site direto');
+  assert.equal(cleanGuid('https://bj-share.info/torrents.php?action=download&id=824262&source=browse&authkey=abc&torrent_pass=def'), 'https://bj-share.info/torrents.php?action=download&id=824262&source=browse');
+});
+
+test('CapybaraBR direto: páginas de verdade, só e-books ao navegar, audiolivro fora na busca', async () => {
+  const fake = await startFake({ dir: tmpDir('alx-dl-') });
+  try {
+    const cb = new Capybara(() => 'demo', { base: `${fake.base}/capy` });
+    const p1 = await cb.page({});
+    assert.equal(p1.results.length, 100);
+    assert.equal(p1.hasNext, true);
+    assert.ok(p1.results.every((r) => !r.audio), 'sem audiolivros');
+    assert.ok(p1.filtered, 'aprendeu os códigos dos formatos e pediu só e-books');
+    assert.equal(p1.results[0].format, 'epub');
+    const p2 = await cb.page({ page: 2 });
+    assert.equal(p2.page, 2);
+    assert.notEqual(p2.results[0].guid, p1.results[0].guid);
+    const p3 = await cb.page({ page: 3 });
+    assert.equal(p3.hasNext, false, 'a última página diz que acabou');
+    const found = await cb.page({ name: 'trabalhadores' });
+    assert.equal(found.results.length, 0, 'na busca o audiolivro vem do site e sai aqui');
+    const buf = await cb.torrent(p1.results[0]);
+    assert.equal(buf[0], 0x64, 'o .torrent veio pelo link do próprio site');
+    assert.ok(!JSON.stringify(p1).includes('SEGREDO'), 'o link com a chave não sai do módulo');
+    await assert.rejects(() => new Capybara(() => 'errada', { base: `${fake.base}/capy` }).test(), /recusou a chave/);
+  } finally { await fake.close(); }
+});
+
+test('Amigos Share direto: páginas; se o site ignorar o número da página, fica só a primeira', async () => {
+  const fake = await startFake({ dir: tmpDir('alx-dl-') });
+  try {
+    const am = new Amigos(() => 'demo', { base: `${fake.base}/amigos` });
+    const p1 = await am.page({});
+    assert.equal(p1.results.length, 100);
+    assert.equal(p1.hasNext, true);
+    assert.match(p1.results[0].poster, /^https:/);
+    const p3 = await am.page({ page: 3 });
+    assert.equal(p3.results.length, 60);
+    assert.equal(p3.hasNext, false);
+    assert.equal((await am.torrent(p1.results[0]))[0], 0x64);
+    assert.ok(!JSON.stringify(p1).includes('SEGREDO'));
+    // Um site que devolve sempre a primeira página
+    fake.state.amigosNoPaging = true;
+    const am2 = new Amigos(() => 'demo', { base: `${fake.base}/amigos` });
+    assert.equal((await am2.page({})).results.length, 100);
+    const again = await am2.page({ page: 2 });
+    assert.deepEqual([again.results.length, again.hasNext, again.noPaging], [0, false, true]);
+    assert.equal((await am2.page({ page: 3 })).noPaging, true, 'não pergunta de novo');
+  } finally { await fake.close(); }
+});
+
+// ── Do download ao acervo ────────────────────────────────────────────────
+
+async function setup({ speedMs = 150, upload } = {}) {
+  const dir = tmpDir('alx-dl-');
+  const local = path.join(dir, 'baixados');
+  const fake = await startFake({ dir: local, speedMs });
+  const pw = new Prowlarr(() => ({ url: fake.base, key: 'demo' }));
+  const tr = new Transmission(() => ({ url: fake.base }));
+  const up = { state: 'importing', works: 0 };
+  const downloads = new Downloads({ dir, transmission: tr, prowlarr: pw, getSettings: () => ({ localDir: local, seedGoals: {} }), uploadState: upload || (() => ({ ...up })) });
+  const first = async (site = 'amigosshare') => { const t = onePerSite(bookTargets(await pw.indexers())).find((x) => x.site === site); return (await pw.latest({ indexerIds: [t.id], categories: t.categories }))[0]; };
+  return { dir, local, fake, pw, tr, downloads, up, first, close: async () => { downloads.stop(); await fake.close(); } };
+}
+
+test('baixar: vai para o Transmission com a etiqueta, termina, o arquivo aparece e fica pronto para a importação', async () => {
+  const s = await setup();
+  try {
+    const rel = await s.first();
+    const ready = [];
+    s.downloads.on('ready', (r) => ready.push(r.id));
+    const { item, duplicate } = await s.downloads.grab(rel);
+    assert.equal(duplicate, false);
+    assert.equal(item.state, 'downloading');
+    assert.deepEqual([...s.fake.state.torrents.values()][0].labels, ['alexandria']);
+    assert.equal((await s.downloads.grab(rel)).duplicate, true, 'o mesmo resultado não baixa duas vezes');
+    await sleep(250);
+    await s.downloads.poll();
+    assert.equal(item.state, 'downloaded');
+    assert.equal(item.pathError, '');
+    assert.ok(fs.existsSync(item.localPath), 'o arquivo baixado está acessível pelo caminho deste computador');
+    assert.deepEqual(ready, [item.id]);
+    // É um EPUB de verdade: a importação consegue ler
+    assert.ok((await archive.listEntries(item.localPath, 'cbz')).some((e) => e.name === 'META-INF/container.xml'));
+    // A lista sobrevive a fechar e abrir o app
+    s.downloads.save();
+    const again = new Downloads({ dir: s.dir, transmission: s.tr, prowlarr: s.pw, getSettings: () => ({ localDir: s.local }), uploadState: () => ({ state: 'none', works: 0 }) });
+    assert.equal(again.get(item.id).state, 'downloaded');
+    assert.deepEqual(again.waiting().map((r) => r.id), [item.id]);
+  } finally { await s.close(); }
+});
+
+test('do download ao acervo: importação → fila de envio → semeando, e "nada entrou" quando era repetido', async () => {
+  const s = await setup();
+  try {
+    const { item } = await s.downloads.grab(await s.first());
+    await sleep(250);
+    await s.downloads.poll();
+    s.downloads.importing(item.id);
+    assert.equal(item.state, 'importing');
+    await s.downloads.poll();
+    assert.equal(item.state, 'importing', 'enquanto a importação tem o arquivo, fica nela');
+    Object.assign(s.up, { state: 'pending', works: 1, title: 'As bactérias que nos curam', ids: ['w1'] });
+    s.downloads.relink();
+    assert.deepEqual([item.state, item.works, item.workTitle, item.workIds], ['uploading', 1, 'As bactérias que nos curam', ['w1']]);
+    Object.assign(s.up, { state: 'attention' });
+    s.downloads.relink();
+    assert.match(item.attention, /erro ou parados/);
+    Object.assign(s.up, { state: 'done' });
+    s.downloads.relink();
+    assert.equal(item.state, 'sent');
+    assert.equal(s.downloads.publicItem(item).seed.goalDays, 7, 'meta padrão de 7 dias');
+
+    // Outro: reconhecido como repetido na importação (nenhuma obra nova)
+    const other = (await s.downloads.grab(await s.first('bjshare'))).item;
+    await sleep(250);
+    await s.downloads.poll();
+    s.downloads.importing(other.id);
+    Object.assign(s.up, { state: 'none', works: 0, title: '', ids: [] });
+    s.downloads.imported(other.id);
+    assert.deepEqual([other.state, other.works], ['sent', 0]);
+    assert.equal(s.downloads.reimport(other.id), true, '"Importar de novo" devolve para a importação');
+    assert.equal(other.state, 'downloaded');
+  } finally { await s.close(); }
+});
+
+test('excluir: bloqueia enquanto importa ou envia, avisa da meta e de quem semeia sozinho, e só apaga o que é do Admin', async () => {
+  const s = await setup();
+  try {
+    const { item } = await s.downloads.grab(await s.first());
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'blocked', 'na importação (ainda nem terminou de ler)');
+    Object.assign(s.up, { state: 'none' });
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'downloading');
+    await sleep(250);
+    await s.downloads.poll();
+    Object.assign(s.up, { state: 'pending', works: 1 });
+    const blocked = await s.downloads.removeCheck(item.id);
+    assert.equal(blocked.level, 'blocked');
+    assert.match(blocked.reason, /ainda está subindo/);
+    Object.assign(s.up, { state: 'none', works: 0 });
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'notSaved');
+    Object.assign(s.up, { state: 'done', works: 1 });
+    s.downloads.importing(item.id);
+    s.downloads.imported(item.id);
+    assert.equal(item.state, 'sent');
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'alone', 'o Amigos Share de mentira diz que só há 1 enviando: você');
+    [...s.fake.state.torrents.values()][0].seeders = 5;
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'goal', 'faltam os 7 dias');
+    assert.deepEqual(await s.downloads.remove(item.id, 'ok').then((r) => [r.changed, r.check.level]), [true, 'goal'], 'confirmou "pode excluir", mas a situação é outra: não exclui');
+    assert.ok(fs.existsSync(item.localPath));
+    s.fake.state.seedBoost = 8 * 86400;
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'ok', 'meta cumprida');
+    // Sem a etiqueta do Admin, não apaga
+    [...s.fake.state.torrents.values()][0].labels = [];
+    assert.match((await s.downloads.removeCheck(item.id)).reason, /etiqueta "alexandria"/);
+    [...s.fake.state.torrents.values()][0].labels = ['alexandria'];
+    const local = item.localPath;
+    const r = await s.downloads.remove(item.id, 'ok');
+    assert.equal(r.removed, true);
+    assert.equal(item.state, 'cleared');
+    assert.equal(fs.existsSync(local), false, 'o Transmission apagou o arquivo');
+    assert.equal(s.fake.state.torrents.size, 0);
+  } finally { await s.close(); }
+});
+
+test('servidor sem espaço ou fora do ar: não manda baixar e diz por quê', async () => {
+  const s = await setup();
+  try {
+    const rel = await s.first();
+    s.fake.state.freeSpace = 1024 ** 3; // menos que a folga de 2 GB
+    await assert.rejects(() => s.downloads.grab(rel), (err) => err.code === 'NO_SPACE' && /Não há espaço no servidor/.test(err.message));
+    assert.equal(s.fake.state.torrents.size, 0);
+    s.fake.state.freeSpace = 400 * 1024 ** 3;
+    s.fake.state.down.add('transmission');
+    await assert.rejects(() => s.downloads.grab(rel), /Sem conexão com o Transmission/);
+    assert.equal(s.downloads.publicStatus().online, false);
+  } finally { await s.close(); }
+});
+
+// ── Peças pequenas ───────────────────────────────────────────────────────
+
+test('semeio: meta por site, contagem e torrent apagado no site', () => {
+  assert.equal(siteKey('Amigos Share Club'), 'amigosshare');
+  assert.equal(siteKey('BJ-Share (tags)'), 'bjshare');
+  assert.equal(siteKey('', 'tracker.capybarabr.com'), 'capybarabr');
+  const d = seedInfo({ indexer: 'Amigos Share Club', seedingSec: 3 * 86400, seeding: true, others: 2 }, {});
+  assert.deepEqual([d.goalDays, d.leftSec, d.reached, d.running, d.others], [7, 4 * 86400, false, true, 2]);
+  assert.equal(seedInfo({ indexer: 'BJ-Share', seedingSec: 86400 }, { bjshare: 1 }).reached, true, 'a sua meta para o site vale');
+  assert.equal(seedInfo({ indexer: 'BJ-Share', seedingSec: 0 }, { bjshare: 0 }).reached, true, '0 = sem meta');
+  assert.equal(seedInfo({ indexer: 'BJ-Share', error: 'Unregistered torrent' }, {}).gone, true);
+});
+
+test('caminho dentro da pasta do download (rede, maiúsculas, vizinhos com nome parecido)', () => {
+  assert.equal(isUnder('\\\\srv\\HD01\\download\\complete\\Livro.epub', '\\\\srv\\hd01\\download\\complete\\livro.epub'), true);
+  assert.equal(isUnder('C:\\baixados\\Pack\\a.epub', 'C:\\baixados\\Pack'), true);
+  assert.equal(isUnder('C:\\baixados\\Pack 2\\a.epub', 'C:\\baixados\\Pack'), false);
+  assert.equal(isUnder('C:\\baixados\\a.epub', ''), false);
+});
+
+test('capa pela internet: guarda só o endereço, não pergunta duas vezes e não aceita livro de outro título', async () => {
+  const dir = tmpDir('alx-dl-');
+  let calls = 0;
+  const lookup = async (q) => { calls++; return { results: q.title === 'Lacerda' ? [{ title: 'Outro livro', coverUrl: 'https://x/errado.jpg' }, { title: 'Lacerda: uma biografia', coverUrl: 'https://x/lacerda.jpg' }] : [], errors: [] }; };
+  const cf = new CoverFinder({ file: path.join(dir, 'capas.json'), lookup });
+  assert.equal(cf.cached('Lacerda', 'Mário Magalhães'), '');
+  assert.equal(await cf.find('Lacerda', 'Mário Magalhães'), 'https://x/lacerda.jpg');
+  assert.equal(await cf.find('Lacerda', 'Mário Magalhães'), 'https://x/lacerda.jpg');
+  assert.equal(await cf.find('Livro que ninguém tem', ''), '');
+  assert.equal(await cf.find('Livro que ninguém tem', ''), '');
+  assert.equal(calls, 2, 'cada livro é procurado uma vez');
+  assert.equal(cf.cached('lacerda', 'MARIO MAGALHAES'), 'https://x/lacerda.jpg');
+  // As duas bases fora do ar: não fica anotado como "não achei"
+  const off = new CoverFinder({ file: path.join(dir, 'capas2.json'), lookup: async () => ({ results: [], errors: ['a', 'b'] }) });
+  await off.find('Dom Casmurro', '');
+  assert.equal(off.map.size, 0);
+});

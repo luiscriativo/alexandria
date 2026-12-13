@@ -71,3 +71,59 @@
 
 .alt-files .row { gap: 8px; align-items: flex-start; }
 .alt-files .grow .btn { margin: 4px 0 0 -8px; }
+
+/* ── Buscar livros e Downloads ── */
+.rail-sep { width: 26px; height: 1px; background: var(--border-strong); margin: 6px 0; flex: none; }
+.a-top .dl-search { width: min(420px, 32vw); }
+.dl-hide { gap: 8px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.dl-search-page { display: flex; flex-direction: column; gap: 14px; }
+.dl-search-page.loading .dl-grid { opacity: .55; transition: opacity .2s var(--ease); }
+.dl-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.dl-tile { cursor: pointer; }
+.dl-tile .tile-ck { right: auto; left: 8px; top: auto; bottom: 10px; width: 22px; height: 22px; opacity: 1; }
+.dl-tile .cover-badge { left: 8px; top: 8px; }
+.dl-tile.checked .cover { box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px var(--bg); outline: 2px solid var(--accent); outline-offset: 2px; }
+.dl-tile.owned .cover { box-shadow: 0 0 0 2px var(--ok); }
+.dl-tile.live .cover { box-shadow: 0 0 0 2px var(--info); }
+.dl-tile.sel .cover { box-shadow: 0 0 0 2px var(--signal); }
+.dl-tile:focus-visible { outline: none; }
+.dl-tile:focus-visible .cover { outline: 2px solid var(--info); outline-offset: 3px; }
+.dl-status { position: absolute; right: 8px; top: 8px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.dl-status .badge { background: rgba(14, 13, 11, .92); display: inline-flex; align-items: center; gap: 4px; }
+.dl-status .badge .icon, .dl-ficha .badge .icon, .job.dl .badge .icon { width: 11px; height: 11px; stroke-width: 2.6; }
+.dl-free { position: absolute; right: 8px; bottom: 10px; z-index: 2; font-family: var(--font-mono); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; padding: 2px 6px; border-radius: 2px; background: rgba(14, 13, 11, .92); color: var(--ok); }
+.dl-title { all: unset; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; font: inherit; margin-top: 10px; font-family: var(--font-serif); font-size: 15px; line-height: 1.2; color: var(--text); }
+.dl-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.dl-title:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.dl-meta { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 11.5px; color: var(--text-3); min-width: 0; }
+.dl-meta > span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.dl-meta .ellipsis { display: block; min-width: 0; }
+.dl-meta .icon { width: 11px; height: 11px; }
+.dl-meta .few { color: var(--warn); }
+.dl-pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 12px 0 4px; color: var(--text-2); }
+.dl-pager b { color: var(--text); font-family: var(--font-mono); }
+.dl-foot b { white-space: nowrap; }
+.dl-ficha { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 28px; }
+.dl-ficha-top { display: grid; grid-template-columns: 130px 1fr; gap: 16px; align-items: start; }
+.dl-ficha-top .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.dl-ficha-title { margin: 0 0 4px; font-family: var(--font-serif); font-size: 19px; font-weight: 500; line-height: 1.2; }
+.dl-owned { display: grid; grid-template-columns: 52px 1fr; gap: 12px; align-items: start; }
+.dl-owned .cover { box-shadow: 0 0 0 2px var(--ok); }
+.dl-owned .btn { margin: 4px 0 0 -8px; }
+.dl-file { display: flex; gap: 10px; justify-content: space-between; }
+.dl-test { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); min-width: 0; }
+.dl-test.ok { color: var(--ok); }
+.dl-test.err { color: var(--err); }
+.dl-test .icon { width: 14px; height: 14px; flex: none; }
+
+.dl-h { margin: 0; font-family: var(--font-mono); font-size: 12px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); }
+.dl-h.warn { color: var(--warn); }
+.dl-h.ok { color: var(--ok); }
+.job.dl { grid-template-columns: 34px 1fr auto; }
+.dl-cover .cover { width: 34px; box-shadow: 0 0 0 1px var(--border-strong); }
+.dl-cover .cover .ph { display: none; }
+.dl-right { display: flex; align-items: center; gap: 14px; }
+.dl-acts { gap: 4px; flex-wrap: nowrap; }
+.seed { text-align: right; white-space: nowrap; }
+.seed-main { font-size: 12.5px; font-weight: 600; }
+.seed-main.ok { color: var(--ok); }

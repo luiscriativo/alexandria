@@ -33,6 +33,10 @@ const GATED = {
   'queue.clearFinished': 'Limpando os concluídos',
   'review.apply': 'Aplicando o lote',
   'review.discard': 'Descartando o lote',
+  'dl.grab': (guids) => (Array.isArray(guids) && guids.length > 1 ? `Mandando ${guids.length} livros para o Transmission` : 'Mandando para o Transmission'),
+  'dl.remove': 'Excluindo do servidor',
+  'dl.reimport': { label: 'Colocando na importação', light: true },
+  'dl.forget': { label: 'Tirando da lista', light: true },
 };
 
 // ?lento no endereço ou localStorage "alexandria-lento": atrasa só as gravações travadas, para conferir a trava
@@ -57,6 +61,10 @@ export const S = {
   query: '',
   filters: { kind: '', status: '' },
   busy: null,
+  downloads: [],        // o que o Admin baixou e ainda acompanha (Transmission)
+  dlStatus: null,       // Transmission ligado? espaço livre, o que está configurado
+  dlSources: {},        // fontes diretas com chave (capybara, amigos)
+  search: null,         // estado da tela Buscar livros (search-view.js)
 };
 
 let navigateImpl = () => {};

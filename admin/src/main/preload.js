@@ -11,6 +11,7 @@ const ALLOWED_EVENTS = new Set([
   'import:progress', 'import:state',
   'book:fetch', 'book:pages', // janela de visualização (a mesma tela de leitura do Alexandria)
   'check:state', // varredura do acervo
+  'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', // Buscar livros e Downloads
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -112,6 +113,31 @@ contextBridge.exposeInMainWorld('api', {
     retryAll: () => invoke('queue:retryAll'),
     remove: (id) => invoke('queue:remove', id),
     clearFinished: () => invoke('queue:clearFinished'),
+  },
+  // Buscar livros e Downloads (Prowlarr, sites e Transmission)
+  dl: {
+    state: () => invoke('dl:state'),
+    browse: (opts) => invoke('dl:browse', opts),
+    details: (guid) => invoke('dl:details', guid),
+    files: (guid) => invoke('dl:files', guid),
+    cover: (guid) => invoke('dl:cover', guid),
+    grab: (guids) => invoke('dl:grab', guids),
+    watch: (on) => invoke('dl:watch', on),
+    refresh: () => invoke('dl:refresh'),
+    forget: (id) => invoke('dl:forget', id),
+    removeCheck: (id) => invoke('dl:removeCheck', id),
+    remove: (id, confirmed) => invoke('dl:remove', id, confirmed),
+    notifyGoal: (id, on) => invoke('dl:notifyGoal', id, on),
+    resume: (id) => invoke('dl:resume', id),
+    reimport: (id) => invoke('dl:reimport', id),
+    open: (id) => invoke('dl:open', id),
+    sites: () => invoke('dl:sites'),
+    testProwlarr: () => invoke('dl:testProwlarr'),
+    testTransmission: () => invoke('dl:testTransmission'),
+    testCapybara: () => invoke('dl:testCapybara'),
+    testAmigos: () => invoke('dl:testAmigos'),
+    guessLocal: () => invoke('dl:guessLocal'),
+    pickFolder: () => invoke('dl:pickFolder'),
   },
   dev: { capture: (file) => invoke('dev:capture', file), exec: (code) => invoke('dev:exec', code), emit: (ch, d) => invoke('dev:emit', ch, d) },
 });

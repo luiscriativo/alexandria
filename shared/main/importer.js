@@ -333,7 +333,7 @@ function readHead(file, bytes) {
  * Rascunho de uma obra. Nunca lança erro: um arquivo com problema vira um rascunho com
  * `error` (aparece na lista, sem enviar). saveCover(buffer|path) → { file, width, height }.
  */
-async function analyzeEntry(entry, { imaging, saveCover, signal } = {}) {
+async function analyzeEntry(entry, { imaging, saveCover, signal, copyFor } = {}) {
   const draft = {
     id: crypto.randomUUID(), path: entry.path, name: entry.name, size: entry.size, folder: !!entry.folder,
     format: null, pack: false, pages: 0, fingerprint: '', meta: emptyMeta(), sources: {}, cover: null, error: null, notes: [],
@@ -382,8 +382,12 @@ async function analyzeEntry(entry, { imaging, saveCover, signal } = {}) {
           // fim, índice apontando errado): nesse caso o arquivo é regravado com um índice novo.
           // Cortado no meio não tem conserto: fica o erro de antes.
           if (signal?.aborted || err?.code === 'ENOENT') throw err;
-          const fix = zipRepair.repairZipFile(entry.path, { require: ['META-INF/container.xml'] });
-          if (!fix.ok) throw err;
+          // Arquivo que não pode ser regravado (está semeando num torrent): o conserto é feito
+          // numa cópia, e é a cópia que entra no acervo
+          const copy = copyFor ? await copyFor(entry.path) : null;
+          const fix = zipRepair.repairZipFile(copy || entry.path, { require: ['META-INF/container.xml'] });
+          if (!fix.ok) { if (copy) fs.rm(copy, { force: true }, () => {}); throw err; }
+          if (copy) { entry.path = copy; draft.path = copy; draft.repairedCopy = true; }
           inside = await archive.listEntries(entry.path, 'cbz');
           draft.size = fs.statSync(entry.path).size;
           draft.fingerprint = fingerprint(entry.path);

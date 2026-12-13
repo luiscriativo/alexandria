@@ -10,6 +10,9 @@ import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalo
 import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending, paintScan } from './import-view.js';
 import { queueView } from './queue-view.js';
+import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
+import { downloadsView, dlCounts } from './downloads-view.js';
+import { settingsDownloads } from './downloads-settings.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
 import { openCheck } from './shared/check-view.js';
@@ -29,12 +32,12 @@ setNavigate(async (name, params = {}) => {
   return true;
 });
 
-const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', settings: 'Configurações', diagnostics: 'Diagnóstico' };
+const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar livros', downloads: 'Downloads', settings: 'Configurações', diagnostics: 'Diagnóstico' };
 /** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
-const panelAvailable = () => (S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
+const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
 // A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
 let panelHidden = localStorage.getItem('admin-ficha-oculta') === '1';
-const hasPanel = () => panelAvailable() && !panelHidden;
+const hasPanel = () => panelAvailable() && (S.view.name === 'search' || !panelHidden); // a ficha da busca abre e fecha por conta própria
 function togglePanel() {
   panelHidden = !panelHidden;
   try { localStorage.setItem('admin-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta sessão */ }
@@ -60,6 +63,7 @@ function rail() {
   const q = S.queueSummary || {};
   const stats = cachedFor(S.catalog, 'stats', () => catalogStats(S.catalog));
   const nDrafts = importPending(); // só o que espera uma decisão
+  const dl = dlCounts();
   const item = (name, label, ic, count, err) => h(`button.r${S.view.name === name ? '.on' : ''}`, { title: label, 'aria-label': label, onclick: () => go(name) },
     icon(ic), count ? h(`span.cnt${err ? '.err' : ''}`, String(count > 99 ? '99+' : count)) : null);
   const st = S.catStatus || {};
@@ -71,6 +75,9 @@ function rail() {
     item('import', 'Importar', 'file-in', nDrafts),
     item('queue', 'Fila de envio', 'cloud-upload', q.active || q.errors || q.interrupted, !q.active && (q.errors || q.interrupted)),
     item('series', 'Séries', 'layers'),
+    h('span.rail-sep'),
+    item('search', 'Buscar livros (Amigos Share, BJ-Share, CapybaraBR)', 'search'),
+    item('downloads', 'Downloads', 'download', dl.active || dl.attention, !dl.active && dl.attention),
     h('span.spacer'),
     h('button.r', { title: `${label}${st.revision ? ` · revisão ${st.revision}` : ''}`, onclick: () => go('diagnostics') }, h(`span.led.${led}`)),
     item('diagnostics', 'Diagnóstico', 'stethoscope'),
@@ -156,7 +163,7 @@ function renderContent({ keepTop = false } = {}) {
   const top = scroll.scrollTop;
   const pool = coverPool(scroll);
   codes = cachedFor(S.catalog, 'codes', () => catalogCodes(works()));
-  const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, settings: settingsView, diagnostics: diagView };
+  const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, search: searchView, downloads: downloadsView, settings: settingsView, diagnostics: diagView };
   current = (views[S.view.name] || libraryView)();
   clear(root.querySelector('.a-top'),
     h('b.a-title', TITLES[S.view.name] || ''), ...(current.chips || []),
@@ -174,6 +181,7 @@ let panelKey = '';
 let panelSig = '';
 /** O que a ficha mostra, em texto: se não mudou, a ficha não é redesenhada (ela piscava a cada arquivo lido). */
 function panelSignature() {
+  if (S.view.name === 'search') return searchPanelKey();
   if (S.view.name === 'import') {
     const d = (S.imp?.drafts || []).find((x) => x.id === S.impSelected);
     // Os outros formatos da lista que entram junto também aparecem na ficha
@@ -191,7 +199,7 @@ function renderPanel({ force = false } = {}) {
   const show = hasPanel();
   root.querySelector('.a-body')?.classList.toggle('with-panel', show);
   if (!show) { clear(el); panelKey = ''; panelSig = ''; return; }
-  const key = S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
+  const key = S.view.name === 'search' ? `s:${S.search?.open}` : S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
   // Não redesenha a ficha enquanto você digita nela (o estado chega a cada obra analisada)
   if (!force && key === panelKey && el.contains(document.activeElement) && document.activeElement !== document.body) return;
   const sig = panelSignature();
@@ -200,10 +208,20 @@ function renderPanel({ force = false } = {}) {
   const top = key === panelKey ? el.scrollTop : 0;
   panelKey = key;
   const pool = coverPool(el);
-  clear(el, S.view.name === 'import' ? draftInspector() : workInspector());
+  clear(el, S.view.name === 'search' ? searchInspector() : S.view.name === 'import' ? draftInspector() : workInspector());
   reuseCovers(el, pool);
   el.scrollTop = top;
 }
+
+// A busca redesenha a tela a cada resposta das fontes: quem está digitando no campo continua nele
+setSearchRepaint(({ keepTop = false, panel = false } = {}) => {
+  if (S.view.name !== 'search') { refreshRail(); return; }
+  if (panel) { renderPanel({ force: true }); return; }
+  const ae = document.activeElement;
+  const typing = ae?.closest?.('.dl-search') ? { value: ae.value, at: ae.selectionStart } : null;
+  renderContent({ keepTop });
+  if (typing) { const input = root.querySelector('.dl-search input'); if (input) { input.value = typing.value; input.focus(); try { input.setSelectionRange(typing.at, typing.at); } catch { /* campo de busca sem seleção */ } } }
+});
 
 setImportRepaint(() => {
   if (S.view.name !== 'import') { refreshRail(); return; }
@@ -684,11 +702,11 @@ function switchSetting(key) {
 
 function settingsView() {
   const section = S.view.params?.section || 'general';
-  const nav = h('nav', [['general', 'Geral', 'settings'], ['telegram', 'Telegram', 'link'], ['metadata', 'Metadados', 'sparkles'], ['about', 'Sobre', 'info']].map(([k, label, ic]) =>
+  const nav = h('nav', [['general', 'Geral', 'settings'], ['telegram', 'Telegram', 'link'], ['metadata', 'Metadados', 'sparkles'], ['downloads', 'Downloads', 'download'], ['about', 'Sobre', 'info']].map(([k, label, ic]) =>
     h(`button${section === k ? '.active' : ''}`, { onclick: () => { S.view = { name: 'settings', params: { section: k } }; renderContent(); } }, icon(ic), label)),
   h('div', { style: { height: '12px' } }),
   h('button', { onclick: () => go('diagnostics') }, icon('stethoscope'), 'Diagnóstico'));
-  const body = { general: settingsGeneral, telegram: settingsTelegram, metadata: settingsMetadata, about: settingsAbout }[section]();
+  const body = { general: settingsGeneral, telegram: settingsTelegram, metadata: settingsMetadata, downloads: () => settingsDownloads({ rerender: () => renderContent({ keepTop: true }) }), about: settingsAbout }[section]();
   return { body: h('div.page', h('div.settings', nav, body)) };
 }
 
@@ -872,7 +890,11 @@ async function boot() {
   document.documentElement.classList.add(`platform-${S.info.platform}`);
   watchTheme(S.info.theme);
   let cat;
-  [S.settings, S.tg, cat, S.jobs, S.imp] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.queue.list(), api.importer.state()]);
+  let dls;
+  [S.settings, S.tg, cat, S.jobs, S.imp, dls] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.queue.list(), api.importer.state(), api.dl.state()]);
+  S.downloads = dls?.items || [];
+  S.dlStatus = dls?.status || null;
+  S.dlSources = dls?.sources || {};
   S.catalog = cat?.catalog || null;
   S.catStatus = cat?.status || { state: 'idle' };
   if (S.imp?.drafts?.length) S.impSelected = S.imp.drafts[0].id;
@@ -928,6 +950,18 @@ async function boot() {
     S.queueSummary = s;
     if (changed) refreshRail();
   });
+  // Downloads: cada um que anda atualiza a lista, o contador do menu e a capa dele na busca
+  const dlChanged = (item, removedId) => {
+    if (S.view.name === 'downloads') current?.refreshDownloads?.();
+    else if (S.view.name === 'search' && onDownloadChange(item, removedId)) renderContent({ keepTop: true });
+    else onDownloadChange(item, removedId);
+    refreshRail();
+  };
+  api.on('dl:item', (r) => { const i = S.downloads.findIndex((x) => x.id === r.id); if (i >= 0) S.downloads[i] = r; else S.downloads.unshift(r); dlChanged(r); });
+  api.on('dl:removed', (id) => { S.downloads = S.downloads.filter((x) => x.id !== id); dlChanged(null, id); });
+  api.on('dl:reset', (items) => { S.downloads = items || []; dlChanged(); });
+  api.on('dl:status', (st) => { const before = S.dlStatus; S.dlStatus = st; if (S.view.name === 'downloads') { if (JSON.stringify(before?.configured) !== JSON.stringify(st.configured)) renderContent(); else current?.refreshDownloads?.(); } });
+  api.on('dl:show', () => go('downloads'));
   api.on('import:state', (st) => onImportState(st));
   api.on('import:progress', (p) => {
     S.impProgress = p?.stage === 'done' ? null : p;
@@ -940,8 +974,9 @@ async function boot() {
   api.on('toast', ({ kind, message }) => toast(kind, message));
 
   document.addEventListener('keydown', (e) => {
+    if (S.view.name === 'search' && !document.querySelector('.modal-backdrop') && searchKey(e)) return;
     if (isTyping(e)) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (S.view.name !== 'library') go('library'); setTimeout(() => root.querySelector('.a-top .search input')?.focus(), 30); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (S.view.name !== 'library' && S.view.name !== 'search') go('library'); setTimeout(() => root.querySelector('.a-top .search input')?.focus(), 30); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFiles(); }
   });
   document.addEventListener('dragover', (e) => e.preventDefault());

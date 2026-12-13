@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { AppCore, applyDevProfile } = require('./shared/app-core');
+const { AppCore, applyDevProfile, devArg } = require('./shared/app-core');
 const { windowsIdentity } = require('./shared/win-shortcut');
 const { friendlyError, userError, floodWaitSeconds, formatWait, rawMessage } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
@@ -33,6 +33,7 @@ const { BookOpener } = require('./shared/books');
 const fileCheck = require('./shared/file-check');
 const { LibraryCheck } = require('./shared/library-check');
 const wm = require('./shared/work-meta');
+const dlWire = require('./downloads/wire');
 
 applyDevProfile();
 // Identidade no Windows (barra de tarefas e notificações) e atalho do Menu Iniciar com ícone
@@ -44,7 +45,9 @@ const core = new AppCore({
   defaults: {
     theme: 'dark', onlineLookup: true, setupExported: false,
     claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '', reviewBatch: review.BATCH_DEFAULT,
+    ...dlWire.settingsDefaults,
   },
+  secretKeys: dlWire.secretKeys,
   settingsRules: {
     onlineLookup: (v) => !!v,
     setupExported: (v) => !!v,
@@ -56,6 +59,7 @@ const core = new AppCore({
     descriptionMax: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 200 || n > 2000) throw new Error('Use um tamanho entre 200 e 2000 caracteres.'); return n; },
     claudeInstructions: (v) => String(v || '').slice(0, 1000),
     reviewBatch: (v) => review.cleanBatch(v),
+    ...dlWire.settingsRules,
   },
   rendererDir: path.join(__dirname, '..', 'renderer'),
   preload: path.join(__dirname, 'preload.js'),
@@ -80,6 +84,7 @@ let store;
 let queue;
 let imaging;
 let sources; // workId → { path, pack } (de onde veio o arquivo, só neste computador)
+let dl; // Buscar livros e Downloads (downloads/wire.js)
 let quitConfirmed = false;
 
 const userDir = (...p) => path.join(app.getPath('userData'), ...p);
@@ -298,7 +303,7 @@ let stateTimer = null;
 let lastScanSent = 0;
 function sendState() {
   if (stateTimer) return;
-  stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); }, 250);
+  stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); dl?.changed(); }, 250);
   stateTimer.unref?.();
   compareCoversSoon();
 }
@@ -397,11 +402,11 @@ const saveCover = (input) => covers.prepareImage(input, coverDir(), imaging, { s
  * acrescentar mais arquivos enquanto os anteriores ainda estão sendo lidos ou enviados: entram
  * na mesma fila, e o que for igual ao que já foi é reconhecido pelo catálogo.
  */
-async function addToImport(paths) {
+async function addToImport(paths, { remember = true } = {}) {
   const s = session || newSession();
   const list = (paths || []).filter((p) => typeof p === 'string' && p);
   if (!list.length) return publicState();
-  core.settings.set({ lastFolder: path.dirname(list[0]) });
+  if (remember) core.settings.set({ lastFolder: path.dirname(list[0]) }); // o que veio de um download não muda a pasta em que você costuma escolher
   s.autoOff = false;
   s.autoFails = 0;
   const before = s.scan || { done: 0, total: 0 };
@@ -430,7 +435,7 @@ async function addToImport(paths) {
       if (session !== s) return null;
       const e = s.todo.shift();
       core.send('import:progress', { ...s.scan, current: e.name });
-      const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal });
+      const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal, copyFor: dl?.copyFor });
       if (session !== s) return null;
       fitToCatalog(d);
       s.drafts.push(d);
@@ -1452,6 +1457,7 @@ app.whenReady().then(async () => {
   store.on('catalog', () => {
     catIndex = null;
     dupIndex = null;
+    dl?.catalogChanged();
     if (catTimer) return;
     catTimer = setTimeout(() => { catTimer = null; core.send('catalog', store.catalog); }, 1500);
     catTimer.unref?.();
@@ -1472,7 +1478,7 @@ app.whenReady().then(async () => {
     if (parts.length) core.toast('info', `O catálogo mudou em outro lugar: ${parts.join(' e ')}. As suas alterações continuam e já estão sendo publicadas.`);
   });
   store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'obra do catálogo do canal foi ignorada', 'obras do catálogo do canal foram ignoradas')} por estar com problema.`));
-  queue.on('job', (j) => core.send('queue:job', j));
+  queue.on('job', (j) => { core.send('queue:job', j); if (['done', 'error', 'canceled', 'interrupted', 'waiting'].includes(j.stage)) dl?.changed(); });
   queue.on('removed', (id) => core.send('queue:removed', id));
   libraryCheck.on('state', (s) => core.send('check:state', s));
   queue.on('reset', (jobs) => core.send('queue:reset', jobs));
@@ -1495,7 +1501,18 @@ app.whenReady().then(async () => {
   core.on('channel-changed', () => { queue.setPaused(true); store.reset(); });
   core.on('logged-out', () => { queue.setPaused(true); store.reset(); });
 
+  dl = dlWire.setupDownloads({
+    core, userDir, devArg, userError, friendlyError,
+    works, catalogLoaded: () => !!store?.catalog, getWork: (id) => store?.getWork(id) || null,
+    jobs: () => queue.list(), sources: () => sources,
+    importing: () => ({ paths: session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path)] : [], running: !!session?.running }),
+    addToImport: (paths) => addToImport(paths, { remember: false }),
+    lookup: (q, opts) => md.lookup(q, opts),
+    electron: { shell, dialog },
+  });
   registerIpc();
+  dl.register((ch, fn) => core.handle(ch, fn));
+  dl.start();
   core.createWindow();
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
@@ -1540,6 +1557,7 @@ app.whenReady().then(async () => {
 app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
+  dl?.stop();
   clearImport();
   queue?.flush();
   store?.flush();
