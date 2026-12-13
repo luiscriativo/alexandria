@@ -3,7 +3,7 @@
 // Acervo em relação ao canal, os botões de enviar / atualizar / trazer para o HD e os avisos
 // de andamento. Nada vai para o Telegram sem um clique.
 import { api } from './api.js';
-import { h, clear, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, confirmDialog, countdown } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
@@ -107,6 +107,7 @@ function buildCard(phase) {
     const n = (T.st?.remote || []).length + Object.values(T.st?.states || {}).filter((s) => s.state !== 'local').length;
     const line = tg.channelError ? banner('error', 'O canal não abriu', tg.channelError)
       : c.conflict ? banner('warn', 'A mesma obra foi editada aqui e em outro app', 'Abra o Acervo para escolher qual versão fica.')
+        : c.pausedUntil > Date.now() ? banner('warn', 'O Telegram pediu uma pausa', h('span', 'Foram muitos envios em pouco tempo. O catálogo é publicado sozinho em ', countdown(c.pausedUntil), '. Não precisa fazer nada; as obras e os envios ficam guardados.'))
         : c.state === 'error' ? banner('error', 'A última publicação no canal falhou', `${c.error || ''} O servidor tenta de novo sozinho.`)
           : c.state === 'offline' ? banner('warn', 'Não foi possível ler o catálogo do canal', c.error || '')
             : banner('ok', `Canal "${tg.channel?.title || tg.channelTitle}"`, `${plural(n, 'obra', 'obras')} no catálogo do canal. Nada é enviado sem você pedir: use "Enviar ao Telegram" no Acervo.`);
@@ -297,7 +298,9 @@ function sectionContent(w) {
       return [line('idle', 'Só no HD. Não foi enviada ao Telegram.'), s.error ? h('div.small.error-text', `A última tentativa falhou: ${s.error}`) : null,
         h('div.row', act('Enviar ao Telegram', { iconName: 'send', busyLabel: 'Enviando…', disabled: !!w.missing, title: 'Envia a capa, a ficha e o arquivo ao canal' }, () => api.channel.send([w.id])))];
     case 'sending':
-      return [line('busy', `${s.detail || 'Enviando ao Telegram…'}${s.percent ? ` · ${s.percent}%` : ''}`),
+      return [s.pauseUntil > Date.now()
+        ? h('div.row.small', { style: { gap: '6px' } }, h('span.led.busy'), h('span', 'O Telegram pediu uma pausa por excesso de envios: volta sozinho em ', countdown(s.pauseUntil), '.'))
+        : line('busy', `${s.detail || 'Enviando ao Telegram…'}${s.percent ? ` · ${s.percent}%` : ''}`),
         h('div.progress.signal', h('div', { style: { width: `${s.percent || 0}%` } })),
         h('div.row', button('Cancelar o envio', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => api.channel.cancel(w.id) }))];
     case 'failed':

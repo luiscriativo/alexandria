@@ -4,6 +4,16 @@
 - **Importar milhares de arquivos não trava mais o app.** Com um acervo de 8 mil obras, o Admin ficava com o processador preso a cada arquivo lido; a leitura de 1.500 arquivos caiu de mais de 3 minutos para cerca de 20 segundos, e a tela continua respondendo durante o envio.
 - **O catálogo não disputa mais a conexão com os arquivos.** Durante um envio grande ele é publicado no canal no máximo a cada 5 minutos (na hora, quando a fila esvazia), em vez de ser baixado e reenviado inteiro a cada obra — o que também fazia o Telegram pedir pausas.
 - **Listas leves**: o Acervo, a Importar e a Fila de envio trocam só o que mudou, em vez de redesenhar tudo; a ficha da obra não pisca mais enquanto os arquivos são lidos.
+- A pasta escolhida é listada **sem congelar a janela**, com a contagem de obras achadas subindo.
+- O mesmo intervalo de publicação do catálogo vale para o envio ao Telegram pelo servidor.
+
+### 🔁 Obras repetidas (Admin e servidor)
+- **As duas capas na lista**: cada repetida mostra a capa do que já está no acervo e a do arquivo novo, os tamanhos e a sugestão (fica o maior). Dá para **aceitar todas as sugestões de uma vez** e usar "Manter as duas" só nas que são obras diferentes.
+- **Obra que ficou sem arquivo não fica mais sem saída** (Admin): importar de novo o mesmo arquivo completa a obra; o Diagnóstico confere se os originais ainda existem antes de oferecer "Reenviar" e, se não existem, oferece apagar essas obras do catálogo.
+
+### ⏳ Pausas do Telegram
+- Quando o Telegram pede uma pausa por excesso de envios, o app diz isso com todas as letras (em vez de "FLOOD"), mostra uma **contagem regressiva** na Importar, no catálogo e na fila, espera o tempo pedido e continua sozinho.
+- Uma chamada ao Telegram sem resposta não prende mais o envio direto; se ele parar, a Importar diz o motivo.
 
 ## Desde a 0.2.2 (saiu na 0.2.3, sem notas)
 

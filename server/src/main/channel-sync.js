@@ -138,7 +138,7 @@ class ChannelSync extends EventEmitter {
     const list = jobs.get(w.id) || [];
     const bad = list.find((j) => ['error', 'interrupted'].includes(j.stage));
     const live = list.find((j) => !['error', 'interrupted'].includes(j.stage));
-    if (live) return { state: 'sending', detail: live.stage === 'waiting' ? 'Na fila de envio' : live.detail || 'Enviando…', percent: live.percent || 0, jobId: live.id };
+    if (live) return { state: 'sending', detail: live.stage === 'waiting' ? 'Na fila de envio' : live.detail || 'Enviando…', percent: live.percent || 0, jobId: live.id, pauseUntil: live.pauseUntil > Date.now() ? live.pauseUntil : 0 };
     if (bad) return { state: 'failed', error: bad.error || bad.detail || 'O envio foi interrompido.', jobId: bad.id };
     if (!r.file) return { state: 'failed', error: 'O arquivo desta obra não chegou ao canal.' };
     const rec = this._records()[w.id];
@@ -204,7 +204,7 @@ class ChannelSync extends EventEmitter {
       ready: this.channel.ready(),
       catalog: this.catalog.publicStatus(),
       limitBytes: this.channel.uploadLimit(),
-      queue: { ...q.summary(), jobs: q.list().filter((j) => !FINAL.has(j.stage)).map((j) => ({ id: j.id, label: j.label, stage: j.stage, percent: j.percent, detail: j.detail, error: j.error, size: j.size, workId: j.target?.workId || null, eta: j.eta || 0 })) },
+      queue: { ...q.summary(), jobs: q.list().filter((j) => !FINAL.has(j.stage)).map((j) => ({ id: j.id, label: j.label, stage: j.stage, percent: j.percent, detail: j.detail, error: j.error, size: j.size, workId: j.target?.workId || null, eta: j.eta || 0, pauseUntil: j.pauseUntil > Date.now() ? j.pauseUntil : 0 })) },
       states: this.states(),
       remoteCount: remote.length,
       ...(skipRemote ? {} : { remote: remote.map((r) => ({

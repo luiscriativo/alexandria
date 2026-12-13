@@ -60,8 +60,18 @@ class Channel extends EventEmitter {
     this.fake = !telegram && !!fakeDir;
     this.telegram = telegram || (fakeDir ? new FakeTelegramService({ dir: fakeDir, ...opts }) : new TelegramService(opts));
     this.telegram.on('status', () => this._emitStatus());
-    this.catalog = new CatalogStore({ dir: this.dir, telegram: this.telegram, getChannelId: () => settings.get('channelId'), writer: `Alexandria Servidor · ${os.hostname()}`, ...catalog });
+    this.catalog = new CatalogStore({
+      dir: this.dir, telegram: this.telegram, getChannelId: () => settings.get('channelId'), writer: `Alexandria Servidor · ${os.hostname()}`,
+      // Cada publicação baixa o catálogo inteiro do canal, confere e envia tudo de novo. Num envio
+      // grande ele muda a cada obra; publicar em seguida disputa a conexão com os arquivos e faz o
+      // Telegram pedir pausa. Muita coisa na fila: uma publicação a cada 5 minutos; pouca: a cada
+      // minuto; fila vazia: na hora (o mesmo do Admin).
+      minPublishGapMs: () => { const n = this.queue?.activeCount() || 0; return n > 20 ? 5 * 60 * 1000 : n > 1 ? 60 * 1000 : 0; },
+      ...catalog,
+    });
     this.queue = new UploadQueue({ dir: this.dir, telegram: this.telegram, store: this.catalog, isPremium: () => this.isPremium(), captionFor: (job) => { const w = this.catalog.getWork(job.target?.workId); return w ? captionOf(w) : job.label; } });
+    // A fila esvaziou: o que ficou esperando o intervalo mínimo é publicado agora
+    this.queue.on('idle', () => this.catalog.schedulePublish());
     this.channelError = null;
     this.passwordWaiter = null;
     this.reconnectTimer = null;
