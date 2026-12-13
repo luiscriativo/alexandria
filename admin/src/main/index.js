@@ -14,6 +14,8 @@ const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
 const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
 const { KINDS } = require('./shared/schema');
 const { MIME, FORMAT_LABEL } = require('./shared/formats');
+const zipRepair = require('./shared/zip-repair');
+const archive = require('./shared/archive');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { CatalogStore } = require('./catalog-store');
 const { UploadQueue, uploadLimit } = require('./upload-queue');
@@ -830,6 +832,11 @@ async function workCoverPicks(id) {
       }
     } finally { await new Promise((r) => out.end(r)); }
     core.send('busy', { message: 'Separando as imagens do arquivo…' });
+    // EPUB que foi para o canal com o final estragado (antes de a importação consertar): o leitor
+    // tolera, mas a busca das imagens não abria. A cópia baixada é consertada; o canal não muda.
+    if (w.format === 'epub') {
+      try { await archive.listEntries(temp, 'cbz'); } catch { zipRepair.repairZipFile(temp, { require: ['META-INF/container.xml'] }); }
+    }
     return { ok: true, ...(await picks.fromFiles([{ file: temp, format: w.format, folder: false }])) };
   } finally {
     core.send('busy', null);
