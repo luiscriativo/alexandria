@@ -599,12 +599,16 @@ function dupPanel(d) {
 
 /** As capas dos dois arquivos são bem diferentes? (comparadas pelo servidor depois da leitura; sem resposta ainda: não) */
 const coversDiffer = (d) => !!d.coverMatch?.different;
+/** O arquivo que já está no acervo não abre? (conferido pelo app em segundo plano; sem resposta ainda: não) */
+const existingBroken = (d) => d.existingCheck?.ok === false;
 /**
  * A sugestão: capas bem diferentes → manter as duas (provavelmente são obras ou edições
- * diferentes); senão, fica o arquivo maior, que costuma ser o scan melhor.
+ * diferentes); o do acervo não abre → fica o novo; senão, fica o arquivo maior, que costuma
+ * ser o scan melhor.
  */
-const suggestionOf = (d) => (coversDiffer(d) ? 'new' : (d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+const suggestionOf = (d) => (coversDiffer(d) ? 'new' : existingBroken(d) ? 'replace' : (d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
 const suggestionText = (d) => (coversDiffer(d) ? 'capas diferentes · sugestão: manter as duas'
+  : existingBroken(d) ? 'o do acervo não abre · sugestão: fica o novo'
   : suggestionOf(d) === 'keep' ? `sugestão: fica o ${d.duplicateOf.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo');
 
 /** As duas capas lado a lado: a do que já está lá e a do arquivo novo; a que a sugestão mantém fica marcada. */
@@ -640,7 +644,7 @@ function askRow(d) {
       h('div.small.faint.ellipsis', { title: d.rel }, `Novo: ${formatBytes(d.size)} · ${d.rel || d.name}`)),
     h('span.fmt', fmtName(d.format)),
     h('div.item-ask-actions',
-      h('span.badge.warn', { title: coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : 'As capas são parecidas; o arquivo maior costuma ser o scan de melhor qualidade' }, suggestionText(d)),
+      h('span.badge.warn', { title: coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : existingBroken(d) ? d.existingCheck.reason : 'As capas são parecidas; o arquivo maior costuma ser o scan de melhor qualidade' }, suggestionText(d)),
       h('div.row', { style: { gap: '6px' } },
         button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: coversDiffer(d) ? 'Ficam as duas: o novo entra como obra separada' : keepOld ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
         button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),

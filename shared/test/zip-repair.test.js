@@ -108,3 +108,40 @@ test('tamanhos gravados depois dos dados (data descriptor): conserta', async () 
   assert.deepEqual(repairZipFile(f, { require: ['META-INF/container.xml'] }), { ok: true, entries: 4 });
   assert.deepEqual(await opens(f), Object.keys(FILES));
 });
+
+// ── A conferência do acervo reconhece o final estragado ──
+const fileCheck = require('../main/file-check');
+const tailOf = (buf) => buf.subarray(Math.max(0, buf.length - fileCheck.TAIL_BYTES));
+
+test('conferência pelo fim do arquivo (canal): bom passa; lixo depois do fim passa anotado (o leitor abre); índice com erro é apontado', () => {
+  const good = goodZip();
+  assert.deepEqual(fileCheck.checkTail({ format: 'epub', size: good.length, tail: tailOf(good) }), { ok: true });
+
+  const junk = Buffer.concat([good, Buffer.alloc(40000, 7)]);
+  const a = fileCheck.checkTail({ format: 'epub', size: junk.length, tail: tailOf(junk) });
+  assert.deepEqual(a, { ok: true, trailingJunk: true });
+
+  const bad = Buffer.from(good);
+  const dirAt = bad.indexOf(Buffer.from([0x50, 0x4b, 1, 2]));
+  bad.writeUInt32LE(0x6e696174, bad.indexOf(Buffer.from([0x50, 0x4b, 1, 2]), dirAt + 4));
+  const b = fileCheck.checkTail({ format: 'epub', size: bad.length, tail: tailOf(bad) });
+  assert.equal(b.ok, false); assert.equal(b.damagedEnd, true);
+
+  const cut = good.subarray(0, Math.floor(good.length * 0.6));
+  const c = fileCheck.checkTail({ format: 'epub', size: cut.length, tail: tailOf(cut) });
+  assert.equal(c.ok, false); assert.equal(c.damagedEnd, undefined); assert.match(c.reason, /corrompido ou incompleto/);
+});
+
+test('conferência no disco (HD): separa o final estragado do arquivo cortado', async () => {
+  const dir = tmpDir('zip-repair-');
+  const good = goodZip();
+  assert.deepEqual(await fileCheck.checkLocal(write(dir, 'bom.epub', good), 'epub'), { ok: true });
+  const a = await fileCheck.checkLocal(write(dir, 'lixo.epub', Buffer.concat([good, Buffer.alloc(40000, 7)])), 'epub');
+  assert.deepEqual(a, { ok: true, trailingJunk: true });
+  const bad = Buffer.from(good);
+  bad.writeUInt32LE(0x6e696174, bad.indexOf(Buffer.from([0x50, 0x4b, 1, 2]), bad.indexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 4));
+  const b = await fileCheck.checkLocal(write(dir, 'indice.epub', bad), 'epub');
+  assert.equal(b.ok, false); assert.equal(b.damagedEnd, true);
+  const c = await fileCheck.checkLocal(write(dir, 'cortado.epub', good.subarray(0, Math.floor(good.length * 0.6))), 'epub');
+  assert.equal(c.ok, false); assert.equal(c.damagedEnd, undefined);
+});

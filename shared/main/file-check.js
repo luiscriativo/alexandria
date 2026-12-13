@@ -16,11 +16,17 @@
 
 const fs = require('fs');
 const archive = require('./archive');
+const zipRepair = require('./zip-repair');
 const { isImageName } = require('./formats');
 
 /** Quantos bytes do fim bastam para conferir um arquivo do canal. */
 const TAIL_BYTES = 256 * 1024;
 const BROKEN = 'O arquivo está corrompido ou incompleto (o download pode ter parado no meio).';
+// O conteúdo está lá, mas uma entrada do índice do fim está com erro: o leitor não abre (conferido).
+// A importação conserta esses na entrada; os que já estavam no acervo, não.
+const DAMAGED_END = 'O índice do final do arquivo está com erro: o leitor não abre. O conteúdo parece inteiro; importar o arquivo de novo conserta.';
+// Sobrou lixo depois do fim do arquivo. O leitor do Alexandria abre assim mesmo (conferido com um
+// livro real), então não conta como arquivo com problema: só fica anotado (trailingJunk).
 const NO_INDEX = 'Não é um EPUB válido: falta o índice do livro (META-INF/container.xml).';
 const NO_PAGES = 'Nenhuma página (imagem) dentro do arquivo.';
 const ZIP_FORMATS = new Set(['epub', 'cbz']);
@@ -42,7 +48,15 @@ async function checkLocal(file, format) {
   if (!size) return bad('O arquivo está vazio.');
   if (ZIP_FORMATS.has(format)) {
     let entries;
-    try { entries = await archive.listEntries(file, 'cbz'); } catch (err) { return bad(archive.archiveError(err) || BROKEN); }
+    try { entries = await archive.listEntries(file, 'cbz'); } catch (err) {
+      // Cortado no meio, ou só o final estragado? (lê o conteúdo do começo; só para arquivos de tamanho razoável)
+      const end = checkTail({ format, size, tail: await readPart(file, Math.max(0, size - TAIL_BYTES), Math.min(size, TAIL_BYTES)) });
+      if (end.ok && end.trailingJunk) return end; // só lixo depois do fim: o leitor abre
+      if (size <= 400 * 1024 * 1024) {
+        try { if (zipRepair.scanZip(await fs.promises.readFile(file)).ok) return { ok: false, reason: DAMAGED_END, damagedEnd: true }; } catch { /* fica o erro de leitura */ }
+      }
+      return bad(archive.archiveError(err) || BROKEN);
+    }
     const names = entries.map((e) => String(e.name).replace(/\\/g, '/'));
     if (format === 'epub' && !names.some((n) => /^META-INF\/container\.xml$/i.test(n))) return bad(NO_INDEX);
     if (format === 'cbz' && !names.some((n) => isImageName(n))) return bad(NO_PAGES);
@@ -83,6 +97,9 @@ function checkTail({ format, size, tail }) {
     if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 0x05 && tail[i + 3] === 0x06) { at = i; break; }
   }
   if (at < 0) return bad(BROKEN);
+  // Depois do registro do fim só deveria vir o comentário dele: o que sobrar é lixo
+  const trailingJunk = size - tail.length + at + 22 + tail.readUInt16LE(at + 20) !== size;
+  const total = tail.readUInt16LE(at + 10);
   const cdSize = tail.readUInt32LE(at + 12);
   const cdOffset = tail.readUInt32LE(at + 16);
   const zip64 = cdSize === 0xffffffff || cdOffset === 0xffffffff;
@@ -102,10 +119,12 @@ function checkTail({ format, size, tail }) {
       p += 46 + nameLen + extraLen + commentLen;
     }
     if (!names.length) return bad(BROKEN);
+    // O índice diz quantos arquivos há: se a lista para antes, uma entrada do índice está estragada
+    if (total !== 0xffff && names.length < total) return { ok: false, reason: DAMAGED_END, damagedEnd: true };
     if (format === 'epub' && !names.some((n) => /^META-INF\/container\.xml$/i.test(n))) return bad(NO_INDEX);
     if (format === 'cbz' && !names.some((n) => isImageName(n))) return bad(NO_PAGES);
   }
-  return { ok: true };
+  return trailingJunk ? { ok: true, trailingJunk: true } : { ok: true };
 }
 
 module.exports = { checkLocal, checkTail, TAIL_BYTES };

@@ -29,6 +29,7 @@ const covers = require('./shared/covers');
 const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
 const coverCompare = require('./shared/cover-compare');
+const fileCheck = require('./shared/file-check');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { relTo, isInside, safeSegment, existingName } = require('./library-paths');
@@ -137,17 +138,33 @@ class Inbox extends EventEmitter {
     this.compareTimer.unref?.();
   }
 
+  /** O arquivo do acervo de uma repetida abre? Para a sugestão não mandar ficar com um que não abre. */
+  async _checkExisting(d, m) {
+    const w = m?.type === 'version' && m.action === 'ask' && !m.channel && m.workId ? this.store.getWork(m.workId) : null;
+    const file = w?.local?.file ? path.join(this.store.dirOf(w), w.local.file) : null;
+    if (!file) { if (d.existingCheck) { delete d.existingCheck; return true; } return false; }
+    let st;
+    try { st = fs.statSync(file); } catch { return false; }
+    const key = `${file}|${st.size}|${Math.round(st.mtimeMs)}`;
+    if (d.existingCheck?.key === key) return false;
+    let r;
+    try { r = await fileCheck.checkLocal(file, w.format); } catch { return false; }
+    d.existingCheck = { key, ok: !!r.ok, reason: r.ok ? null : r.reason };
+    return true;
+  }
+
   /** Compara as capas das repetidas que ainda não foram comparadas. Devolve quantas mudaram. */
   async compareCovers() {
-    if (this.comparing || !this.imaging?.tinyGray || this.library.current().state !== 'ok') return 0;
+    if (this.comparing || this.library.current().state !== 'ok') return 0;
     this.comparing = true;
     let changed = 0;
     try {
       const dups = this._dups();
       for (const d of [...this.drafts]) {
         const m = dups.get(d.id);
+        if (await this._checkExisting(d, m)) changed++;
         let other = null;
-        if (m?.type === 'version' && m.action === 'ask' && !m.channel) {
+        if (this.imaging?.tinyGray && m?.type === 'version' && m.action === 'ask' && !m.channel) {
           if (m.workId) { const w = this.store.getWork(m.workId); if (w?.local?.cover) other = path.join(this.store.dirOf(w), w.local.cover); } else other = this.drafts.find((x) => x.id === m.draftId)?.cover?.file || null;
         }
         if (!other || !d.cover?.file) { if (d.coverMatch) { delete d.coverMatch; changed++; } continue; }

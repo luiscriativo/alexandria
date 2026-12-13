@@ -311,6 +311,24 @@ function sendState() {
 // em disco; a capa do acervo vem do cache de capas do app (ou é baixada, uma vez).
 
 const grayCache = new Map(); // "m:<mensagem>" | "f:<arquivo>" → 72 tons de cinza, ou null
+// O arquivo do acervo de uma repetida abre? (confere só o fim dele no canal, uma vez por arquivo)
+const existingChecks = new Map(); // mensagem do arquivo → { ok, reason }
+
+/** Confere o arquivo que já está no acervo, para a sugestão não mandar ficar com um que não abre. */
+async function checkExisting(d, m) {
+  const w = m?.type === 'version' && m.action === 'ask' && m.workId ? store.getWork(m.workId) : null;
+  const ref = w?.file?.messageId ? w.file : null;
+  if (!ref) { if (d.existingCheck) { delete d.existingCheck; return true; } return false; }
+  if (d.existingCheck?.key === ref.messageId) return false;
+  let r = existingChecks.get(ref.messageId);
+  if (!r) {
+    try { r = await tailFromChannel(ref, w.format); } catch { return false; } // sem resposta agora (pausa, rede): tenta de novo depois
+    if (existingChecks.size > 4000) existingChecks.clear();
+    existingChecks.set(ref.messageId, r);
+  }
+  d.existingCheck = { key: ref.messageId, ok: !!r.ok, reason: r.ok ? null : r.reason };
+  return true;
+}
 let comparing = false;
 let compareTimer = null;
 
@@ -332,7 +350,7 @@ async function grayOf(key, load) {
 
 async function compareCovers() {
   const s = session;
-  if (!s || comparing || !imaging) return;
+  if (!s || comparing) return;
   comparing = true;
   let changed = false;
   try {
@@ -340,8 +358,10 @@ async function compareCovers() {
     for (const d of [...s.drafts]) {
       if (session !== s) return;
       const m = dups.get(d.id);
+      if (await checkExisting(d, m)) changed = true;
+      if (session !== s) return;
       const other = m?.type === 'version' && m.action === 'ask' ? (m.coverRef?.messageId ? `m:${m.coverRef.messageId}` : m.coverFile ? `f:${m.coverFile}` : null) : null;
-      if (!other || !d.cover?.file) { if (d.coverMatch) { delete d.coverMatch; changed = true; } continue; }
+      if (!other || !d.cover?.file || !imaging) { if (d.coverMatch) { delete d.coverMatch; changed = true; } continue; }
       const key = `${d.cover.file}|${other}`;
       if (d.coverMatch?.key === key) continue;
       const mine = await grayOf(`f:${d.cover.file}`, () => d.cover.file);
