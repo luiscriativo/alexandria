@@ -155,6 +155,8 @@ window.api = {
     settings: (patch) => invoke('claude:settings', patch),
     stop: () => invoke('claude:stop'),
   },
+  // Varredura do acervo: conferir se os arquivos das obras abrem
+  check: { state: () => invoke('check:state'), start: (scope) => invoke('check:start', scope), stop: () => invoke('check:stop') },
   review: { state: () => invoke('review:state'), run: () => invoke('review:run'), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard') },
   library: {
     status: () => invoke('library:status'),

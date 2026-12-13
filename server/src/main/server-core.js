@@ -331,6 +331,30 @@ class ServerCore extends EventEmitter {
     });
     this.handle('preview:close', (key) => { reading.close(key); return { ok: true }; });
 
+    // Varredura do acervo: os arquivos das obras abrem? Aqui eles estão no HD: confere abrindo o índice de cada um
+    const { LibraryCheck } = require('./shared/library-check');
+    const fileCheck = require('./shared/file-check');
+    this.libraryCheck = new LibraryCheck({
+      listItems: (scope) => {
+        const out = [];
+        for (const w of store.works) {
+          if (!w.local || w.missing || (scope === 'nocover' && w.local.cover)) continue;
+          const dir = store.dirOf(w);
+          out.push({ id: w.id, title: w.title, format: w.format, size: w.local.size || 0, where: 'HD', check: () => fileCheck.checkLocal(path.join(dir, w.local.file), w.format) });
+          for (const a of w.local.alternates || []) out.push({ id: w.id, title: w.title, format: a.format, size: a.size || 0, extra: true, where: 'HD', check: () => fileCheck.checkLocal(path.join(dir, a.file), a.format) });
+        }
+        return out;
+      },
+    });
+    this.libraryCheck.on('state', (s) => this.send('check:state', s));
+    this.handle('check:state', () => this.libraryCheck.state());
+    this.handle('check:start', (scope) => {
+      if (this.library.current().state !== 'ok' && this.library.current().state !== 'readonly') throw userError('A biblioteca não está ligada.', 'LIBRARY_UNAVAILABLE');
+      if (!store.loaded) store.load();
+      return this.libraryCheck.start(scope === 'all' ? 'all' : 'nocover');
+    });
+    this.handle('check:stop', () => this.libraryCheck.stop());
+
     // Importação pela pasta entrada
     const inbox = this.inbox;
     this.handle('import:state', () => inbox.publicState());

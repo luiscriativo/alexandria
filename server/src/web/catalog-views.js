@@ -9,6 +9,7 @@ import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LA
 import { formatBytes, plural } from './shared/format.js';
 import { suggestWorkButton, findCoverButton, reviewStrip } from './claude-views.js';
 import { chooseCover, fromFileOptions } from './cover-picker.js';
+import { openCheck } from './shared/check-view.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
@@ -249,6 +250,7 @@ export function libraryView() {
       h('span.spacer'),
       h('div.input-wrap.cat-search', icon('search'), search), seg, sort),
     h('div.toolbar-row',
+      button('Conferir arquivos', { size: 'small', iconName: 'stethoscope', disabled: !C.works.length, title: 'Confere se os arquivos das obras abrem e mostra os que estão com problema (download cortado, arquivo corrompido)', onClick: checkFiles }),
       busyButton('Conferir com o HD', { size: 'small', iconName: 'refresh', busyLabel: 'Conferindo…', title: 'Compara o acervo com as pastas e fichas que estão no HD', disabled: !ok }, reconcile),
       busyButton('Arrumar pastas', { size: 'small', iconName: 'folder', busyLabel: 'Conferindo…', title: 'Move para o lugar certo as pastas de obras cuja série ou título mudou', disabled: !ok || !C.works.length }, tidyFolders),
       h('span.spacer'),
@@ -275,6 +277,28 @@ export function libraryView() {
     remote ? null : reviewStrip(C.works),
     !ok && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
     body);
+}
+
+/** Varredura do acervo: confere se os arquivos abrem e deixa mover para a lixeira os que não abrem. */
+function checkFiles() {
+  const all = C.works.filter((w) => w.local && !w.missing);
+  return openCheck({
+    api: { state: () => api.check.state(), start: (scope) => api.check.start(scope), stop: () => api.check.stop(), on: (fn) => api.on('check:state', fn) },
+    counts: { nocover: all.filter((w) => !w.local.cover).length, all: all.length },
+    source: 'Os arquivos são lidos direto do HD da biblioteca.',
+    removeLabel: 'Mover para a lixeira',
+    removeHelp: 'As pastas dessas obras (arquivo, capa e ficha) vão para a lixeira da biblioteca, onde ficam 30 dias antes de serem apagadas.',
+    onRemove: async (ids) => {
+      const r = await api.work.trashMany(ids);
+      if (!r?.ok) return { error: r?.error || 'Não foi possível mover para a lixeira.' };
+      for (const id of ids) C.checked.delete(id);
+      await loadCatalog();
+      host.repaint({ keepScroll: true });
+      return { ok: true, removed: r.count };
+    },
+    onView: (it) => window.open(`/ler/ver.html?kind=work&id=${encodeURIComponent(it.id)}${it.extra ? `&format=${encodeURIComponent(it.format)}` : ''}`, '_blank', 'noopener'),
+    exists: (id) => !!workById(id),
+  });
 }
 
 async function reconcile() {

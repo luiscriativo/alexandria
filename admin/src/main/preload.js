@@ -10,6 +10,7 @@ const ALLOWED_EVENTS = new Set([
   'catalog', 'catalog:status', 'queue:job', 'queue:removed', 'queue:reset', 'queue:summary',
   'import:progress', 'import:state',
   'book:fetch', 'book:pages', // janela de visualização (a mesma tela de leitura do Alexandria)
+  'check:state', // varredura do acervo
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -48,6 +49,8 @@ contextBridge.exposeInMainWorld('api', {
     publish: () => invoke('catalog:publish'),
     resolveConflict: (choice) => invoke('catalog:resolveConflict', choice),
   },
+  // Varredura do acervo: conferir se os arquivos das obras abrem
+  check: { state: () => invoke('check:state'), start: (scope) => invoke('check:start', scope), stop: () => invoke('check:stop') },
   // Abrir um arquivo para conferir (janela de visualização): nada do que se faz lá é guardado
   preview: {
     show: (kind, id, format) => invoke('preview:show', kind, id, format),

@@ -12,6 +12,7 @@ import { importView, draftInspector, onImportState, setImportRepaint, addPaths, 
 import { queueView } from './queue-view.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
+import { openCheck } from './shared/check-view.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 const root = document.getElementById('app');
@@ -362,6 +363,7 @@ function libraryView() {
   const body = h('div.page.wide',
     h('div.row.wrap', { style: { gap: '6px' } },
       chip('', `Todas · ${all.length}`), chip('pending', `Sem arquivo · ${counts.pending}`), chip('sending', `Enviando · ${counts.sending}`), chip('problem', 'Com problema'), chip('nocover', `Sem capa · ${counts.nocover}`),
+      button('Conferir arquivos', { size: 'small', kind: 'ghost', iconName: 'stethoscope', title: 'Confere se os arquivos das obras abrem e mostra os que estão com problema (download cortado, arquivo corrompido)', onClick: checkFiles }),
       h('span.spacer'), h('span.small.faint.sync-label', syncText(st)), h(`span.led.sync-led.${led}`), sort, viewToggle),
     reviewStrip(all),
     checked.length ? h('div.toolbar-row.selection',
@@ -526,6 +528,25 @@ async function suggestWork(w) {
 
 /** As imagens candidatas a capa ficam em arquivos na pasta de dados do app: a tela mostra direto do disco. */
 const pickSrc = (set, it) => fileUrl(it.file);
+
+/** Varredura do acervo: confere se os arquivos abrem e deixa apagar os que não abrem. */
+function checkFiles() {
+  const all = works().filter((w) => w.file);
+  return openCheck({
+    api: { state: () => api.check.state(), start: (scope) => api.check.start(scope), stop: () => api.check.stop(), on: (fn) => api.on('check:state', fn) },
+    counts: { nocover: all.filter((w) => !w.cover).length, all: all.length },
+    source: 'Quando o original ainda está neste computador, confere por ele; senão, lê só o fim do arquivo que está no canal (alguns KB por obra, num ritmo calmo).',
+    removeLabel: 'Apagar do catálogo e do canal',
+    removeHelp: 'As obras saem do catálogo, e o arquivo e a capa delas saem do canal. Os arquivos do seu computador não são tocados.',
+    onRemove: async (ids) => {
+      const r = await api.work.remove(ids, { deleteMessages: true });
+      if (!r?.error || r.removed) { for (const id of ids) S.checked.delete(id); if (ids.includes(S.selected)) S.selected = null; }
+      return r;
+    },
+    onView: (it) => preview('work', it.id, it.extra ? it.format : undefined),
+    exists: (id) => !!workById(id),
+  });
+}
 
 /** Abre a janela de visualização (a tela de leitura do Alexandria), só para conferir o arquivo. */
 async function preview(kind, id, format) {

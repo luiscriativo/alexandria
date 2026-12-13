@@ -28,6 +28,8 @@ const duplicates = require('./duplicates');
 const { CoverPicks } = require('./shared/cover-picks');
 const coverCompare = require('./shared/cover-compare');
 const { BookOpener } = require('./shared/books');
+const fileCheck = require('./shared/file-check');
+const { LibraryCheck } = require('./shared/library-check');
 const wm = require('./shared/work-meta');
 
 applyDevProfile();
@@ -633,6 +635,44 @@ async function coverFromUrl(url) {
   if (!found) throw userError('Não foi possível baixar essa capa.', 'COVER');
   return found;
 }
+
+// ── Varredura do acervo: os arquivos abrem? ──────────────────────────────
+//
+// Para cada obra: se o original ainda está neste computador, confere por ele (abre o índice
+// do arquivo); senão, lê só o fim do arquivo que está no canal — alguns KB, sem baixar o livro —
+// num ritmo calmo, para o Telegram não pedir pausa. O resultado fica só na memória.
+
+/** Só o fim do arquivo que está no canal. */
+async function tailFromChannel(ref, format, signal) {
+  const size = ref.size || 0;
+  if (!size) return { ok: false, reason: 'O arquivo está vazio.' };
+  const start = Math.max(0, size - fileCheck.TAIL_BYTES);
+  const res = await within(fetch(core.stream.fileUrl(ref.messageId, MIME[format]), { headers: { Range: `bytes=${start}-${size - 1}` }, signal }), 60000);
+  if (!res.ok) throw new Error(`o canal respondeu ${res.status}`);
+  return fileCheck.checkTail({ format, size, tail: Buffer.from(await res.arrayBuffer()) });
+}
+
+const libraryCheck = new LibraryCheck({
+  listItems: (scope) => {
+    const out = [];
+    for (const w of works()) {
+      if (!w.file || (scope === 'nocover' && w.cover)) continue;
+      const title = displayTitle(w);
+      const src = sources[w.id];
+      const item = {
+        id: w.id, title, format: w.format, size: w.file.size, where: 'canal', paceMs: 200, // ritmo calmo ao ler do canal
+        check: async (signal) => {
+          // O original, se ainda estiver aqui (pasta de imagens não: o que foi enviado é o CBZ montado): sem pausa, é leitura de disco
+          if (src?.path && !src.pack && await countExisting([src.path])) { item.paceMs = 0; item.where = 'original'; return fileCheck.checkLocal(src.path, w.format); }
+          return tailFromChannel(w.file, w.format, signal);
+        },
+      };
+      out.push(item);
+      for (const a of w.alternates || []) out.push({ id: w.id, title, format: a.format, size: a.size, extra: true, where: 'canal', paceMs: 200, check: (signal) => tailFromChannel(a, a.format, signal) });
+    }
+    return out;
+  },
+});
 
 // ── Visualizar um arquivo (para conferir se abre) ────────────────────────
 //
@@ -1264,6 +1304,12 @@ function registerIpc() {
   const sourceOf = (opts) => (['claude'].includes(opts?.source) ? opts.source : 'manual');
   handle('work:update', (id, patch, opts) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch), { source: sourceOf(opts) }) }));
   handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean, { source: 'manual' }); return { ok: true }; });
+  handle('check:state', () => libraryCheck.state());
+  handle('check:start', (scope) => {
+    if (!core.telegram.channel) throw userError('Conecte o Telegram e escolha o canal antes de conferir os arquivos.', 'NO_CHANNEL');
+    return libraryCheck.start(scope === 'all' ? 'all' : 'nocover');
+  });
+  handle('check:stop', () => libraryCheck.stop());
   handle('preview:show', (kind, id, format) => showPreview(kind, id, format));
   handle('preview:info', (kind, id, format) => { const s = previewSource(kind, id, format); return { ok: true, work: s.work, title: s.title }; });
   handle('preview:open', (kind, id, format) => openPreviewBook(kind, id, format));
@@ -1372,6 +1418,7 @@ app.whenReady().then(async () => {
   store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'obra do catálogo do canal foi ignorada', 'obras do catálogo do canal foram ignoradas')} por estar com problema.`));
   queue.on('job', (j) => core.send('queue:job', j));
   queue.on('removed', (id) => core.send('queue:removed', id));
+  libraryCheck.on('state', (s) => core.send('check:state', s));
   queue.on('reset', (jobs) => core.send('queue:reset', jobs));
   queue.on('changed', (s) => {
     core.send('queue:summary', s);

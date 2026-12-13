@@ -97,3 +97,39 @@ test('comparar capas: a mesma imagem (mais clara ou com ruído) × imagens difer
   assert.equal(compare([1, 2, 3], base), null);
   assert.equal(distance(hashOf(base), hashOf(base)), 0);
 });
+
+test('varredura do acervo: junta os arquivos que não abrem, conta os que não deu para ler e pode ser parada', async () => {
+  const { LibraryCheck } = require('../main/library-check');
+  const { checkTail } = require('../main/file-check');
+  const item = (id, check, extra = {}) => ({ id, title: `Obra ${id}`, format: 'epub', size: 100, check, ...extra });
+  const c = new LibraryCheck({ listItems: (scope) => (scope === 'all'
+    ? [item('a', async () => ({ ok: true })), item('b', async () => ({ ok: false, reason: 'cortado' })), item('c', async () => { throw new Error('sem conexão'); }), item('d', async () => ({ ok: true, unchecked: true })), item('e', async () => ({ ok: false, reason: 'cortado' }), { extra: true })]
+    : [item('b', async () => ({ ok: false, reason: 'cortado' }))]) });
+  const states = [];
+  c.on('state', (s) => states.push(s));
+  assert.equal(c.state().running, false);
+  c.start('all');
+  while (c.state().running) await new Promise((r) => setTimeout(r, 10));
+  const st = c.state();
+  assert.deepEqual([st.total, st.done, st.unchecked, st.failedCount, st.stopped], [5, 5, 1, 1, false]);
+  assert.deepEqual(st.bad.map((x) => [x.id, x.extra, x.reason]), [['b', false, 'cortado'], ['e', true, 'cortado']]);
+  assert.match(st.failed[0].reason, /sem conexão/);
+  assert.ok(states.length >= 2 && states.at(-1).finishedAt, 'a tela é avisada do começo e do fim');
+  // Cinco arquivos seguidos que não dá para ler: para e diz por quê (não marca ninguém como quebrado)
+  const offline = new LibraryCheck({ listItems: () => Array.from({ length: 9 }, (_, i) => item(String(i), async () => { throw new Error('o canal respondeu 503'); })) });
+  offline.start('all');
+  while (offline.state().running) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([offline.state().bad.length, offline.state().stopped, offline.state().done], [0, true, 4]);
+  assert.match(offline.state().stopReason, /cinco arquivos seguidos/);
+  // Parar no meio
+  const slow = new LibraryCheck({ listItems: () => Array.from({ length: 50 }, (_, i) => item(String(i), async () => ({ ok: true }), { paceMs: 20 })) });
+  slow.start('all');
+  await new Promise((r) => setTimeout(r, 60));
+  slow.stop();
+  while (slow.state().running) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(slow.state().done < 50 && slow.state().stopped);
+  // Pelo fim do arquivo: um ZIP sem o registro final está cortado; formato que não é ZIP nem PDF não é conferido
+  assert.equal(checkTail({ format: 'epub', size: 5000, tail: Buffer.alloc(3000) }).ok, false);
+  assert.equal(checkTail({ format: 'mobi', size: 5000, tail: Buffer.alloc(3000) }).unchecked, true);
+  assert.equal(checkTail({ format: 'epub', size: 0, tail: Buffer.alloc(0) }).ok, false);
+});
