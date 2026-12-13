@@ -60,7 +60,7 @@ class ServerCore extends EventEmitter {
     this.secrets = new SecretBox(path.join(this.configDir, 'chave.bin'));
     this.settings = new SettingsStore(path.join(this.configDir, 'settings.json'), {
       defaults: { theme: 'system', libraryId: null, timezone: '', apiId: null, channelId: null, channelTitle: '', claudeOn: true, claudeModel: '', claudeInstructions: '', descriptionMax: 600, reviewBatch: 10, claudeTokenAt: null, claudeTokenHint: '', claudeTest: null },
-      secretKeys: ['apiHash', 'session', 'claudeToken'],
+      secretKeys: ['apiHash', 'session', 'claudeToken', 'googleBooksKey'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
     });
     this.library = new LibraryVolume({
@@ -290,10 +290,14 @@ class ServerCore extends EventEmitter {
       return { ok: true, ...r };
     });
     this.handle('meta:lookup', async (query) => {
-      const r = await md.lookup(query || {});
+      const r = await md.lookup(query || {}, { googleKey: this.settings.get('googleBooksKey') });
       if (!r.results.length && r.errors.length === 2) throw userError(`As bases de livros não responderam (${r.errors.join('; ')}).`, 'OFFLINE');
       return { ok: true, results: r.results, errors: r.errors };
     });
+    // Chave própria do Google Books (a cota anônima acaba no meio do dia). A tela só sabe se há uma guardada.
+    this.handle('meta:googleKey', () => ({ ok: true, has: this.settings.hasSecret('googleBooksKey') }));
+    this.handle('meta:setGoogleKey', (key) => { this.settings.set({ googleBooksKey: String(key || '').trim().slice(0, 200) }); return { ok: true, has: this.settings.hasSecret('googleBooksKey') }; });
+    this.handle('meta:testGoogle', async () => ({ ok: true, test: await md.testGoogle(this.settings.get('googleBooksKey')) }));
 
     // Ler no navegador (as telas do leitor de desktop, servidas pelo acervo do HD)
     const reading = this.reading;

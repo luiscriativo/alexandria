@@ -47,7 +47,7 @@ const core = new AppCore({
     claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '', reviewBatch: review.BATCH_DEFAULT,
     ...dlWire.settingsDefaults,
   },
-  secretKeys: dlWire.secretKeys,
+  secretKeys: [...dlWire.secretKeys, 'googleBooksKey'],
   settingsRules: {
     onlineLookup: (v) => !!v,
     setupExported: (v) => !!v,
@@ -59,6 +59,7 @@ const core = new AppCore({
     descriptionMax: (v) => { const n = Number(v); if (!Number.isInteger(n) || n < 200 || n > 2000) throw new Error('Use um tamanho entre 200 e 2000 caracteres.'); return n; },
     claudeInstructions: (v) => String(v || '').slice(0, 1000),
     reviewBatch: (v) => review.cleanBatch(v),
+    googleBooksKey: (v) => String(v || '').trim().slice(0, 200),
     ...dlWire.settingsRules,
   },
   rendererDir: path.join(__dirname, '..', 'renderer'),
@@ -650,7 +651,7 @@ function updateDraft(id, patch) {
 /** Busca em Google Books / Open Library. */
 async function lookup(query) {
   if (!core.settings.get('onlineLookup')) throw userError('A busca online está desligada em Configurações › Metadados.', 'OFF');
-  const r = await md.lookup(query || {});
+  const r = await md.lookup(query || {}, { googleKey: core.settings.get('googleBooksKey') });
   if (!r.results.length && r.errors.length === 2) throw userError(`As bases de livros não responderam (${r.errors.join('; ')}).`, 'OFFLINE');
   return { ok: true, results: r.results, errors: r.errors };
 }
@@ -1360,6 +1361,7 @@ function registerIpc() {
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 
   handle('meta:lookup', (query) => lookup(query));
+  handle('meta:testGoogle', async () => ({ ok: true, test: await md.testGoogle(core.settings.get('googleBooksKey')) }));
 
   // Origem dos dados: o que você muda é "editado por você" (a revisão em lotes não troca depois)
   const sourceOf = (opts) => (['claude'].includes(opts?.source) ? opts.source : 'manual');
@@ -1507,7 +1509,7 @@ app.whenReady().then(async () => {
     jobs: () => queue.list(), sources: () => sources,
     importing: () => ({ paths: session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path)] : [], running: !!session?.running }),
     addToImport: (paths) => addToImport(paths, { remember: false }),
-    lookup: (q, opts) => md.lookup(q, opts),
+    lookup: (q, opts) => md.lookup(q, { ...opts, googleKey: core.settings.get('googleBooksKey') }),
     electron: { shell, dialog },
   });
   registerIpc();

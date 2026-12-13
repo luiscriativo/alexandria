@@ -133,7 +133,7 @@ window.api = {
   },
   series: { setInfo: (name, info) => invoke('series:setInfo', name, info) },
   upload,
-  meta: { lookup: (query) => invoke('meta:lookup', query) },
+  meta: { lookup: (query) => invoke('meta:lookup', query), googleKey: () => invoke('meta:googleKey'), setGoogleKey: (key) => invoke('meta:setGoogleKey', key), testGoogle: () => invoke('meta:testGoogle') },
   importer: {
     state: () => invoke('import:state'),
     scan: (opts) => invoke('import:scan', opts),

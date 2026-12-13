@@ -419,6 +419,31 @@ function themeCard() {
     h('div.segmented', { style: { alignSelf: 'flex-start' } }, opt('system', 'Automático', 'monitor'), opt('light', 'Papel', 'sun'), opt('dark', 'Tinta', 'moon')));
 }
 
+/** Chave própria do Google Books: sem ela, a busca de dados usa a cota anônima, que acaba no meio do dia. */
+let googleKeyHas = null;
+function googleCard() {
+  if (googleKeyHas === null) { googleKeyHas = false; api.meta.googleKey().then((r) => { googleKeyHas = !!r?.has; if (S.view === 'settings') renderShell(); }); }
+  const out = h('span.small.muted');
+  const input = h('input.input.mono', { type: 'password', value: '', placeholder: googleKeyHas ? '•••••••• guardada' : 'cole aqui a chave', autocomplete: 'off', spellcheck: false, style: { width: '300px' } });
+  const save = async (key) => {
+    const r = await api.meta.setGoogleKey(key);
+    if (!r?.ok) { toast('error', r?.error || 'Não foi possível salvar.'); return; }
+    googleKeyHas = !!r.has;
+    toast('success', key ? 'Chave guardada no servidor.' : 'Chave esquecida.');
+    renderShell();
+  };
+  input.addEventListener('change', () => { if (input.value) save(input.value); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+  const test = busyButton('Testar', { size: 'small', iconName: 'gauge' }, async () => {
+    out.textContent = 'testando…';
+    const r = await api.meta.testGoogle();
+    out.replaceChildren(icon(r?.test?.ok ? 'check' : 'alert'), ` ${r?.test?.message || r?.error || 'Sem resposta.'}`);
+  });
+  return h('div.card.set-card', h('h2', 'Google Books'),
+    h('p', 'A busca de dados na internet (título, autor, capa) usa o Google Books. Sem chave, ele atende pela cota anônima, que é de todo mundo e costuma acabar no meio do dia. Com uma chave sua, gratuita, a cota é só sua: em console.cloud.google.com, crie um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".'),
+    h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } }, input, googleKeyHas ? button('Esquecer', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => save('') }) : null, test, out));
+}
+
 function aboutCard() {
   const i = S.info || {};
   return h('div.card.set-card', h('h2', 'Sobre este servidor'),
@@ -431,7 +456,7 @@ function aboutCard() {
 }
 
 function settingsView() {
-  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), telegramCard(), passwordCard(), sessionsCard(), themeCard(), aboutCard());
+  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), telegramCard(), googleCard(), passwordCard(), sessionsCard(), themeCard(), aboutCard());
 }
 
 // ── Entrar, sair e avisos do servidor ────────────────────────────────────

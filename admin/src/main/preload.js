@@ -79,7 +79,7 @@ contextBridge.exposeInMainWorld('api', {
     commit: (ids) => invoke('import:commit', ids),
     reveal: (id) => invoke('import:reveal', id),
   },
-  meta: { lookup: (query) => invoke('meta:lookup', query) },
+  meta: { lookup: (query) => invoke('meta:lookup', query), testGoogle: () => invoke('meta:testGoogle') },
   work: {
     update: (id, patch, opts) => invoke('work:update', id, patch, opts),
     bulk: (ids, patch) => invoke('work:bulk', ids, patch),

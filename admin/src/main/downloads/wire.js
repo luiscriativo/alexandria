@@ -486,6 +486,7 @@ function setupDownloads(c) {
     core.on('settings', (patch) => {
       if (['transmissionUrl', 'transmissionUser', 'transmissionPassword'].some((k) => k in patch)) transmission.sessionId = null;
       if (Object.keys(patch).some((k) => /^(transmission|dl)/.test(k))) downloads.schedule(0);
+      if ('googleBooksKey' in patch) covers.resume(); // chave nova: volta a procurar capas agora
       if ('capybaraKey' in patch) capybara.reset();
       if ('amigosKey' in patch) amigos.reset();
       if ('seedGoals' in patch) core.send('dl:reset', downloads.publicList());

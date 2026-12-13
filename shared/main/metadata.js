@@ -369,7 +369,7 @@ const UA = 'Alexandria-Admin/0.1 (+https://github.com/luiscriativo/alexandria)';
 
 async function getJson(url, signal, fetchImpl = fetch) {
   const res = await fetchImpl(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return res.json();
 }
 
@@ -416,15 +416,17 @@ function fromOpenLibrary(doc) {
 /**
  * Procura a obra nas duas bases. q: { isbn, title, authors[], language }. Devolve até `limit`
  * candidatos, os do mesmo idioma primeiro. Uma base fora do ar não impede a outra.
+ * googleKey: a sua chave do Google Books (sem ela, o pedido usa a cota anônima, que é de todo mundo
+ * e costuma acabar no meio do dia: "HTTP 429").
  */
-async function lookup(q, { signal, limit = 8, fetchImpl = fetch } = {}) {
+async function lookup(q, { signal, limit = 8, fetchImpl = fetch, googleKey = '' } = {}) {
   const isbn = cleanIsbn(q.isbn);
   const title = String(q.title || '').trim();
   const author = (q.authors || [])[0] || '';
   if (!isbn && !title) return { results: [], errors: [] };
   const errors = [];
   const g = isbn ? `isbn:${isbn}` : `intitle:${title}${author ? `+inauthor:${author}` : ''}`;
-  const googleUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(g)}&maxResults=8&printType=books`;
+  const googleUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(g)}&maxResults=8&printType=books${googleKey ? `&key=${encodeURIComponent(googleKey)}` : ''}`;
   const olParams = isbn ? `isbn=${isbn}` : `title=${encodeURIComponent(title)}${author ? `&author=${encodeURIComponent(author)}` : ''}`;
   const olUrl = `https://openlibrary.org/search.json?${olParams}&limit=6&fields=key,title,subtitle,author_name,publisher,first_publish_year,isbn,language,number_of_pages_median,subject,cover_i`;
   const [google, ol] = await Promise.all([
@@ -445,8 +447,26 @@ async function lookup(q, { signal, limit = 8, fetchImpl = fetch } = {}) {
   return { results, errors };
 }
 
+/**
+ * Confere a chave do Google Books com uma consulta. { ok, usingKey, message }
+ * Sem chave, diz como está a cota anônima agora.
+ */
+async function testGoogle(googleKey = '', { fetchImpl = fetch } = {}) {
+  const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:Dom Casmurro')}&maxResults=1${googleKey ? `&key=${encodeURIComponent(googleKey)}` : ''}`;
+  try {
+    await getJson(url, null, fetchImpl);
+    return { ok: true, usingKey: !!googleKey, message: googleKey ? 'A chave vale: o Google Books respondeu.' : 'O Google Books respondeu sem chave (a cota anônima ainda não acabou hoje).' };
+  } catch (err) {
+    const s = err?.status;
+    const message = s === 429 ? (googleKey ? 'A cota de hoje desta chave acabou. Volta amanhã.' : 'A cota anônima do Google Books acabou por hoje. Com uma chave sua, a cota é só sua.')
+      : s === 400 || s === 403 ? (googleKey ? 'O Google não aceitou esta chave. Confira se ela foi copiada inteira e se a "Books API" está ativada no projeto dela.' : 'O Google Books recusou o pedido.')
+        : s ? `O Google Books respondeu com erro ${s}.` : 'Sem conexão com o Google Books agora.';
+    return { ok: false, usingKey: !!googleKey, message };
+  }
+}
+
 module.exports = {
   titleCase, fixCase, plainText, decodeEntities, splitNames, cleanIsbn, yearOf,
   parseFileName, parseComicInfo, opfPathFromContainer, parseOpf, opfStructure, imageRefs, parseFb2, parseMobi, fromPdfInfo,
-  FIELDS, merge, fromGoogle, fromOpenLibrary, lookup,
+  FIELDS, merge, fromGoogle, fromOpenLibrary, lookup, testGoogle,
 };

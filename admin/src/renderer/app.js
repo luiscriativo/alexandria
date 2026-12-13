@@ -12,7 +12,7 @@ import { importView, draftInspector, onImportState, setImportRepaint, addPaths, 
 import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
 import { downloadsView, dlCounts } from './downloads-view.js';
-import { settingsDownloads } from './downloads-settings.js';
+import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
 import { openCheck } from './shared/check-view.js';
@@ -758,7 +758,9 @@ function settingsMetadata() {
   return h('section',
     h('h2', 'Busca nas bases de livros'),
     h('div.card',
-      setting('Google Books e Open Library', 'Botão "Buscar dados na internet" na ficha. Só o título, o autor ou o ISBN da obra são enviados, sem conta.', switchSetting('onlineLookup'))),
+      setting('Google Books e Open Library', 'Botão "Buscar dados na internet" na ficha. Só o título, o autor ou o ISBN da obra são enviados, sem conta.', switchSetting('onlineLookup')),
+      setting('Chave do Google Books (opcional)', 'Sem chave, o Google atende pela cota anônima, que é de todo mundo e costuma acabar no meio do dia (a busca volta vazia e as capas de Buscar livros não aparecem). Com uma chave sua, gratuita, a cota é só sua. Crie em console.cloud.google.com: um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".', secretField('googleBooksKey', { onSaved: () => renderContent({ keepTop: true }) })),
+      testerRow('Testar', async () => { const r = await api.meta.testGoogle(); return r?.error ? r : r.test.ok ? r.test : { error: r.test.message }; }, (t) => t.message)),
     h('h2', 'Claude'),
     h('div.card',
       setting('Pesquisar com o Claude', 'O Claude Code (instalado e com a sua conta) pesquisa cada obra na internet e preenche série, número, autores, editora, ano e sinopse. Só os nomes dos arquivos e os dados já encontrados vão para ele.', switchSetting('claudeOn')),

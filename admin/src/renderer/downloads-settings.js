@@ -24,7 +24,7 @@ function field(key, { placeholder = '', mono = false, width = '300px' } = {}) {
 }
 
 /** Campo de chave ou senha: nunca mostra o que está guardado, só que está. */
-function secret(key, { placeholder = 'cole aqui', width = '300px', onSaved } = {}) {
+export function secret(key, { placeholder = 'cole aqui', width = '300px', onSaved } = {}) {
   const has = !!S.settings[`has_${key}`];
   const input = h('input.input.mono', { type: 'password', value: '', placeholder: has ? '•••••••• guardada' : placeholder, autocomplete: 'off', spellcheck: false, style: { width } });
   input.addEventListener('change', async () => { if (!input.value) return; if (await save({ [key]: input.value }, 'Guardada neste computador.')) { input.value = ''; input.placeholder = '•••••••• guardada'; onSaved?.(); } });
@@ -34,7 +34,7 @@ function secret(key, { placeholder = 'cole aqui', width = '300px', onSaved } = {
 }
 
 /** Botão "Testar" com a resposta escrita ao lado. */
-function tester(label, run, describe) {
+export function tester(label, run, describe) {
   const out = h('span.small.dl-test');
   const b = busyButton(label, { size: 'small', iconName: 'gauge' }, async () => {
     out.className = 'small dl-test';

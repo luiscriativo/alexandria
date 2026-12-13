@@ -50,6 +50,9 @@ class CoverFinder {
     return p;
   }
 
+  /** A cota mudou (chave nova): volta a perguntar já. */
+  resume() { this.pausedUntil = 0; }
+
   _next() {
     while (this.active < PARALLEL && this.queue.length) {
       const job = this.queue.shift();
