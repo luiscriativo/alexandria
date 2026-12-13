@@ -155,18 +155,32 @@ function bannersEl() {
   return host;
 }
 
-/** A ficha da obra escolhida (painel à direita), com o botão de fechar. */
+// A ficha (painel da direita) pode ser ocultada para a lista ocupar a página inteira; a escolha fica guardada neste navegador
+let panelHidden = false;
+try { panelHidden = localStorage.getItem('alexandria-ficha-oculta') === '1'; } catch { panelHidden = false; }
+const showPanel = (view) => hasPanel(view) && !panelHidden;
+function togglePanel() {
+  panelHidden = !panelHidden;
+  try { localStorage.setItem('alexandria-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta aba */ }
+  renderShell({ keepScroll: true });
+}
+
+/** A ficha da obra escolhida (painel à direita), com os botões de ocultar e de fechar. */
 function panelEl() {
+  if (panelHidden) {
+    // Oculta: fica só uma aba na beira da página para trazer a ficha de volta (quando há uma obra escolhida)
+    return hasPanel(S.view) ? h('div.srv-panel-show', button('Ficha', { iconName: 'panel-right', size: 'small', title: 'Mostrar a ficha da obra escolhida', onClick: togglePanel })) : null;
+  }
   const body = S.view === 'library' ? workInspector() : draftInspector();
   if (!body) return null;
   return h('aside.srv-panel', { 'aria-label': 'Ficha da obra' },
-    h('div.srv-panel-top', button('', { iconName: 'x', kind: 'ghost', size: 'small', title: 'Fechar a ficha', onClick: () => { if (S.view === 'library') C.selected = null; else C.impSelected = null; renderShell({ keepScroll: true }); } })),
+    h('div.srv-panel-top', button('', { iconName: 'panel-right', kind: 'ghost', size: 'small', title: 'Ocultar a ficha (a obra continua escolhida)', onClick: togglePanel }), button('', { iconName: 'x', kind: 'ghost', size: 'small', title: 'Fechar a ficha', onClick: () => { if (S.view === 'library') C.selected = null; else C.impSelected = null; renderShell({ keepScroll: true }); } })),
     body);
 }
 
 function mainEl() {
   if (!SPLIT.has(S.view)) return h('main.srv-main', S.view === 'diag' ? diagView() : S.view === 'settings' ? settingsView() : homeView());
-  return h(`main.srv-main.split${hasPanel(S.view) ? '.with-panel' : ''}`, h('div.srv-scroll', S.view === 'library' ? libraryView() : importView()), panelEl());
+  return h(`main.srv-main.split${showPanel(S.view) ? '.with-panel' : ''}`, h('div.srv-scroll', S.view === 'library' ? libraryView() : importView()), panelEl());
 }
 
 /**
@@ -185,8 +199,8 @@ function renderShell({ chrome = false, list = false, keepPanel = false, keepScro
   const main = root.querySelector('.srv-main');
   if ((list || keepPanel) && scroll && main && SPLIT.has(S.view)) {
     clear(scroll, S.view === 'library' ? libraryView() : importView());
-    main.classList.toggle('with-panel', hasPanel(S.view));
-    if (!keepPanel || !root.querySelector('.srv-panel')) { root.querySelector('.srv-panel')?.remove(); const p = panelEl(); if (p) main.append(p); }
+    main.classList.toggle('with-panel', showPanel(S.view));
+    if (!keepPanel || !root.querySelector('.srv-panel')) { root.querySelector('.srv-panel')?.remove(); root.querySelector('.srv-panel-show')?.remove(); const p = panelEl(); if (p) main.append(p); }
     refreshChrome();
   } else {
     clear(root, h('div.srv', topBar(), bannersEl(), mainEl(), jobBar()));

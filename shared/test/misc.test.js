@@ -80,3 +80,20 @@ test('obra lida do arquivo cabe nos limites do catálogo em vez de ser recusada'
   const v = validateWork({ ...w, id: 'abc', addedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   assert.equal(v.ok, true, v.error);
 });
+
+test('comparar capas: a mesma imagem (mais clara ou com ruído) × imagens diferentes', () => {
+  const { compare, hashOf, distance, DIFFERENT_FROM } = require('../main/cover-compare');
+  // 9×8 tons de cinza: um degradê na diagonal, o mesmo mais claro, o mesmo com um pouco de ruído, e um desenho oposto
+  const base = Array.from({ length: 72 }, (_, i) => ((i % 9) * 20 + Math.floor(i / 9) * 9) % 256);
+  const lighter = base.map((v) => Math.min(255, v + 30));
+  const noisy = base.map((v, i) => Math.max(0, Math.min(255, v + ((i * 7) % 5) - 2)));
+  const other = Array.from({ length: 72 }, (_, i) => ((8 - (i % 9)) * 25 + ((i * 37) % 60)) % 256);
+  assert.equal(compare(base, base).distance, 0);
+  assert.equal(compare(base, lighter).different, false, 'a mesma capa mais clara continua a mesma');
+  assert.equal(compare(base, noisy).different, false, 'ruído de compressão não muda a capa');
+  const far = compare(base, other);
+  assert.ok(far.distance >= DIFFERENT_FROM && far.different, `capas diferentes: ${far.distance} bits`);
+  assert.equal(compare(base, null), null, 'sem uma das capas não há comparação');
+  assert.equal(compare([1, 2, 3], base), null);
+  assert.equal(distance(hashOf(base), hashOf(base)), 0);
+});

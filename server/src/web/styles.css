@@ -121,6 +121,11 @@ body { margin: 0; }
 .srv-panel { min-height: 0; overflow: auto; border-left: 1px solid var(--border-strong); background: var(--bg-2); position: relative; }
 .srv-panel-top { position: sticky; top: 0; z-index: 4; display: flex; justify-content: flex-end; height: 0; padding: 0 10px; }
 .srv-panel-top .btn { margin-top: 10px; background: var(--bg-2); }
+.srv-panel-top { gap: 4px; }
+/* Ficha oculta: uma aba na beira direita para trazê-la de volta */
+.srv-main.split { position: relative; }
+.srv-panel-show { position: absolute; top: 12px; right: 14px; z-index: 4; }
+.srv-panel-show .btn { background: var(--bg-2); }
 .srv-nav .cnt { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 2px; background: var(--signal); color: #fff; font-size: 10px; font-weight: 600; letter-spacing: 0; display: grid; place-items: center; }
 .cat-page { display: flex; flex-direction: column; gap: 16px; }
 .cat-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

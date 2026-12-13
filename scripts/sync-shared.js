@@ -65,6 +65,12 @@ function sync(appName) {
     fs.mkdirSync(ler, { recursive: true });
     for (const f of READER_UI) fs.copyFileSync(path.join(root, 'reader', 'src', 'renderer', f), path.join(ler, f));
   }
+  if (appName === 'admin') {
+    // O Admin abre os arquivos com a mesma tela de leitura do Alexandria, só para conferir (visualizar.html)
+    const r = path.join(appDir, 'src', 'renderer');
+    fs.copyFileSync(path.join(root, 'reader', 'src', 'renderer', 'viewer.js'), path.join(r, 'leitor-viewer.js'));
+    fs.copyFileSync(path.join(root, 'reader', 'src', 'renderer', 'styles.css'), path.join(r, 'leitor.css'));
+  }
   if (!app.desktop) return;
   // O electron-builder só aceita arquivos de dentro da pasta do app
   fs.mkdirSync(path.join(appDir, 'build'), { recursive: true });

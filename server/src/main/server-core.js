@@ -305,6 +305,32 @@ class ServerCore extends EventEmitter {
     this.handle('reader:book:close', (key) => { reading.close(key); return { ok: true }; });
     this.handle('reader:book:assets', () => reading.assets());
 
+    // Visualizar um arquivo a partir de Gerenciar, só para conferir se abre (ler/ver.html): uma obra do
+    // acervo (o principal ou outro formato) ou um arquivo da entrada. Não guarda progresso de leitura.
+    const previewSource = (kind, id, format) => {
+      if (kind === 'draft') {
+        const d = this.inbox.drafts.find((x) => x.id === id);
+        if (!d) throw userError('Esta obra não está mais na lista da importação.', 'NOT_FOUND');
+        if (d.error) throw userError(`Este arquivo não pôde ser lido: ${d.error}`, 'BAD_FILE');
+        if (d.folder) throw userError('Esta obra é uma pasta de imagens: ela só vira um arquivo (CBZ) ao ser guardada. Abra as imagens da pasta para conferir.', 'FOLDER');
+        const work = { ...d.meta, id: d.id, format: d.format, pages: d.pages || 0, cover: null, alternates: [] };
+        return { work, title: d.meta.title || d.name, file: d.path, format: d.format };
+      }
+      const w = store.getWork(id);
+      if (!w?.local) throw userError('Esta obra não está mais no acervo.', 'NOT_FOUND');
+      const fmt = format || w.format;
+      const file = reading.filePath(w, fmt);
+      const alt = fmt !== w.format ? w.local.alternates.find((a) => a.format === fmt) : null;
+      return { work: { ...reading.readerWork(w), format: fmt, pages: alt ? alt.pages || 0 : w.pages }, title: `${w.title}${alt ? ` · ${String(fmt).toUpperCase()}` : ''}`, file, format: fmt };
+    };
+    const previewKey = (kind, id, format) => `ver-${require('crypto').createHash('sha1').update(`${kind}:${id}:${format || ''}`).digest('hex').slice(0, 16)}`;
+    this.handle('preview:info', (kind, id, format) => { const s = previewSource(kind, id, format); return { ok: true, work: { ...s.work, file: { messageId: previewKey(kind, id, format), size: 0 } }, title: s.title }; });
+    this.handle('preview:open', async (kind, id, format) => {
+      const s = previewSource(kind, id, format);
+      return { ok: true, book: await reading.openFile({ key: previewKey(kind, id, format), file: s.file, format: s.format, work: s.work }) };
+    });
+    this.handle('preview:close', (key) => { reading.close(key); return { ok: true }; });
+
     // Importação pela pasta entrada
     const inbox = this.inbox;
     this.handle('import:state', () => inbox.publicState());

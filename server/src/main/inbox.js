@@ -28,6 +28,7 @@ const importer = require('./shared/importer');
 const covers = require('./shared/covers');
 const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
+const coverCompare = require('./shared/cover-compare');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { relTo, isInside, safeSegment, existingName } = require('./library-paths');
@@ -122,7 +123,47 @@ class Inbox extends EventEmitter {
     };
   }
 
-  _emitState() { this.emit('state', this.publicState()); }
+  _emitState() { this.emit('state', this.publicState()); this._compareSoon(); }
+
+  // ── Repetidas: as duas capas são a mesma imagem? ─────────────────────────
+  //
+  // Só para as repetidas que esperam escolha (mesmo formato, outro arquivo), depois que a lista
+  // muda e sem segurar nada: o resultado fica no rascunho (coverMatch) e a tela usa para sugerir
+  // "manter as duas" quando as capas são bem diferentes. As duas capas estão no HD.
+
+  _compareSoon() {
+    if (this.compareTimer || this.comparing) return;
+    this.compareTimer = setTimeout(() => { this.compareTimer = null; this.compareCovers().catch((err) => this.log(`comparar capas: ${friendlyError(err)}`)); }, 300);
+    this.compareTimer.unref?.();
+  }
+
+  /** Compara as capas das repetidas que ainda não foram comparadas. Devolve quantas mudaram. */
+  async compareCovers() {
+    if (this.comparing || !this.imaging?.tinyGray || this.library.current().state !== 'ok') return 0;
+    this.comparing = true;
+    let changed = 0;
+    try {
+      const dups = this._dups();
+      for (const d of [...this.drafts]) {
+        const m = dups.get(d.id);
+        let other = null;
+        if (m?.type === 'version' && m.action === 'ask' && !m.channel) {
+          if (m.workId) { const w = this.store.getWork(m.workId); if (w?.local?.cover) other = path.join(this.store.dirOf(w), w.local.cover); } else other = this.drafts.find((x) => x.id === m.draftId)?.cover?.file || null;
+        }
+        if (!other || !d.cover?.file) { if (d.coverMatch) { delete d.coverMatch; changed++; } continue; }
+        const key = `${d.cover.file}|${other}`;
+        if (d.coverMatch?.key === key) continue;
+        const r = coverCompare.compare(await this.imaging.tinyGray(d.cover.file), await this.imaging.tinyGray(other));
+        if (!r) continue; // uma das capas não pôde ser lida: fica a sugestão pelo tamanho
+        d.coverMatch = { key, ...r };
+        changed++;
+      }
+    } finally {
+      this.comparing = false;
+    }
+    if (changed) { this._scheduleSave(); this.emit('state', this.publicState()); }
+    return changed;
+  }
   _setProgress(p) { this.progress = p; this.emit('progress', p); }
 
   _scheduleSave() {

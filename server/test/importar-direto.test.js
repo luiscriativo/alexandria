@@ -96,3 +96,48 @@ test('guardar direto: o que falhou ao guardar fica na lista e não é tentado de
   assert.equal(r.saved, 1);
   assert.deepEqual(s.core.inbox.publicState().drafts, []);
 });
+
+// Uma HQ cuja capa é uma imagem com desenho (as de cor lisa não servem para comparar capas)
+async function cbzWithCover(file, { flip = false, bright = 0, width = 300, pages = 2 } = {}) {
+  const sharp = require('sharp');
+  const { zipFolder } = require('../src/main/shared/zip');
+  const { tmpDir } = require('../../scripts/test-tmp');
+  const height = Math.round(width * 1.5);
+  const raw = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      // degradê da esquerda para a direita (ou ao contrário) com uma faixa em diagonal
+      const t = flip ? 1 - x / width : x / width;
+      const band = ((x + (flip ? -y : y)) % 90) < 30 ? 40 : 0;
+      const v = Math.max(0, Math.min(255, Math.round(t * 200 + band + bright)));
+      raw.fill(v, (y * width + x) * 3, (y * width + x) * 3 + 3);
+    }
+  }
+  const src = tmpDir('alexandria-capa-');
+  fs.writeFileSync(path.join(src, '00 capa.jpg'), await sharp(raw, { raw: { width, height, channels: 3 } }).jpeg({ quality: 80 }).toBuffer());
+  for (let i = 1; i < pages; i++) fs.writeFileSync(path.join(src, `pag ${i}.jpg`), await sharp({ create: { width: 60, height: 90, channels: 3, background: { r: 30 * i, g: 90, b: 120 } } }).jpeg().toBuffer());
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  await zipFolder(src, file, { withRoot: false });
+  fs.utimesSync(file, old, old);
+}
+
+test('repetidas: as capas são comparadas — parecidas seguem o tamanho, bem diferentes sugerem manter as duas', async (t) => {
+  const s = boot({ auto: true });
+  t.after(() => s.core.shutdown());
+  await cbzWithCover(path.join(s.entrada, 'Tex 001.cbz'));
+  await cbzWithCover(path.join(s.entrada, 'Zagor 005.cbz'), { pages: 5 }); // outro arquivo (mais páginas), a mesma capa
+  let st = await s.core.inbox.scan();
+  assert.equal(st.auto.saved, 2);
+
+  // Tex: outro scan da MESMA capa (mais claro, outro tamanho). Zagor: outra capa, bem diferente
+  await cbzWithCover(path.join(s.entrada, 'Tex 001.cbz'), { bright: 25, width: 420, pages: 3 });
+  await cbzWithCover(path.join(s.entrada, 'Zagor 005.cbz'), { flip: true, pages: 4 });
+  st = await s.core.inbox.scan();
+  assert.deepEqual(st.drafts.map((d) => [d.name, d.duplicateOf.type, d.duplicateOf.action]).sort(), [['Tex 001.cbz', 'version', 'ask'], ['Zagor 005.cbz', 'version', 'ask']]);
+  await s.core.inbox.compareCovers();
+  const by = Object.fromEntries(s.core.inbox.publicState().drafts.map((d) => [d.name, d.coverMatch]));
+  assert.equal(by['Tex 001.cbz'].different, false, `a mesma capa em outro scan: ${by['Tex 001.cbz'].distance} bits`);
+  assert.equal(by['Zagor 005.cbz'].different, true, `capas diferentes: ${by['Zagor 005.cbz'].distance} bits`);
+  // Não compara de novo o que já comparou
+  assert.equal(await s.core.inbox.compareCovers(), 0);
+});

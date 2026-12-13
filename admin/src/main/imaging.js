@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeImage } = require('electron');
 
 const PAGE = path.join(__dirname, '..', 'renderer', 'worker', 'worker.html');
 const TIMEOUT_MS = 90 * 1000;
@@ -79,6 +79,26 @@ class Imaging {
       const r = await this._run(`window.__toJpeg(${JSON.stringify(url)}, ${Number(maxSide)}, ${Number(quality)})`);
       return r ? { buffer: Buffer.from(r.data, 'base64'), width: r.width, height: r.height } : null;
     } finally { cleanup(); }
+  }
+
+  /**
+   * A imagem reduzida a 9×8 pontos em tons de cinza (72 valores, linha a linha), para comparar
+   * capas (shared/cover-compare.js). Aceita JPEG ou PNG, em arquivo ou Buffer; null se não abrir.
+   * Sem a janela escondida: é o próprio Electron que decodifica e reduz, em milésimos de segundo.
+   */
+  async tinyGray(input) {
+    try {
+      const buf = Buffer.isBuffer(input) ? input : await fs.promises.readFile(input);
+      const img = nativeImage.createFromBuffer(buf);
+      if (img.isEmpty()) return null;
+      const small = img.resize({ width: 9, height: 8, quality: 'best' });
+      const { width, height } = small.getSize();
+      if (width !== 9 || height !== 8) return null;
+      const px = small.toBitmap({ scaleFactor: 1 }); // BGRA
+      const gray = new Uint8Array(72);
+      for (let i = 0; i < 72; i++) gray[i] = Math.round((px[i * 4 + 2] * 299 + px[i * 4 + 1] * 587 + px[i * 4] * 114) / 1000);
+      return gray;
+    } catch { return null; }
   }
 
   /** Grava o JPEG em `out`. Devolve { width, height } ou null. */

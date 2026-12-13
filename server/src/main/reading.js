@@ -59,10 +59,11 @@ class Reading extends EventEmitter {
     // O leitor espera um "cache" de cópias para ler; aqui a cópia é o próprio arquivo do acervo
     this.cache = {
       inUse: new Set(),
-      key: (w) => `${w.id}-${w.local?.size || 0}`,
+      // previewKey/previewFile: um arquivo aberto só para conferir (visualização de Gerenciar)
+      key: (w) => w.previewKey || `${w.id}-${w.local?.size || 0}`,
       isCached: () => true,
-      pathFor: (w) => self.filePath(w),
-      ensure: async (w) => self.filePath(w),
+      pathFor: (w) => w.previewFile || self.filePath(w),
+      ensure: async (w) => w.previewFile || self.filePath(w),
       remove() {},
     };
     this.opener = new BookOpener({ cache: this.cache, stream: this.stream, pagesDir: this.pagesDir });
@@ -140,14 +141,27 @@ class Reading extends EventEmitter {
   async open(id) {
     const w = this._work(id);
     this.filePath(w); // erro claro antes de o leitor tentar
-    const key = this.cache.key(w);
+    return this._open(this.cache.key(w), { ...w, file: { messageId: w.id, size: w.local.size } });
+  }
+
+  /**
+   * Abre um arquivo só para conferir (a visualização de Gerenciar): uma obra do acervo — o
+   * arquivo principal ou outro formato — ou um arquivo que ainda está na entrada. É a mesma
+   * abertura da leitura, com uma chave própria; quem abre assim não guarda progresso.
+   */
+  async openFile({ key, file, format, work }) {
+    if (!fs.existsSync(file)) throw userError('O arquivo não foi encontrado no HD.', 'MISSING');
+    return this._open(key, { ...work, format, previewKey: key, previewFile: file, file: { messageId: key, size: fs.statSync(file).size } });
+  }
+
+  async _open(key, w) {
     let e = this.opened.get(key);
     if (e?.pages?.error) { this._drop(key); e = null; } // a extração tinha falhado: tenta de novo
     const reused = !!e;
     if (!e) {
       e = { promise: null, book: null, users: 0, last: 0, pages: null };
       // O leitor só confere se "file" existe; o resto ele pega do cache local acima
-      e.promise = this.opener.open({ ...w, file: { messageId: w.id, size: w.local.size } }).then((book) => { e.book = book; return book; });
+      e.promise = this.opener.open(w).then((book) => { e.book = book; return book; });
       this.opened.set(key, e);
       e.promise.catch(() => { if (this.opened.get(key) === e) this.opened.delete(key); });
     }

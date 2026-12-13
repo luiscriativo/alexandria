@@ -79,6 +79,21 @@ class Imaging {
     });
   }
 
+  /**
+   * A imagem reduzida a 9×8 pontos em tons de cinza (72 valores, linha a linha), para comparar
+   * capas (shared/cover-compare.js). Caminho ou Buffer; null se não abrir.
+   */
+  async tinyGray(input) {
+    try {
+      const r = await sharp()(input, { failOn: 'none', limitInputPixels: 400e6 }).rotate().flatten({ background: '#ffffff' }).greyscale().resize(9, 8, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
+      if (r.info.width !== 9 || r.info.height !== 8) return null;
+      const ch = r.info.channels;
+      const gray = new Uint8Array(72);
+      for (let i = 0; i < 72; i++) gray[i] = r.data[i * ch];
+      return gray;
+    } catch { return null; }
+  }
+
   /** Grava o JPEG em `out`. Devolve { width, height } ou null. */
   async toJpegFile(input, out, opts) {
     const r = await this.toJpeg(input, opts);

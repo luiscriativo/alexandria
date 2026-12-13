@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <!-- A mesma política do leitor: livros EPUB podem trazer scripts, e nada além dos scripts do
+       próprio app roda (os capítulos abrem em iframes blob: que herdam esta política). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src blob: http://127.0.0.1:*; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data: http://127.0.0.1:*; style-src 'self' 'unsafe-inline' blob:; script-src 'self'; worker-src 'self' blob:" />
+  <title>Visualizar · Alexandria Admin</title>
+  <link rel="stylesheet" href="shared/base.css" />
+  <link rel="stylesheet" href="shared/archive.css" />
+  <link rel="stylesheet" href="leitor.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toasts"></div>
+  <script type="module" src="visualizar.js"></script>
+</body>
+</html>

@@ -9,6 +9,7 @@ const ALLOWED_EVENTS = new Set([
   'update', 'toast', 'theme', 'win:fullscreen', 'busy',
   'catalog', 'catalog:status', 'queue:job', 'queue:removed', 'queue:reset', 'queue:summary',
   'import:progress', 'import:state',
+  'book:fetch', 'book:pages', // janela de visualização (a mesma tela de leitura do Alexandria)
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -46,6 +47,15 @@ contextBridge.exposeInMainWorld('api', {
     reload: () => invoke('catalog:reload'),
     publish: () => invoke('catalog:publish'),
     resolveConflict: (choice) => invoke('catalog:resolveConflict', choice),
+  },
+  // Abrir um arquivo para conferir (janela de visualização): nada do que se faz lá é guardado
+  preview: {
+    show: (kind, id, format) => invoke('preview:show', kind, id, format),
+    info: (kind, id, format) => invoke('preview:info', kind, id, format),
+    open: (kind, id, format) => invoke('preview:open', kind, id, format),
+    close: (key) => invoke('preview:close', key),
+    cancel: (kind, id, format) => invoke('preview:cancel', kind, id, format),
+    assets: () => invoke('preview:assets'),
   },
   importer: {
     pickFiles: () => invoke('import:pickFiles'),

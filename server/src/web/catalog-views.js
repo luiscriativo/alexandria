@@ -307,15 +307,23 @@ function coverButtons({ has, disabled, send, remove, picks, apply, extra = null 
 }
 
 /** Os arquivos da obra: o principal e os outros formatos. */
+/** Abre o arquivo na tela de leitura, numa aba nova, só para conferir (não guarda progresso). */
+function viewButton(kind, id, format, label = 'Visualizar') {
+  const url = `/ler/ver.html?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}${format ? `&format=${encodeURIComponent(format)}` : ''}`;
+  return button(label, { size: 'small', kind: label ? '' : 'ghost', iconName: 'book-open', title: 'Abre o arquivo na tela de leitura, numa aba nova, só para conferir se está tudo certo. Nada é guardado (nem a página em que você parou).', onClick: () => window.open(url, '_blank', 'noopener') });
+}
+
 function filesSection(w, canEdit) {
   const act = async (fn, done) => { const r = await fn(); if (!r?.ok) { toast('error', r?.error || 'Não foi possível concluir.'); return; } putWork(r.work); if (done) toast('success', done); host.repaint({ keepScroll: true }); };
   return h('div.insp-section', h('div.label', 'No HD'),
     h('div.kv-lines',
       h('div.row', icon('folder'), h('span.ellipsis.grow.mono', { title: w.local?.dir }, w.local?.dir || '—')),
-      h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.local?.file }, w.local?.file || '—'), h('span.fmt', fmtName(w.format)), h('span.small.faint.mono', formatBytes(w.local?.size || 0))),
+      h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.local?.file }, w.local?.file || '—'), h('span.fmt', fmtName(w.format)), h('span.small.faint.mono', formatBytes(w.local?.size || 0)),
+        w.missing ? null : viewButton('work', w.id, '')),
       (w.local?.alternates || []).map((a) => h('div.col.alt-file', { style: { gap: '4px' } },
         h('div.row', icon('file'), h('span.ellipsis.grow', { title: a.file }, a.file), h('span.fmt', fmtName(a.format)), h('span.small.faint.mono', formatBytes(a.size || 0))),
         h('div.row', { style: { gap: '6px', paddingLeft: '23px' } },
+          viewButton('work', w.id, a.format),
           button('Tornar principal', { size: 'small', disabled: !canEdit, title: 'Passa a ser o arquivo aberto para ler; o atual vira formato extra', onClick: () => act(() => api.work.makePrimary(w.id, a.format), `O ${fmtName(a.format)} agora é o arquivo principal.`) }),
           button('Tirar este formato', { size: 'small', kind: 'ghost', disabled: !canEdit, onClick: async () => {
             const yes = await confirmDialog({ title: `Tirar o ${fmtName(a.format)} desta obra?`, message: 'O arquivo vai para a lixeira da biblioteca (30 dias). A obra continua com os outros formatos.', confirmLabel: 'Tirar', danger: true });
@@ -565,20 +573,29 @@ function dupPanel(d) {
 
 // ── Repetidas na lista: as duas capas e a sugestão, para aceitar sem abrir uma a uma ──
 
-/** A sugestão (a mesma do botão em destaque na comparação): fica o arquivo maior, que costuma ser o scan melhor. */
-const suggestionOf = (d) => ((d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+/** As capas dos dois arquivos são bem diferentes? (comparadas pelo servidor depois da leitura; sem resposta ainda: não) */
+const coversDiffer = (d) => !!d.coverMatch?.different;
+/**
+ * A sugestão: capas bem diferentes → manter as duas (provavelmente são obras ou edições
+ * diferentes); senão, fica o arquivo maior, que costuma ser o scan melhor.
+ */
+const suggestionOf = (d) => (coversDiffer(d) ? 'new' : (d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+const suggestionText = (d) => (coversDiffer(d) ? 'capas diferentes · sugestão: manter as duas'
+  : suggestionOf(d) === 'keep' ? `sugestão: fica o ${d.duplicateOf.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo');
 
 /** As duas capas lado a lado: a do que já está lá e a do arquivo novo; a que a sugestão mantém fica marcada. */
 function coverPair(d) {
   const m = d.duplicateOf;
-  const keepOld = suggestionOf(d) === 'keep';
+  const sug = suggestionOf(d);
+  const keepOld = sug !== 'replace'; // "manter as duas" destaca as duas
+  const keepNew = sug !== 'keep';
   const oldWork = m.workId ? workById(m.workId) : null;
   const oldDraft = m.workId ? null : draftById(m.draftId);
   const side = (label, work, url, keep) => h(`div${keep ? '.keep' : ''}`, h('div.item-cover', coverEl(work, url, { label: false })), h('div.cap', label));
   return h('div.item-pair',
     side(m.workId ? 'No acervo' : 'Na lista', oldWork || (oldDraft ? asWork(oldDraft) : asWork(d)), m.workId ? coverUrl(oldWork, true) : draftCoverUrl(oldDraft), keepOld),
     h('div.dup-vs', 'ou'),
-    side('Novo', asWork(d), draftCoverUrl(d), !keepOld));
+    side('Novo', asWork(d), draftCoverUrl(d), keepNew));
 }
 
 /** Linha de uma repetida: capas, tamanhos, a sugestão e os dois cliques mais usados. */
@@ -599,9 +616,9 @@ function askRow(d) {
       h('div.small.faint.ellipsis', { title: d.rel }, `Novo: ${formatBytes(d.size)} · ${d.rel || d.name}`)),
     h('span.fmt', fmtName(d.format)),
     h('div.item-ask-actions',
-      h('span.badge.warn', { title: 'O maior costuma ser o scan de melhor qualidade' }, keepOld ? `sugestão: fica o ${m.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo'),
+      h('span.badge.warn', { title: coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : 'As capas são parecidas; o arquivo maior costuma ser o scan de melhor qualidade' }, suggestionText(d)),
       h('div.row', { style: { gap: '6px' } },
-        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: keepOld ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
+        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: coversDiffer(d) ? 'Ficam as duas: o novo entra como obra separada' : keepOld ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
         button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
         button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande', onClick: stop(() => chooseVersion(d)) }))));
 }
@@ -609,10 +626,12 @@ function askRow(d) {
 /** Aceita de uma vez a sugestão de todas as repetidas (ou só das marcadas). */
 async function acceptSuggestions(list) {
   const keep = list.filter((d) => suggestionOf(d) === 'keep').length;
-  const swap = list.length - keep;
+  const both = list.filter((d) => suggestionOf(d) === 'new').length;
+  const swap = list.length - keep - both;
   const lines = [
     keep ? `Em ${plural(keep, 'obra', 'obras')} fica o arquivo que já estava: o novo sai da entrada.` : '',
     swap ? `Em ${plural(swap, 'obra', 'obras')} fica o arquivo novo, no lugar do que já estava.` : '',
+    both ? `Em ${plural(both, 'obra', 'obras')} as capas são bem diferentes: ficam as duas, e o novo entra como obra separada.` : '',
   ].filter(Boolean);
   const yes = await confirmDialog({ title: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}?`, message: h('div.col', { style: { gap: '8px' } }, lines.map((t) => h('p.muted', t)), h('p.small.faint', 'O arquivo que não ficar vai para a lixeira da biblioteca (30 dias). Antes de aceitar, use "Manter as duas" nas linhas em que as capas são de obras diferentes.')), confirmLabel: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}` });
   if (!yes) return;
@@ -936,6 +955,7 @@ export function draftInspector() {
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',
         h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.rel }, d.rel || d.name),
+          d.error || d.folder ? null : viewButton('draft', d.id, ''),
           button('', { kind: 'ghost', size: 'small', iconName: 'trash', disabled: !host.libraryOk(), title: 'Apagar da entrada: sai da lista e o arquivo vai para a lixeira da biblioteca (30 dias)', onClick: () => discard([d.id]) })),
         h('div.row', icon('info'), `${fmtName(d.format)}${d.pack ? ' (pasta de imagens)' : ''} · ${d.pages ? `${d.pages} páginas · ` : ''}${formatBytes(d.size)}`))),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),

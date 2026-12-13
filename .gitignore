@@ -64,5 +64,7 @@ server/src/web/shared/
 server/src/web/ler/app.js
 server/src/web/ler/viewer.js
 server/src/web/ler/styles.css
+admin/src/renderer/leitor-viewer.js
+admin/src/renderer/leitor.css
 reader/build/
 admin/build/

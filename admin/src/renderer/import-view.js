@@ -185,19 +185,28 @@ function shortSig(text) { let a = 0; let b = 0; for (let i = 0; i < text.length;
 
 /** Repetida no mesmo formato, esperando a escolha de qual arquivo fica. */
 const isAsk = (d) => d.duplicateOf?.type === 'version' && d.duplicateOf.action === 'ask';
-/** A sugestão (a mesma do botão em destaque na comparação): fica o arquivo maior, que costuma ser o scan melhor. */
-const suggestionOf = (d) => ((d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+/** As capas dos dois arquivos são bem diferentes? (comparadas pelo app em segundo plano; sem resposta ainda: não) */
+const coversDiffer = (d) => !!d.coverMatch?.different;
+/**
+ * A sugestão: capas bem diferentes → manter as duas (provavelmente são obras ou edições
+ * diferentes); senão, fica o arquivo maior, que costuma ser o scan melhor.
+ */
+const suggestionOf = (d) => (coversDiffer(d) ? 'new' : (d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+const suggestionText = (d) => (coversDiffer(d) ? 'capas diferentes · sugestão: manter as duas'
+  : suggestionOf(d) === 'keep' ? `sugestão: fica o ${d.duplicateOf.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo');
 
 /** As duas capas lado a lado: a do que já está lá e a do arquivo novo; a que a sugestão mantém fica marcada. */
 function coverPair(d) {
   const m = d.duplicateOf;
-  const keepOld = suggestionOf(d) === 'keep';
+  const sug = suggestionOf(d);
+  const keepOld = sug !== 'replace'; // "manter as duas" destaca as duas
+  const keepNew = sug !== 'keep';
   const old = m.workId ? workById(m.workId) : null;
   const side = (label, work, url, keep) => h(`div${keep ? '.keep' : ''}`, h('div.item-cover', coverEl(work, url, { label: false })), h('div.cap', label));
   return h('div.item-pair',
     side(m.workId ? 'No acervo' : 'Na lista', old || asWork(d), m.workId ? imageUrl(m.coverRef) : fileUrl(m.coverFile), keepOld),
     h('div.dup-vs', 'ou'),
-    side('Novo', asWork(d), fileUrl(d.cover?.file), !keepOld));
+    side('Novo', asWork(d), fileUrl(d.cover?.file), keepNew));
 }
 
 /** Linha de uma repetida: capas, tamanhos, a sugestão e os dois cliques mais usados. */
@@ -218,9 +227,9 @@ function askRow(d) {
       h('div.small.faint.ellipsis', { title: d.path }, `Novo: ${formatBytes(d.size)} · ${d.name}`)),
     h('span.fmt', FORMAT_NAME[d.format] || '?'),
     h('div.item-ask-actions',
-      h('span.badge.warn', { title: 'O maior costuma ser o scan de melhor qualidade' }, keepOld ? `sugestão: fica o ${m.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo'),
+      h('span.badge.warn', { title: coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : 'As capas são parecidas; o arquivo maior costuma ser o scan de melhor qualidade' }, suggestionText(d)),
       h('div.row', { style: { gap: '6px' } },
-        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: keepOld ? 'Fica o arquivo que já estava; o novo sai da lista' : 'Fica o novo; ele substitui o que já estava', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
+        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: coversDiffer(d) ? 'Ficam as duas: o novo entra como obra separada' : keepOld ? 'Fica o arquivo que já estava; o novo sai da lista' : 'Fica o novo; ele substitui o que já estava', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
         button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
         button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande', onClick: stop(() => chooseVersion(d)) }))));
 }
@@ -228,10 +237,12 @@ function askRow(d) {
 /** Aceita de uma vez a sugestão de todas as repetidas (ou só das marcadas). */
 async function acceptSuggestions(list) {
   const keep = list.filter((d) => suggestionOf(d) === 'keep').length;
-  const swap = list.length - keep;
+  const both = list.filter((d) => suggestionOf(d) === 'new').length;
+  const swap = list.length - keep - both;
   const lines = [
     keep ? `Em ${plural(keep, 'obra', 'obras')} fica o arquivo que já estava: o novo sai da lista (o arquivo no seu computador não é tocado).` : '',
     swap ? `Em ${plural(swap, 'obra', 'obras')} fica o arquivo novo: ele vai para a fila e substitui o que já estava no canal.` : '',
+    both ? `Em ${plural(both, 'obra', 'obras')} as capas são bem diferentes: ficam as duas, e o novo entra como obra separada.` : '',
   ].filter(Boolean);
   if (!(await confirmDialog({ title: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}?`, message: h('div.col', { style: { gap: '8px' } }, lines.map((t) => h('p.muted', t)), h('p.small.faint', 'Antes de aceitar, use "Manter as duas" nas linhas em que as capas são de obras diferentes.')), confirmLabel: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}` }))) return;
   const r = await apply(api.importer.resolveMany(list.map((d) => [d.id, suggestionOf(d)])));
@@ -496,7 +507,9 @@ export function draftInspector() {
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n))) : null,
     h('div.insp-section', h('div.label', 'Arquivo'),
       h('div.kv-lines',
-        h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.path }, d.name), button('', { kind: 'ghost', size: 'small', iconName: 'folder', title: 'Mostrar na pasta', onClick: () => api.importer.reveal(d.id) })),
+        h('div.row', icon('file'), h('span.ellipsis.grow', { title: d.path }, d.name),
+          d.error || d.folder ? null : button('Visualizar', { size: 'small', iconName: 'book-open', title: 'Abre o arquivo na tela de leitura, só para conferir se está tudo certo. Nada é guardado.', onClick: async () => { const r = await api.preview.show('draft', d.id); if (r?.error) toast('error', r.error); } }),
+          button('', { kind: 'ghost', size: 'small', iconName: 'folder', title: 'Mostrar na pasta', onClick: () => api.importer.reveal(d.id) })),
         h('div.row', icon('info'), `${FORMAT_NAME[d.format] || '?'}${d.pack ? ' (pasta de imagens)' : ''} · ${d.pages ? `${d.pages} páginas · ` : ''}${formatBytes(d.size)}`))),
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup));

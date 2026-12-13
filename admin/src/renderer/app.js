@@ -29,7 +29,21 @@ setNavigate(async (name, params = {}) => {
 });
 
 const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', settings: 'Configurações', diagnostics: 'Diagnóstico' };
-const hasPanel = () => S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected);
+/** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
+const panelAvailable = () => (S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
+// A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
+let panelHidden = localStorage.getItem('admin-ficha-oculta') === '1';
+const hasPanel = () => panelAvailable() && !panelHidden;
+function togglePanel() {
+  panelHidden = !panelHidden;
+  try { localStorage.setItem('admin-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta sessão */ }
+  renderContent({ keepTop: true });
+}
+/** Botão do cabeçalho que oculta ou mostra a ficha (só nas telas que têm ficha). */
+function panelToggle() {
+  if (!['library', 'import'].includes(S.view.name)) return null;
+  return button('', { size: 'small', kind: panelHidden ? 'ghost' : '', iconName: 'panel-right', title: panelHidden ? 'Mostrar a ficha (painel da direita)' : 'Ocultar a ficha (painel da direita)', onClick: togglePanel });
+}
 
 // ── Estrutura: barra de ícones + cabeçalho + conteúdo (+ ficha) + rodapé ──
 
@@ -145,7 +159,7 @@ function renderContent({ keepTop = false } = {}) {
   current = (views[S.view.name] || libraryView)();
   clear(root.querySelector('.a-top'),
     h('b.a-title', TITLES[S.view.name] || ''), ...(current.chips || []),
-    h('span.spacer'), ...(current.actions || []));
+    h('span.spacer'), ...(current.actions || []), panelToggle());
   clear(scroll, current.body || current.el);
   reuseCovers(scroll, pool);
   if (keepTop) scroll.scrollTop = top;
@@ -513,6 +527,12 @@ async function suggestWork(w) {
 /** As imagens candidatas a capa ficam em arquivos na pasta de dados do app: a tela mostra direto do disco. */
 const pickSrc = (set, it) => fileUrl(it.file);
 
+/** Abre a janela de visualização (a tela de leitura do Alexandria), só para conferir o arquivo. */
+async function preview(kind, id, format) {
+  const r = await api.preview.show(kind, id, format);
+  if (r?.error) toast('error', r.error);
+}
+
 function workInspector() {
   const w = workById(S.selected);
   if (!w) {
@@ -564,6 +584,7 @@ function workInspector() {
     job?.error ? h('div.banner.error', icon('alert'), h('div.text', job.error)) : null,
     h('div.row.wrap', { style: { gap: '6px' } },
       !w.file && !(job && isActiveJob(job)) ? busyButton('Reenviar', { size: 'small', iconName: 'refresh' }, () => retry([w.id])) : null,
+      busyButton('Visualizar', { size: 'small', iconName: 'book-open', title: 'Abre o arquivo na tela de leitura, só para conferir se está tudo certo. Nada é guardado (nem a página em que você parou).' }, () => preview('work', w.id)),
       busyButton('Trocar arquivo', { size: 'small', iconName: 'file-in' }, async () => { const r = await api.work.replaceFile(w.id); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'O novo arquivo entrou na fila de envio.'); }),
       S.settings.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles' }, () => suggestWork(w)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks([w.id]) })),
@@ -583,6 +604,7 @@ function workInspector() {
           if (r?.error) toast('error', r.error); else toast('success', `${FORMAT_NAME[a.format] || a.format} agora é o arquivo principal.`);
         }) : null),
         S.tg?.channelId ? button('', { kind: 'ghost', size: 'small', iconName: 'external', title: 'Abrir a mensagem no Telegram', onClick: () => api.openExternal(telegramMessageUrl(S.tg.channelId, a.messageId)) }) : null,
+        button('', { kind: 'ghost', size: 'small', iconName: 'book-open', title: `Visualizar o ${FORMAT_NAME[a.format] || a.format} (só para conferir; nada é guardado)`, onClick: () => preview('work', w.id, a.format) }),
         button('', { kind: 'ghost', size: 'small', iconName: 'trash', title: `Tirar o ${FORMAT_NAME[a.format] || a.format} desta obra (sai do canal)`, onClick: async () => {
           if (!(await confirmDialog({ title: `Tirar o ${FORMAT_NAME[a.format] || a.format}?`, message: `O arquivo ${a.name} sai do canal e deixa de aparecer como opção de download em "${displayTitle(w)}".`, confirmLabel: 'Tirar', danger: true }))) return;
           const r = await api.work.removeAlternate(w.id, a.format);

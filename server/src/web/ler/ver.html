@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Visualizar · Alexandria</title>
+  <link rel="icon" href="../icon.svg" type="image/svg+xml" />
+  <script src="../theme.js"></script>
+  <link rel="stylesheet" href="shared/base.css" />
+  <link rel="stylesheet" href="shared/archive.css" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="ler.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toasts"></div>
+  <noscript>O Alexandria precisa do JavaScript ligado no navegador.</noscript>
+  <!-- A ponte primeiro (confere a sessão e traz os avisos do servidor); depois a visualização -->
+  <script src="subtle.js"></script>
+  <script type="module" src="api.js"></script>
+  <script type="module" src="ver.js"></script>
+</body>
+</html>

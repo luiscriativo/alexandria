@@ -1,7 +1,7 @@
 // Alexandria Admin — processo principal do app de catalogação.
 'use strict';
 
-const { app, dialog, shell, nativeTheme } = require('electron');
+const { app, dialog, shell, nativeTheme, BrowserWindow } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -26,6 +26,8 @@ const covers = require('./covers');
 const cleanup = require('./channel-cleanup');
 const duplicates = require('./duplicates');
 const { CoverPicks } = require('./shared/cover-picks');
+const coverCompare = require('./shared/cover-compare');
+const { BookOpener } = require('./shared/books');
 const wm = require('./shared/work-meta');
 
 applyDevProfile();
@@ -294,6 +296,61 @@ function sendState() {
   if (stateTimer) return;
   stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); }, 250);
   stateTimer.unref?.();
+  compareCoversSoon();
+}
+
+// ── Repetidas: as duas capas são a mesma imagem? ─────────────────────────
+//
+// Só para as repetidas que esperam escolha (mesmo formato, outro arquivo), em segundo plano: a
+// leitura dos arquivos e o envio não esperam por isto. O resultado fica no rascunho (coverMatch)
+// e a tela usa para sugerir "manter as duas" quando as capas são bem diferentes. Nada é gravado
+// em disco; a capa do acervo vem do cache de capas do app (ou é baixada, uma vez).
+
+const grayCache = new Map(); // "m:<mensagem>" | "f:<arquivo>" → 72 tons de cinza, ou null
+let comparing = false;
+let compareTimer = null;
+
+function compareCoversSoon() {
+  if (compareTimer || comparing) return;
+  compareTimer = setTimeout(() => { compareTimer = null; compareCovers().catch((err) => logImport(`comparar capas: ${rawMessage(err)}`)); }, 400);
+  compareTimer.unref?.();
+}
+
+async function grayOf(key, load) {
+  if (grayCache.has(key)) return grayCache.get(key);
+  if (grayCache.size > 4000) grayCache.clear();
+  let gray = null;
+  try { const input = await load(); gray = input ? await imaging.tinyGray(input) : null; } catch { gray = null; }
+  // Capa do acervo que não veio agora (pausa do Telegram, sem rede) não fica guardada como "sem capa": tenta de novo depois
+  if (gray || key.startsWith('f:')) grayCache.set(key, gray);
+  return gray;
+}
+
+async function compareCovers() {
+  const s = session;
+  if (!s || comparing || !imaging) return;
+  comparing = true;
+  let changed = false;
+  try {
+    const dups = findDups(s.drafts);
+    for (const d of [...s.drafts]) {
+      if (session !== s) return;
+      const m = dups.get(d.id);
+      const other = m?.type === 'version' && m.action === 'ask' ? (m.coverRef?.messageId ? `m:${m.coverRef.messageId}` : m.coverFile ? `f:${m.coverFile}` : null) : null;
+      if (!other || !d.cover?.file) { if (d.coverMatch) { delete d.coverMatch; changed = true; } continue; }
+      const key = `${d.cover.file}|${other}`;
+      if (d.coverMatch?.key === key) continue;
+      const mine = await grayOf(`f:${d.cover.file}`, () => d.cover.file);
+      const theirs = await grayOf(other, other.startsWith('m:') ? async () => (await core.resolveImage(Number(other.slice(2))))?.buffer : () => other.slice(2));
+      const r = coverCompare.compare(mine, theirs);
+      if (!r) continue; // uma das capas não pôde ser lida agora: fica a sugestão pelo tamanho
+      d.coverMatch = { key, ...r };
+      changed = true;
+    }
+  } finally {
+    comparing = false;
+  }
+  if (changed && session === s) sendState();
 }
 
 function requireSession() {
@@ -575,6 +632,129 @@ async function coverFromUrl(url) {
   await covers.fetchCandidates({ images: [url], dir: coverDir(), imaging, onFound: (c) => { found = found || c; } });
   if (!found) throw userError('Não foi possível baixar essa capa.', 'COVER');
   return found;
+}
+
+// ── Visualizar um arquivo (para conferir se abre) ────────────────────────
+//
+// A mesma tela de leitura do Alexandria, numa janela à parte. Abre o original do seu
+// computador; se ele não estiver mais aqui, o arquivo que está no canal (PDF: direto, por
+// trechos; os outros: baixados para uma pasta temporária). Nada é guardado: nem progresso de
+// leitura, nem o arquivo baixado, nem as páginas extraídas — a pasta `visualizar` é apagada
+// quando a última janela fecha e a cada abertura do app.
+
+const previewDir = () => userDir('visualizar');
+const previews = new Map(); // "tipo:id:formato" → { win, key, temp, ac }
+let previewOpener = null;
+const previewFiles = { // o que o BookOpener espera de um "cache": aqui, só onde está o arquivo de cada obra aberta
+  inUse: new Set(), key: (w) => w.previewKey, isCached: (w) => !!w.previewFile, pathFor: (w) => w.previewFile, ensure: async (w) => w.previewFile, remove() {}, cancel() {},
+};
+const previewId = (kind, id, format) => `${kind}:${id}:${format || ''}`;
+const sendPreview = (channel, data) => { for (const p of previews.values()) if (!p.win.isDestroyed()) p.win.webContents.send(channel, data); };
+
+function opener() {
+  if (!previewOpener) {
+    previewOpener = new BookOpener({ cache: previewFiles, stream: core.stream, pagesDir: path.join(previewDir(), 'paginas') });
+    previewOpener.on('pages', (p) => sendPreview('book:pages', p));
+  }
+  return previewOpener;
+}
+
+/** De onde vem o arquivo: { work (como a tela de leitura espera), title, local | messageId, size }. */
+function previewSource(kind, id, format) {
+  if (kind === 'draft') {
+    const d = draftById(id);
+    if (d.error) throw userError(`Este arquivo não pôde ser lido: ${d.error}`, 'BAD_FILE');
+    if (d.folder) throw userError('Esta obra é uma pasta de imagens: ela só vira um arquivo (CBZ) na hora do envio. Abra as imagens da pasta para conferir.', 'FOLDER');
+    const w = { ...d.meta, id: d.id, format: d.format, pages: d.pages || 0, file: { messageId: 0, size: d.size, name: d.name } };
+    return { work: w, title: displayTitle(w), local: d.path, size: d.size };
+  }
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  const alt = format && format !== w.format ? (w.alternates || []).find((a) => a.format === format) : null;
+  if (format && format !== w.format && !alt) throw userError('Esta obra não tem esse formato.', 'NOT_FOUND');
+  const fmt = alt ? alt.format : w.format;
+  const ref = alt || w.file;
+  const src = !alt ? sources[id] : null; // o caminho guardado é o do arquivo principal
+  const local = src?.path && !src.pack && fs.existsSync(src.path) ? src.path : null;
+  if (!local && !ref?.messageId) throw userError('O arquivo desta obra ainda não chegou ao canal e o original não está mais neste computador.', 'MISSING');
+  const work = { ...w, format: fmt, pages: alt ? alt.pages || 0 : w.pages, file: ref || { messageId: 0, size: 0, name: '' } };
+  return { work, title: `${displayTitle(w)}${alt ? ` · ${FORMAT_LABEL[fmt] || fmt}` : ''}`, local, messageId: ref?.messageId || null, size: ref?.size || 0 };
+}
+
+/** Baixa do canal para a pasta temporária, avisando o andamento à janela. */
+async function fetchForPreview(messageId, mime, file, { size, workId, signal }) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const res = await fetch(core.stream.fileUrl(messageId, mime), { signal });
+  if (!res.ok || !res.body) throw userError('Não foi possível baixar o arquivo do canal.', 'DOWNLOAD');
+  const total = Number(res.headers.get('content-length')) || size || 0;
+  const out = fs.createWriteStream(file);
+  let done = 0;
+  let last = 0;
+  const t0 = Date.now();
+  try {
+    for await (const chunk of res.body) {
+      if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+      done += chunk.length;
+      const now = Date.now();
+      if (now - last > 300) { last = now; const speed = done / Math.max(1, (now - t0) / 1000); sendPreview('book:fetch', { workId, done, total, speed, eta: speed && total ? (total - done) / speed : 0 }); }
+    }
+  } finally {
+    await new Promise((r) => out.end(r));
+  }
+  sendPreview('book:fetch', { workId, done, total: total || done, finished: true });
+}
+
+async function openPreviewBook(kind, id, format) {
+  const p = previews.get(previewId(kind, id, format));
+  if (!p) throw userError('A janela de visualização foi fechada.', 'CLOSED');
+  const src = previewSource(kind, id, format);
+  const key = crypto.createHash('sha1').update(previewId(kind, id, format)).digest('hex').slice(0, 16);
+  const work = { ...src.work, previewKey: key, previewFile: src.local };
+  // Sem o original: o PDF abre direto do canal, por trechos; os outros são baixados para a pasta temporária
+  if (!src.local && work.format !== 'pdf') {
+    if (src.size > 400 * 1024 * 1024) throw userError(`O original não está mais neste computador e o arquivo do canal tem ${formatBytes(src.size)}: grande demais para baixar só para conferir.`, 'TOO_BIG');
+    const temp = path.join(previewDir(), 'arquivos', `${key}.${work.format}`);
+    p.ac = new AbortController();
+    try { await fetchForPreview(src.messageId, MIME[work.format], temp, { size: src.size, workId: work.id, signal: p.ac.signal }); } catch (err) {
+      fs.rm(temp, { force: true }, () => {});
+      if (p.ac.signal.aborted) return { ok: false, canceled: true };
+      throw err;
+    }
+    p.temp = temp;
+    work.previewFile = temp;
+  }
+  p.key = key;
+  return { ok: true, book: await opener().open(work) };
+}
+
+function closePreview(pid) {
+  const p = previews.get(pid);
+  if (!p) return;
+  previews.delete(pid);
+  p.ac?.abort();
+  if (p.key) previewOpener?.close(p.key);
+  if (p.temp) fs.rm(p.temp, { force: true }, () => {});
+  // Última janela fechada: as páginas extraídas e o que foi baixado vão embora
+  if (!previews.size) { try { previewOpener?.clearPages(); } catch { /* some na próxima abertura */ } fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); }
+}
+
+/** Abre (ou traz para a frente) a janela de visualização de uma obra do acervo ('work') ou da importação ('draft'). */
+function showPreview(kind, id, format) {
+  const src = previewSource(kind, id, format); // erro aqui aparece como aviso na tela de onde veio o clique
+  const pid = previewId(kind, id, format);
+  const open = previews.get(pid);
+  if (open && !open.win.isDestroyed()) { open.win.show(); open.win.focus(); return { ok: true }; }
+  const win = new BrowserWindow({
+    width: 1100, height: 860, minWidth: 700, minHeight: 500, title: `${src.title} · visualizar`, backgroundColor: '#12110E', autoHideMenuBar: true, icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+  });
+  win.setMenuBarVisibility(false);
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  previews.set(pid, { win, key: null, temp: null, ac: null });
+  win.on('closed', () => closePreview(pid));
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'visualizar.html'), { query: { kind, id, format: format || '' } });
+  return { ok: true };
 }
 
 // ── Capas para escolher: de dentro do arquivo, ou achadas pelo Claude ────
@@ -1084,6 +1264,12 @@ function registerIpc() {
   const sourceOf = (opts) => (['claude'].includes(opts?.source) ? opts.source : 'manual');
   handle('work:update', (id, patch, opts) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch), { source: sourceOf(opts) }) }));
   handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean, { source: 'manual' }); return { ok: true }; });
+  handle('preview:show', (kind, id, format) => showPreview(kind, id, format));
+  handle('preview:info', (kind, id, format) => { const s = previewSource(kind, id, format); return { ok: true, work: s.work, title: s.title }; });
+  handle('preview:open', (kind, id, format) => openPreviewBook(kind, id, format));
+  handle('preview:close', (key) => { previewOpener?.close(key); return { ok: true }; });
+  handle('preview:cancel', (kind, id, format) => { previews.get(previewId(kind, id, format))?.ac?.abort(); return { ok: true }; });
+  handle('preview:assets', () => ({ ok: true, pdfjs: `${core.stream.base()}/s/${core.stream.token}/pdfjs/` }));
   handle('work:setCover', (id, source) => setWorkCover(id, source));
   handle('work:coverPicks', (id) => workCoverPicks(id));
   handle('work:findCover', (id) => findCover(id));
@@ -1211,6 +1397,7 @@ app.whenReady().then(async () => {
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
   picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true });
+  fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); // sobras de uma visualização que não fechou direito
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
   // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo
   core.win.once('closed', () => app.quit());
@@ -1241,6 +1428,8 @@ app.on('before-quit', () => {
   queue?.flush();
   store?.flush();
   try { picks?.clear(); } catch { /* some na próxima abertura */ }
+  for (const p of [...previews.values()]) { try { if (!p.win.isDestroyed()) p.win.destroy(); } catch { /* fechando */ } }
+  try { fs.rmSync(previewDir(), { recursive: true, force: true, maxRetries: 3 }); } catch { /* some na próxima abertura */ }
   imaging?.destroy();
   core.shutdown();
 });
