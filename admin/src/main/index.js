@@ -258,6 +258,7 @@ function publicState() {
   const { pending } = planOf(session, dups);
   return {
     id: session.id,
+    sentTotal: session.sentTotal || 0,
     scan: session.scan,
     skipped: session.skipped.slice(0, 200),
     // auto: o que não tem "needs" está a caminho da fila de envio e não precisa aparecer na lista
@@ -1041,6 +1042,7 @@ async function commitImport(ids, { auto = false } = {}) {
     queue.add(jobs);
     try { writeJsonAtomic(userDir('sources.json'), sources); } catch (err) { logImport(`sources.json não pôde ser gravado: ${rawMessage(err)}`); }
     const sent = new Set([...items.map((x) => x.d), ...queued, ...healed, ...(failed ? [] : same)].map((d) => d.id));
+    s.sentTotal = (s.sentTotal || 0) + items.length + queued.length + healed.length; // quantas já foram para a fila nesta importação (aparece no resumo da tela)
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
     if (!s.drafts.length && !s.scan) session = null;
     cleanCovers();
@@ -1331,6 +1333,17 @@ function registerIpc() {
   });
   handle('import:add', async (paths) => ({ ok: true, state: await addToImport(paths) }));
   handle('import:state', () => publicState());
+  // "Tentar ler de novo": o arquivo que deu erro sai da lista e volta para a fila de leitura
+  handle('import:retry', async (ids) => {
+    const s = requireSession();
+    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const again = s.drafts.filter((d) => set.has(d.id) && d.error);
+    if (!again.length) return { ok: true, state: publicState() };
+    s.drafts = s.drafts.filter((d) => !again.includes(d));
+    for (const d of again) s.edited.delete(d.id);
+    addToImport(again.map((d) => d.path), { remember: false }).catch((err) => logImport(`ler de novo: ${rawMessage(err)}`));
+    return { ok: true, state: publicState() };
+  });
   handle('import:clear', () => { clearImport(); return { ok: true }; });
   handle('import:remove', (ids) => {
     const s = requireSession();

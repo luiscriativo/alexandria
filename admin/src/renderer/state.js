@@ -23,6 +23,7 @@ const GATED = {
   // Linha a linha, clicadas em sequência: só o botão usado fica ocupado (a tela não espera)
   'importer.resolve': { label: 'Aplicando a escolha', light: true },
   'importer.resolveMany': 'Aplicando as escolhas',
+  'importer.retry': { label: 'Lendo de novo', light: true },
   'importer.remove': { label: 'Tirando da lista', light: true },
   'importer.clear': 'Descartando a importação',
   'importer.bulk': 'Aplicando as alterações',

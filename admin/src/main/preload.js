@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('api', {
   importer: {
     pickFiles: () => invoke('import:pickFiles'),
     pickFolder: () => invoke('import:pickFolder'),
-    add: (paths) => invoke('import:add', paths),
+    add: (paths) => invoke('import:add', paths), retry: (ids) => invoke('import:retry', ids),
     state: () => invoke('import:state'),
     clear: () => invoke('import:clear'),
     remove: (ids) => invoke('import:remove', ids),
