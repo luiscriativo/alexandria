@@ -591,7 +591,7 @@ function workInspector() {
         h('div.row', { style: { gap: '8px' } }, h('span.mono.small', code), barcode(code, { width: 90 })),
         h('div.row.wrap', { style: { gap: '6px' } },
           busyButton('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher uma imagem do seu computador' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); }),
-          busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo original (capa do EPUB, primeiras páginas da HQ ou do PDF). Precisa do original neste computador.' },
+          busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo original (capa do EPUB, primeiras páginas da HQ ou do PDF). Se o original não estiver mais neste computador, o arquivo é baixado do canal só para isso.' },
             () => chooseCover(fromFileOptions({ load: () => api.work.coverPicks(w.id), apply: (source) => api.work.setCover(w.id, source), srcOf: pickSrc }))),
           S.settings.claudeOn ? busyButton('Procurar com o Claude', { size: 'small', iconName: 'sparkles', title: 'O Claude procura a capa desta edição na internet (editora, livrarias, Skoob, Amazon…) e você escolhe uma. Leva até um minuto.' },
             () => chooseCover({

@@ -806,8 +806,35 @@ async function workCoverPicks(id) {
   const w = store.getWork(id);
   if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
   const src = sources[id];
-  if (!src?.path || !(await countExisting([src.path]))) throw userError('O arquivo original desta obra não está mais neste computador (as imagens de dentro dele vêm do arquivo). Use "Procurar com o Claude" ou "Trocar capa".', 'MISSING');
-  return { ok: true, ...(await picks.fromFiles([{ file: src.path, format: w.format, folder: !!src.pack }])) };
+  if (src?.path && (await countExisting([src.path]))) return { ok: true, ...(await picks.fromFiles([{ file: src.path, format: w.format, folder: !!src.pack }])) };
+  // O original não está mais neste computador: o arquivo vem do canal só para tirar as imagens e é apagado em seguida
+  if (!w.file?.messageId) throw userError('O arquivo desta obra ainda não chegou ao canal e o original não está mais neste computador. Use "Procurar com o Claude" ou "Trocar capa".', 'MISSING');
+  const size = w.file.size || 0;
+  if (size > 400 * 1024 * 1024) throw userError(`O original não está mais neste computador e o arquivo do canal tem ${formatBytes(size)}: grande demais para baixar só para escolher a capa. Use "Procurar com o Claude" ou "Trocar capa".`, 'TOO_BIG');
+  const temp = path.join(userDir('capas-escolha'), `do-canal-${crypto.randomUUID()}.${w.format}`);
+  const head = 'Baixando o arquivo do canal para escolher a capa';
+  core.send('busy', { message: `${head}…` });
+  try {
+    fs.mkdirSync(path.dirname(temp), { recursive: true });
+    const res = await fetch(core.stream.fileUrl(w.file.messageId, MIME[w.format]));
+    if (!res.ok || !res.body) throw userError('Não foi possível baixar o arquivo do canal.', 'DOWNLOAD');
+    const total = Number(res.headers.get('content-length')) || size;
+    const out = fs.createWriteStream(temp);
+    let done = 0; let last = 0;
+    try {
+      for await (const chunk of res.body) {
+        if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+        done += chunk.length;
+        const now = Date.now();
+        if (total && now - last > 300) { last = now; core.send('busy', { message: `${head}… ${Math.min(99, Math.round((done / total) * 100))}%` }); }
+      }
+    } finally { await new Promise((r) => out.end(r)); }
+    core.send('busy', { message: 'Separando as imagens do arquivo…' });
+    return { ok: true, ...(await picks.fromFiles([{ file: temp, format: w.format, folder: false }])) };
+  } finally {
+    core.send('busy', null);
+    fs.rm(temp, { force: true }, () => {});
+  }
 }
 
 /** O Claude procura a capa desta edição na internet; as imagens que baixarem vêm para você escolher. */

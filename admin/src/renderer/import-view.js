@@ -263,7 +263,9 @@ function row(d) {
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
     h('span.fmt', FORMAT_NAME[d.format] || '?'),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end' } }, statusOf(d)));
+    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px' } }, statusOf(d),
+      // Com erro não há o que decidir: sai da lista com um clique (o arquivo original não é tocado)
+      d.error ? button('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Tirar da lista (o arquivo original não é tocado)', onClick: (e) => { e.stopPropagation(); apply(api.importer.remove([d.id])); } }) : null));
 }
 
 function scanStrip() {
@@ -447,7 +449,7 @@ export function importView() {
     ],
     body,
     foot: h('div.a-foot',
-      h('span.small.faint', `Nada é alterado nos arquivos originais · ${plural(list.length, 'obra', 'obras')} · ${formatBytes(totalSize)}`),
+      h('span.small.faint', `Os arquivos originais não são alterados (só EPUB com o final estragado é consertado) · ${plural(list.length, 'obra', 'obras')} · ${formatBytes(totalSize)}`),
       h(`span.badge.${isPremium() ? 'signal' : 'outline'}`, { title: isPremium() ? 'Conta do Telegram Premium' : 'Com o Telegram Premium o limite sobe para 4 GB — o app percebe sozinho.' }, isPremium() ? icon('star') : null, `Até ${limitLabel()}`),
       h('span.spacer'),
       button('Descartar', { kind: 'ghost', onClick: async () => {
@@ -501,7 +503,7 @@ export function draftInspector() {
           d.error ? null : busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo (capa do EPUB, primeiras páginas da HQ ou do PDF)' },
             () => chooseCover(fromFileOptions({ load: () => api.importer.coverPicks(d.id), apply: async (source) => { const r = await api.importer.setCover(d.id, source); if (r?.state !== undefined) { setState(r.state); repaint(); } return r; }, srcOf: (set, it) => fileUrl(it.file) }))),
           d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
-    d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
+    d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error), button('Tirar da lista', { size: 'small', iconName: 'x', title: 'O arquivo original não é tocado', onClick: () => apply(api.importer.remove([d.id])) })) : null,
     d.sendError ? h('div.banner.error', icon('alert'), h('div.text', `${d.sendError} Corrija o dado na ficha abaixo: a obra vai para a fila assim que for aceita.`)) : null,
     d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,
     (d.notes || []).length ? h('ul.notes', d.notes.map((n) => h('li', n))) : null,
