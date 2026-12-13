@@ -12,6 +12,7 @@ import { importView, draftInspector, onImportState, setImportRepaint, addPaths, 
 import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
 import { downloadsView, dlCounts } from './downloads-view.js';
+import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
@@ -34,10 +35,10 @@ setNavigate(async (name, params = {}) => {
 
 const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar', downloads: 'Downloads', settings: 'Configurações', diagnostics: 'Diagnóstico' };
 /** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
-const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
+const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'series' ? seriesPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
 // A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
 let panelHidden = localStorage.getItem('admin-ficha-oculta') === '1';
-const hasPanel = () => panelAvailable() && (S.view.name === 'search' || !panelHidden); // a ficha da busca abre e fecha por conta própria
+const hasPanel = () => panelAvailable() && (['search', 'series'].includes(S.view.name) || !panelHidden); // a ficha da busca abre e fecha por conta própria
 function togglePanel() {
   panelHidden = !panelHidden;
   try { localStorage.setItem('admin-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta sessão */ }
@@ -184,6 +185,7 @@ let panelSig = '';
 /** O que a ficha mostra, em texto: se não mudou, a ficha não é redesenhada (ela piscava a cada arquivo lido). */
 function panelSignature() {
   if (S.view.name === 'search') return searchPanelKey();
+  if (S.view.name === 'series') return seriesPanelKey();
   if (S.view.name === 'import') {
     const d = (S.imp?.drafts || []).find((x) => x.id === S.impSelected);
     // Os outros formatos da lista que entram junto também aparecem na ficha
@@ -201,7 +203,7 @@ function renderPanel({ force = false } = {}) {
   const show = hasPanel();
   root.querySelector('.a-body')?.classList.toggle('with-panel', show);
   if (!show) { clear(el); panelKey = ''; panelSig = ''; return; }
-  const key = S.view.name === 'search' ? `s:${S.search?.open}` : S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
+  const key = S.view.name === 'search' ? `s:${S.search?.open}` : S.view.name === 'series' ? `r:${S.seriesView?.open}` : S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
   // Não redesenha a ficha enquanto você digita nela (o estado chega a cada obra analisada)
   if (!force && key === panelKey && el.contains(document.activeElement) && document.activeElement !== document.body) return;
   const sig = panelSignature();
@@ -210,7 +212,7 @@ function renderPanel({ force = false } = {}) {
   const top = key === panelKey ? el.scrollTop : 0;
   panelKey = key;
   const pool = coverPool(el);
-  clear(el, S.view.name === 'search' ? searchInspector() : S.view.name === 'import' ? draftInspector() : workInspector());
+  clear(el, S.view.name === 'search' ? searchInspector() : S.view.name === 'series' ? seriesInspector() : S.view.name === 'import' ? draftInspector() : workInspector());
   reuseCovers(el, pool);
   el.scrollTop = top;
 }
@@ -223,6 +225,16 @@ setSearchRepaint(({ keepTop = false, panel = false } = {}) => {
   const typing = ae?.closest?.('.dl-search') ? { value: ae.value, at: ae.selectionStart } : null;
   renderContent({ keepTop });
   if (typing) { const input = root.querySelector('.dl-search input'); if (input) { input.value = typing.value; input.focus(); try { input.setSelectionRange(typing.at, typing.at); } catch { /* campo de busca sem seleção */ } } }
+});
+
+// A tela Séries redesenha a lista e a ficha; quem está digitando na busca continua nela
+setSeriesRepaint(({ keepTop = false } = {}) => {
+  if (S.view.name !== 'series') return;
+  const ae = document.activeElement;
+  const typing = ae?.closest?.('.sr-search') ? { value: ae.value, at: ae.selectionStart } : null;
+  renderContent({ keepTop });
+  renderPanel({ force: true });
+  if (typing) { const input = root.querySelector('.sr-search input'); if (input) { input.value = typing.value; input.focus(); try { input.setSelectionRange(typing.at, typing.at); } catch { /* sem seleção */ } } }
 });
 
 setImportRepaint(() => {
@@ -657,25 +669,6 @@ function workInspector() {
 
 // ── Séries ───────────────────────────────────────────────────────────────
 
-function seriesView() {
-  const list = cachedFor(S.catalog, 'series', () => seriesList(works()));
-  const info = new Map((S.catalog?.series || []).map((s) => [normalize(s.name), s]));
-  const card = (s) => {
-    const i = info.get(s.key) || {};
-    const desc = h('textarea.input', { rows: 3, placeholder: 'Descrição da série (aparece no Alexandria)' }, i.description || '');
-    desc.addEventListener('change', async () => { const r = await api.series.setInfo(s.name, { description: desc.value, publisher: i.publisher || s.publisher }); if (r?.error) toast('error', r.error); else toast('success', 'Descrição salva.'); });
-    return h('div.panel.pad.series-edit',
-      h('div.series-edit-cover', coverEl(s.coverWork, imageUrl(s.cover), { label: false })),
-      h('div.col.grow', { style: { gap: '6px', minWidth: 0 } },
-        h('div.row', h('div.t-title.grow', s.name), h('span.count-label', `${plural(s.count, 'obra', 'obras')}${s.years ? ` · ${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''}`)),
-        h('div.small.muted', [s.publisher, KIND_LABEL[s.kind]].filter(Boolean).join(' · ')),
-        h('div.small.faint.ellipsis', s.works.map((w) => numberLabel(w) || displayTitle(w)).join(', ')),
-        desc));
-  };
-  return { chips: [h('span.chip', plural(list.length, 'série', 'séries'))], body: h('div.page',
-    h('p.small.muted', 'As séries vêm do campo "Série" das obras. Aqui você escreve a descrição que aparece na página da série no Alexandria. Para renomear uma série, marque as obras no Acervo e use "Editar em lote".'),
-    list.length ? h('div.col', { style: { gap: '10px' } }, list.map(card)) : h('div.panel.pad', h('div.empty-line', icon('layers'), 'Nenhuma obra com série ainda.'))) };
-}
 
 // ── Configurações ────────────────────────────────────────────────────────
 
@@ -981,6 +974,7 @@ async function boot() {
 
   document.addEventListener('keydown', (e) => {
     if (S.view.name === 'search' && !document.querySelector('.modal-backdrop') && searchKey(e)) return;
+    if (S.view.name === 'series' && !document.querySelector('.modal-backdrop') && !isTyping(e) && seriesKey(e)) return;
     if (isTyping(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (S.view.name !== 'library' && S.view.name !== 'search') go('library'); setTimeout(() => root.querySelector('.a-top .search input')?.focus(), 30); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFiles(); }

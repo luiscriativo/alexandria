@@ -146,3 +146,41 @@
 .dl-dest.err { color: var(--err); border-color: rgba(224, 106, 85, .45); }
 .dl-dest .icon { width: 11px; height: 11px; stroke-width: 2.6; }
 .dl-dests { display: flex; gap: 6px; align-items: center; }
+
+/* ── Séries: pendências, lista e ficha ── */
+.a-top .sr-search { width: min(320px, 26vw); }
+.sr-single { gap: 8px; cursor: pointer; white-space: nowrap; color: var(--text); }
+.sr-page { display: flex; flex-direction: column; gap: 12px; }
+.sr-pends { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.sr-pend { all: unset; box-sizing: border-box; cursor: pointer; border: 1px solid var(--border-strong); border-radius: var(--radius-s); padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); }
+.sr-pend b { font-family: var(--font-mono); font-size: 20px; font-weight: 500; color: var(--warn); }
+.sr-pend.quiet b { color: var(--text-2); }
+.sr-pend span { font-size: 12.5px; color: var(--text-2); }
+.sr-pend:hover { border-color: var(--text-3); }
+.sr-pend.on { border-color: var(--accent); background: var(--accent-soft); }
+.sr-pend:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.sr-list { display: flex; flex-direction: column; }
+.sr-row { display: grid; grid-template-columns: 34px minmax(0, 1.4fr) 90px 110px minmax(0, 1fr); gap: 14px; align-items: center; padding: 8px 14px; border-bottom: 1px dashed var(--border); cursor: pointer; }
+.sr-row:last-child { border-bottom: 0; }
+.sr-row:hover { background: var(--surface-2); }
+.sr-row.sel { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--signal); }
+.sr-row:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.sr-cover .cover { width: 34px; box-shadow: 0 0 0 1px var(--border-strong); }
+.sr-cover .cover .ph { display: none; }
+.sr-title { font-family: var(--font-serif); font-size: 15.5px; }
+.sr-warn { color: var(--warn); display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.sr-warn .icon { width: 13px; height: 13px; flex: none; }
+.sr-ficha { display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 28px; }
+.sr-top { display: grid; grid-template-columns: 96px 1fr; gap: 16px; align-items: start; }
+.sr-top .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.sr-name { width: 100%; font-family: var(--font-serif); font-size: 18px; height: 40px; }
+.sr-ficha .banner { align-items: flex-start; }
+.sr-nums { display: flex; flex-wrap: wrap; gap: 6px; }
+.sr-num { all: unset; box-sizing: border-box; min-width: 34px; height: 40px; padding: 0 6px; border: 1px solid var(--border-strong); border-radius: 2px; display: inline-grid; place-items: center; font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); color: var(--text); }
+button.sr-num { cursor: pointer; }
+button.sr-num:hover { border-color: var(--text-2); }
+button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.sr-num.miss { border-style: dashed; border-color: var(--warn); color: var(--warn); background: transparent; }
+.sr-work { all: unset; display: grid; grid-template-columns: 44px 1fr; gap: 8px; cursor: pointer; font-size: 13px; padding: 2px 0; }
+.sr-work:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sr-work:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }

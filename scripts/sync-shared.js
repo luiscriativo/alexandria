@@ -19,7 +19,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const shared = path.join(root, 'shared');
-const ESM_FROM_MAIN = ['format.js', 'catalog-view.js', 'gate-core.js'];
+const ESM_FROM_MAIN = ['format.js', 'catalog-view.js', 'gate-core.js', 'series-tools.js'];
 /** Telas do leitor copiadas para o servidor (server/src/web/ler/). */
 const READER_UI = ['app.js', 'viewer.js', 'styles.css'];
 const NOTE = 'Pasta gerada automaticamente por scripts/sync-shared.js a partir de shared/.\nNão edite aqui: as mudanças seriam apagadas. Edite em shared/ na raiz do projeto.\n';
