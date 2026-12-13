@@ -410,6 +410,29 @@ async function retry(ids) {
   if (!r.queued && !r.missing?.length) toast('info', 'Nada para reenviar.');
 }
 
+/**
+ * Obras que ficaram no catálogo sem arquivo e cujo original não está mais no computador: sem
+ * isto o aviso do Diagnóstico ficaria para sempre. Mostra quais são e apaga só com a sua confirmação.
+ */
+async function deleteMissing() {
+  const r = await api.work.missing();
+  if (r?.error) { toast('error', r.error); return; }
+  const list = r.works || [];
+  if (!list.length) { toast('info', 'Nenhuma obra sem arquivo com o original faltando.'); return; }
+  const ok = await confirmDialog({
+    title: `Apagar ${plural(list.length, 'obra', 'obras')} sem arquivo do catálogo?`,
+    message: h('div.col', { style: { gap: '10px' } },
+      h('p.muted', `${list.length === 1 ? 'Esta obra entrou' : 'Estas obras entraram'} no catálogo, mas o arquivo nunca chegou ao canal e o original não está mais onde estava. Se você ainda tem os arquivos em outra pasta, cancele e importe-os de novo: cada obra é completada sozinha. Apagando, ${list.length === 1 ? 'ela sai' : 'elas saem'} do catálogo e a capa sai do canal; nenhum arquivo seu é tocado.`),
+      h('div.small.faint', { style: { maxHeight: '180px', overflow: 'auto' } }, list.slice(0, 300).map((w) => h('div.ellipsis', w.title)), list.length > 300 ? h('div', `… e mais ${list.length - 300}`) : null)),
+    confirmLabel: `Apagar ${plural(list.length, 'obra', 'obras')}`, danger: true,
+  });
+  if (!ok) return;
+  const d = await api.work.remove(list.map((w) => w.id), { deleteMessages: true });
+  if (d?.error && !d.removed) { toast('error', d.error); return; }
+  toast('success', `${plural(d.removed, 'obra apagada', 'obras apagadas')} do catálogo${d.deleted ? ` · ${plural(d.deleted, 'capa saiu', 'capas saíram')} do canal` : ''}.`);
+  if (S.view.name === 'diagnostics') renderContent();
+}
+
 async function removeWorks(ids) {
   const list = ids.map(workById).filter(Boolean);
   if (!list.length) return;
@@ -684,6 +707,7 @@ function diagView() {
           if (id === 'publish') { const r = await api.catalog.publish(); if (r?.error) toast('error', r.error); return; }
           if (id === 'retry-uploads') { await api.queue.retryAll(); go('queue'); return; }
           if (id === 'retry-pending') { await retry([]); return; }
+          if (id === 'delete-missing') { await deleteMissing(); return; }
           if (id.startsWith('settings:')) { go('settings', { section: id.split(':')[1] }); return; }
           if (id === 'login') go('settings', { section: 'telegram' });
         },

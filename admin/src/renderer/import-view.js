@@ -290,6 +290,7 @@ async function commit(ids) {
     r.works ? plural(r.works, 'obra cadastrada', 'obras cadastradas') : '',
     r.extras ? plural(r.extras, 'formato novo para obra que já existe', 'formatos novos para obras que já existem') : '',
     r.replaced ? plural(r.replaced, 'arquivo trocado', 'arquivos trocados') : '',
+    r.resent ? plural(r.resent, 'obra que estava sem arquivo voltou para a fila', 'obras que estavam sem arquivo voltaram para a fila') : '',
   ].filter(Boolean);
   if (parts.length) toast('success', `${parts.join(', ')}. Os arquivos estão sendo enviados.`);
   if (r.same) toast('info', `${plural(r.same, 'obra já estava', 'obras já estavam')} no acervo (o mesmo arquivo) e ${r.same === 1 ? 'ficou' : 'ficaram'} de fora.`);

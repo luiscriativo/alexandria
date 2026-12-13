@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('api', {
     setCover: (id, source) => invoke('work:setCover', id, source),
     remove: (ids, opts) => invoke('work:delete', ids, opts),
     retry: (ids) => invoke('work:retry', ids),
+    missing: () => invoke('work:missing'),
     replaceFile: (id) => invoke('work:replaceFile', id),
     removeAlternate: (id, format) => invoke('work:removeAlternate', id, format),
     makePrimary: (id, format) => invoke('work:makePrimary', id, format),

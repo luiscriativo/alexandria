@@ -146,7 +146,17 @@ async function adminChecks() {
         add('Catálogo', 'catalog-size', 'Tamanho do catálogo', lv.state, detail, null);
       }
       const pending = works().filter((w) => !w.file && !queue?.pendingFor(w.id));
-      if (pending.length) add('Catálogo', 'pending', 'Obras sem arquivo', 'warn', `${plural(pending.length, 'obra está', 'obras estão')} no catálogo sem o arquivo (envio que falhou ou foi cancelado).`, { id: 'retry-pending', label: 'Reenviar' });
+      if (pending.length) {
+        // Confere antes de oferecer "Reenviar": o original de cada uma ainda está onde estava?
+        const found = await countExisting(pending.map((w) => sources[w.id]?.path));
+        const gone = pending.length - found;
+        const head = `${plural(pending.length, 'obra está', 'obras estão')} no catálogo sem o arquivo (o envio falhou, foi cancelado ou não chegou a ser criado).`;
+        const how = 'importe os arquivos de novo de onde eles estiverem agora (cada obra é completada sozinha), use "Trocar arquivo" na ficha, ou apague do catálogo as que você não tem mais';
+        const detail = !gone ? `${head} ${found === 1 ? 'O original ainda está' : `Os originais das ${found} ainda estão`} no lugar: "Reenviar" coloca na fila.`
+          : found ? `${head} ${plural(found, 'original ainda está', 'originais ainda estão')} no lugar ("Reenviar" coloca na fila). ${plural(gone, 'não foi encontrado', 'não foram encontrados')} neste computador: ${how}. No Acervo, o filtro "Sem arquivo" mostra quais são.`
+            : `${head} ${gone === 1 ? 'O original não foi encontrado' : 'Nenhum original foi encontrado'} neste computador (pasta movida, HD ou pasta de rede desligados?): ${how}. No Acervo, o filtro "Sem arquivo" mostra quais são.`;
+        add('Catálogo', 'pending', 'Obras sem arquivo', 'warn', detail, found ? { id: 'retry-pending', label: found === pending.length ? 'Reenviar' : `Reenviar ${found}` } : { id: 'delete-missing', label: 'Apagar do catálogo…' });
+      }
     }
   }
   if (queue) {
@@ -156,6 +166,31 @@ async function adminChecks() {
       q.errors || q.interrupted ? { id: 'retry-uploads', label: 'Tentar de novo' } : null);
   }
   return checks;
+}
+
+/** As obras sem arquivo no canal, sem envio na fila e cujo original não está mais onde estava. */
+async function missingOriginals() {
+  const list = works().filter((w) => !w.file && !queue.pendingFor(w.id));
+  const out = [];
+  for (let i = 0; i < list.length; i += 40) {
+    const part = list.slice(i, i + 40);
+    const ok = await Promise.all(part.map((w) => (sources[w.id]?.path ? countExisting([sources[w.id].path]) : 0)));
+    part.forEach((w, k) => { if (!ok[k]) out.push({ id: w.id, title: displayTitle(w) }); });
+  }
+  return { ok: true, works: out };
+}
+
+/**
+ * Quantos destes caminhos existem agora. Sem travar o app: as consultas vão em paralelo (uma
+ * pasta de rede lenta ou desligada demora a responder) e o que não responder em 8 s conta como
+ * não encontrado.
+ */
+async function countExisting(paths) {
+  const list = paths.filter(Boolean);
+  let found = 0;
+  const one = (p) => Promise.race([fs.promises.access(p).then(() => true, () => false), new Promise((r) => { const t = setTimeout(() => r(false), 8000); t.unref?.(); })]);
+  for (let i = 0; i < list.length; i += 40) found += (await Promise.all(list.slice(i, i + 40).map(one))).filter(Boolean).length;
+  return found;
 }
 
 // ── Metadados: limpeza e grafias do acervo (shared/work-meta.js, com as obras deste canal) ──
@@ -191,7 +226,7 @@ function newSession() {
   return session;
 }
 
-const newTally = () => ({ works: 0, extras: 0, replaced: 0, same: 0, noCover: 0 });
+const newTally = () => ({ works: 0, extras: 0, replaced: 0, same: 0, noCover: 0, resent: 0 });
 
 /** Dá para enviar agora sem perguntar nada? (canal aberto, catálogo carregado e sem conflito) */
 const canAuto = () => !!(core.telegram.channel && store?.catalog && !store.publicStatus().conflict);
@@ -363,7 +398,7 @@ function autoSend(s) {
     let failure = null;
     try {
       const r = await commitImport(ids, { auto: true });
-      s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same; s.sent.noCover += r.noCover || 0;
+      s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same; s.sent.noCover += r.noCover || 0; s.sent.resent += r.resent || 0;
       failure = r.failed || null; // parou no meio: o que já tinha capa foi; o resto fica para a próxima tentativa
     } catch (err) {
       failure = err;
@@ -443,6 +478,7 @@ function reportAuto(s) {
     t.extras ? plural(t.extras, 'formato novo entrou', 'formatos novos entraram') + ' em obras que já existem' : '',
     t.replaced ? plural(t.replaced, 'arquivo trocado', 'arquivos trocados') : '',
     t.same ? plural(t.same, 'arquivo já estava', 'arquivos já estavam') + ` no acervo e ${t.same === 1 ? 'ficou' : 'ficaram'} de fora` : '',
+    t.resent ? plural(t.resent, 'obra que estava sem arquivo voltou', 'obras que estavam sem arquivo voltaram') + ' para a fila' : '',
     t.noCover ? plural(t.noCover, 'foi', 'foram') + ' sem capa (o Telegram recusou a imagem)' : '',
   ].filter(Boolean);
   const left = session === s && !s.autoOff ? planOf(s, findDups(s.drafts)).pending.size : 0;
@@ -526,14 +562,22 @@ async function commitImport(ids, { auto = false } = {}) {
   const ask = ready.filter((d) => actionOf(d) === 'ask');
   if (ask.length) throw userError(`Escolha qual arquivo deixar ${ask.length === 1 ? `em "${displayTitle({ ...ask[0].meta, format: ask[0].format })}"` : `nas ${ask.length} obras repetidas`} antes de enviar.`, 'ASK');
   // O mesmo arquivo que já está no acervo: fica de fora (e sai da lista)
-  const same = ready.filter((d) => actionOf(d) === 'skip');
+  const skip = ready.filter((d) => actionOf(d) === 'skip');
+  // O mesmo arquivo de uma obra que está no catálogo SEM arquivo no canal (o envio falhou, ou o
+  // original tinha sumido) e sem envio na fila: em vez de ficar de fora, completa a obra
+  const heal = skip.filter((d) => {
+    const m = dups.get(d.id);
+    const w = m.workId && m.slot === 'main' ? store.getWork(m.workId) : null;
+    return !!w && !w.file && !queue.pendingFor(w.id) && !(!d.pack && d.size > limit);
+  });
+  const same = skip.filter((d) => !heal.includes(d));
   const go = ready.filter((d) => !tooBig.includes(d) && actionOf(d) === 'new');
   const goIds = new Set(go.map((d) => d.id));
   // Outro formato ou arquivo trocado; o de outro formato de uma obra nova da lista só vai junto com ela
   const extra = ready.filter((d) => !tooBig.includes(d) && ['alternate', 'replace'].includes(actionOf(d)));
   const waiting = extra.filter((d) => dups.get(d.id).draftId && !goIds.has(dups.get(d.id).draftId));
   const extras = extra.filter((d) => !waiting.includes(d));
-  if (!go.length && !extras.length) {
+  if (!go.length && !extras.length && !heal.length) {
     if (same.length && !tooBig.length) {
       s.drafts = s.drafts.filter((d) => !same.includes(d));
       if (!s.drafts.length && !s.scan) session = null;
@@ -601,17 +645,29 @@ async function commitImport(ids, { auto = false } = {}) {
         workId, label: `${displayTitle(w)} · ${FORMAT_LABEL[d.format] || d.format}`, slot, replace, promote: !!m.promote, pages: d.pages, fingerprint: d.fingerprint, sourceName: d.name,
       });
     }
+    // Obras que estavam sem arquivo: o arquivo igual que apareceu agora vai para elas
+    const healed = [];
+    for (const d of heal) {
+      if (failed) break;
+      const w = store.getWork(dups.get(d.id).workId);
+      if (!w || w.file || queue.pendingFor(w.id)) continue;
+      // Um envio antigo dela que falhou ou foi interrompido sai, para não ficar duplicado na lista
+      for (const j of queue.list().filter((x) => ['error', 'interrupted', 'canceled'].includes(x.stage) && x.target?.workId === w.id)) queue.remove(j.id);
+      sources[w.id] = { path: d.path, pack: !!d.pack };
+      jobs.push({ file: d.path, pack: d.pack, name: safeUploadName(w), mimeType: MIME[w.format], size: d.size || undefined, workId: w.id, label: displayTitle(w) });
+      healed.push(d);
+    }
     // As obras já estão no catálogo: daqui em diante nada pode impedir os envios de entrarem na fila
     queue.add(jobs);
     try { writeJsonAtomic(userDir('sources.json'), sources); } catch (err) { logImport(`sources.json não pôde ser gravado: ${rawMessage(err)}`); }
-    const sent = new Set([...items.map((x) => x.d), ...queued, ...(failed ? [] : same)].map((d) => d.id));
+    const sent = new Set([...items.map((x) => x.d), ...queued, ...healed, ...(failed ? [] : same)].map((d) => d.id));
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
     if (!s.drafts.length && !s.scan) session = null;
     cleanCovers();
     sendState();
     if (failed && !auto) throw failed; // pelo botão: o que deu certo já está na fila; o aviso diz por que parou
     return {
-      ok: true, works: saved.length, same: failed ? 0 : same.length, failed, noCover,
+      ok: true, works: saved.length, same: failed ? 0 : same.length, failed, noCover, resent: healed.length,
       extras: queued.filter((d) => dups.get(d.id).action === 'alternate').length, replaced: queued.filter((d) => dups.get(d.id).action === 'replace').length,
       skipped: tooBig.map((d) => `${d.name} (${formatBytes(d.size)})`), waiting: waiting.map((d) => d.name),
     };
@@ -915,6 +971,7 @@ function registerIpc() {
   handle('work:setCover', (id, source) => setWorkCover(id, source));
   handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
   handle('work:retry', (ids) => retryPending(ids));
+  handle('work:missing', () => missingOriginals());
   handle('work:replaceFile', (id) => replaceFile(id));
   handle('work:makePrimary', (id, format) => ({ ok: true, work: store.makePrimary(id, format) }));
   handle('work:removeAlternate', (id, format) => {
