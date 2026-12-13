@@ -70,7 +70,10 @@ window.__pdfInfo = async (url, coverSide, samplePages) => {
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvas, canvasContext: ctx, viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
+      // intent "print": o PDF.js desenha sem esperar o próximo quadro da tela. Esta janela é escondida e
+      // não é pintada; com o Admin minimizado ou a tela desligada esse quadro não vinha nunca, e a
+      // leitura estourava o tempo ("A leitura da imagem demorou demais") em PDFs perfeitamente bons.
+      await page.render({ canvas, canvasContext: ctx, viewport: vp, intent: 'print', annotationMode: lib.AnnotationMode.DISABLE }).promise;
       cover = await canvasToJpeg(canvas, 0.86);
     }
     return { pages: doc.numPages, info, textPerPage: sampled ? Math.round(chars / sampled) : 0, cover };
