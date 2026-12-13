@@ -190,6 +190,13 @@ test('baixar: vai para o Transmission com a etiqueta, termina, o arquivo aparece
     const again = new Downloads({ dir: s.dir, transmission: s.tr, prowlarr: s.pw, getSettings: () => ({ localDir: s.local }), uploadState: () => ({ state: 'none', works: 0 }) });
     assert.equal(again.get(item.id).state, 'downloaded');
     assert.deepEqual(again.waiting().map((r) => r.id), [item.id]);
+    // Fechou com o download na tela Importar (esperando uma escolha): ao abrir, ele volta para a importação
+    s.downloads.importing(item.id);
+    s.downloads.imported(item.id);
+    assert.equal(item.state, 'importing');
+    s.downloads.save();
+    const reopened = new Downloads({ dir: s.dir, transmission: s.tr, prowlarr: s.pw, getSettings: () => ({ localDir: s.local }), uploadState: () => ({ state: 'none', works: 0 }) });
+    assert.deepEqual(reopened.waiting().map((r) => r.id), [item.id]);
   } finally { await s.close(); }
 });
 

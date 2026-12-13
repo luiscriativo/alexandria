@@ -105,8 +105,9 @@ class Downloads extends EventEmitter {
     // como "já enviado" (para você poder excluir), nunca como download novo
     this.seen = new Set([...(Array.isArray(saved?.seen) ? saved.seen : []), ...this.items.map((r) => r.hash)].filter(Boolean));
     for (const r of this.items) {
-      // Fechou no meio da leitura: lê de novo (o que já entrou no acervo é reconhecido como igual)
-      if (r.state === 'importing' && !r.importedAt) r.state = 'downloaded';
+      // A lista da tela Importar não sobrevive a fechar o app: o que estava nela (sendo lido ou
+      // esperando uma escolha sua) entra de novo sozinho. O que já foi para o acervo é reconhecido como igual.
+      if (r.state === 'importing') { r.state = 'downloaded'; r.importedAt = null; }
       r.misses = 0;
       const g = cleanGuid(r.guid); // gravado com a chave pessoal dentro
       if (g !== (r.guid || '')) { r.guid = g; this.dirty = true; }
