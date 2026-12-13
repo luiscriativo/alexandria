@@ -78,8 +78,21 @@ function setupDownloads(c) {
   if (fake && !get('prowlarrUrl')) {
     core.settings.set({ prowlarrUrl: fake, prowlarrKey: 'demo', transmissionUrl: fake, capybaraKey: 'demo', amigosKey: 'demo', dlLocalDir: path.resolve(dev('dl-fake-dir') || c.userDir('..', 'downloads')) });
   }
-  const capybara = new Capybara(() => get('capybaraKey'), fake ? { base: `${fake}/capy` } : {});
-  const amigos = new Amigos(() => get('amigosKey'), fake ? { base: `${fake}/amigos` } : {});
+  // A chave de cada site: a que você digitou aqui ou, sem ela, a que já está no Prowlarr
+  const fromProwlarr = { at: 0, keys: {} };
+  const capybara = new Capybara(() => get('capybaraKey') || fromProwlarr.keys.capybarabr || '', fake ? { base: `${fake}/capy` } : {});
+  const amigos = new Amigos(() => get('amigosKey') || fromProwlarr.keys.amigosshare || '', fake ? { base: `${fake}/amigos` } : {});
+  /** Lê do Prowlarr as chaves dos sites (a cada 10 minutos, ou quando o Prowlarr muda). */
+  async function loadSiteKeys(force = false) {
+    if (!prowlarr.configured() || (!force && Date.now() - fromProwlarr.at < 600000)) return;
+    fromProwlarr.at = Date.now();
+    try {
+      const before = JSON.stringify(fromProwlarr.keys);
+      fromProwlarr.keys = await prowlarr.siteKeys();
+      if (JSON.stringify(fromProwlarr.keys) !== before) { if (!get('capybaraKey')) capybara.reset(); if (!get('amigosKey')) amigos.reset(); }
+    } catch { /* sem o Prowlarr agora: fica o que já se sabia */ }
+  }
+  const keyInfo = () => ({ capybara: capybara.configured(), amigos: amigos.configured(), capybaraFrom: get('capybaraKey') ? 'here' : fromProwlarr.keys.capybarabr ? 'prowlarr' : '', amigosFrom: get('amigosKey') ? 'here' : fromProwlarr.keys.amigosshare ? 'prowlarr' : '' });
   const direct = { capybarabr: capybara, amigosshare: amigos };
   // Resultados que vieram direto de um site baixam pelo próprio site (nunca com a chave do Prowlarr)
   prowlarr.direct = (rel) => { const s = direct[rel.direct]; if (!s) throw Object.assign(new Error('Este resultado não pode ser baixado agora.'), { friendly: true }); return s.torrent(rel); };
@@ -169,6 +182,7 @@ function setupDownloads(c) {
   async function sourceList() {
     let targets = [];
     let prowlarrError = null;
+    await loadSiteKeys();
     if (prowlarr.configured()) {
       try { targets = onePerSite(bookTargets(await cachedIndexers())); } catch (err) { prowlarrError = err.message; indexerCache = null; }
     }
@@ -423,7 +437,7 @@ function setupDownloads(c) {
   const show = () => { core.showMain?.(); core.send('dl:show'); };
 
   function register(handle) {
-    handle('dl:state', () => ({ ok: true, status: downloads.publicStatus(), items: downloads.publicList(), sources: { capybara: capybara.configured(), amigos: amigos.configured() } }));
+    handle('dl:state', async () => { await loadSiteKeys(); return { ok: true, status: downloads.publicStatus(), items: downloads.publicList(), sources: keyInfo() }; });
     handle('dl:browse', (opts) => browse(opts || {}));
     handle('dl:details', (guid) => details(String(guid)));
     handle('dl:files', (guid) => files(String(guid)));
@@ -462,8 +476,8 @@ function setupDownloads(c) {
       return { ok: true, ...v, sites: targets.map((t) => siteName(t.site, t.name)) };
     });
     handle('dl:testTransmission', () => testTransmission());
-    handle('dl:testCapybara', async () => { capybara.reset(); return { ok: true, ...(await capybara.test()) }; });
-    handle('dl:testAmigos', async () => { amigos.reset(); return { ok: true, ...(await amigos.test()) }; });
+    handle('dl:testCapybara', async () => { await loadSiteKeys(true); capybara.reset(); return { ok: true, ...(await capybara.test()), from: keyInfo().capybaraFrom }; });
+    handle('dl:testAmigos', async () => { await loadSiteKeys(true); amigos.reset(); return { ok: true, ...(await amigos.test()), from: keyInfo().amigosFrom }; });
     handle('dl:guessLocal', () => guessLocalDir());
     handle('dl:pickFolder', async () => {
       const r = await c.electron.dialog.showOpenDialog(core.win, { title: 'Onde a pasta de download do Transmission aparece neste computador', defaultPath: get('dlLocalDir') || undefined, properties: ['openDirectory'] });
@@ -490,7 +504,7 @@ function setupDownloads(c) {
       if ('capybaraKey' in patch) capybara.reset();
       if ('amigosKey' in patch) amigos.reset();
       if ('seedGoals' in patch) core.send('dl:reset', downloads.publicList());
-      if ('prowlarrUrl' in patch || 'prowlarrKey' in patch) indexerCache = null;
+      if ('prowlarrUrl' in patch || 'prowlarrKey' in patch) { indexerCache = null; fromProwlarr.at = 0; fromProwlarr.keys = {}; }
     });
     cleanRepairs();
     downloads.start();

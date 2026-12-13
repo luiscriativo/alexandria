@@ -89,12 +89,12 @@ export function settingsDownloads({ rerender }) {
       h('div', { style: { padding: '0 16px 12px' } }, localOut)),
 
     h('h2', 'Páginas de verdade (direto no site)'),
-    h('p.small.muted', { style: { margin: 0 } }, 'O Prowlarr só entrega o que entrou por último em cada site. Com a chave do próprio site, o Admin navega página por página (e, no CapybaraBR, separa os e-books dos audiolivros). O BJ-Share não oferece isso: fica com a busca e as novidades.'),
+    h('p.small.muted', { style: { margin: 0 } }, 'O Prowlarr só entrega o que entrou por último em cada site. Para navegar página por página (e, no CapybaraBR, separar os e-books dos audiolivros), o Admin fala direto com o site usando a chave que você já pôs no Prowlarr. Não precisa preencher nada aqui: os campos servem só se você quiser usar outra chave. O BJ-Share não oferece isso: fica com a busca e as novidades.'),
     h('div.card',
-      row('CapybaraBR', 'No site: My Settings → API Key.', secret('capybaraKey', { onSaved: rerender })),
-      tester('Testar', () => api.dl.testCapybara(), (r) => `A chave vale.${r.sample ? ` Mais recente: ${r.sample}` : ''}`),
-      row('Amigos Share', 'No site: Configurações → Integrações, cartão "Indexador (Prowlarr ou Jackett)". O site mostra a chave uma vez só: use a mesma que está no Prowlarr. Se gerar outra, troque lá também.', secret('amigosKey', { onSaved: rerender })),
-      tester('Testar', () => api.dl.testAmigos(), (r) => `A chave vale.${r.sample ? ` Mais recente: ${r.sample}` : ''}`)),
+      row('CapybaraBR', 'Em branco, vale a chave que está no Prowlarr.', secret('capybaraKey', { placeholder: 'outra chave (opcional)', onSaved: rerender })),
+      tester('Testar', () => api.dl.testCapybara(), (r) => `${r.from === 'prowlarr' ? 'A chave do Prowlarr vale' : 'A chave digitada aqui vale'}.${r.sample ? ` Mais recente: ${r.sample}` : ''}`),
+      row('Amigos Share', 'Em branco, vale a chave que está no Prowlarr.', secret('amigosKey', { placeholder: 'outra chave (opcional)', onSaved: rerender })),
+      tester('Testar', () => api.dl.testAmigos(), (r) => `${r.from === 'prowlarr' ? 'A chave do Prowlarr vale' : 'A chave digitada aqui vale'}.${r.sample ? ` Mais recente: ${r.sample}` : ''}`)),
 
     h('h2', 'Semeio'),
     h('p.small.muted', { style: { margin: 0 } }, 'Por quantos dias você quer semear cada livro antes de excluir do servidor. É a sua meta: serve para a contagem na tela Downloads e para o aviso antes de excluir. 0 = sem meta. Nada é excluído sozinho.'),

@@ -120,6 +120,25 @@ class Prowlarr {
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }
 
+  /**
+   * As chaves de API que você já pôs no Prowlarr para os sites que têm API própria (CapybaraBR e
+   * Amigos Share): { capybarabr, amigosshare }. Servem para o Admin navegar página por página
+   * direto no site, sem você digitar a mesma chave duas vezes. Ficam só na memória. O cookie do
+   * BJ-Share nunca é lido.
+   */
+  async siteKeys() {
+    const list = await this.request('/api/v1/indexer');
+    const out = {};
+    for (const x of Array.isArray(list) ? list : []) {
+      if (x.enable === false) continue;
+      const site = siteKey(x.definitionName, x.name);
+      if (!['capybarabr', 'amigosshare'].includes(site) || out[site]) continue;
+      const v = String((x.fields || []).find((f) => f?.name === 'apikey')?.value ?? '').trim();
+      if (v && !/^\*+$/.test(v)) out[site] = v; // versões que escondem o valor devolvem só asteriscos
+    }
+    return out;
+  }
+
   /** Uma busca no Prowlarr: só torrents com link, sem repetir. */
   async _search(query, { indexerIds = [], categories = [], limit = 100, offset = 0 } = {}) {
     const params = new URLSearchParams({ query, type: 'search', limit: String(limit), offset: String(offset) });

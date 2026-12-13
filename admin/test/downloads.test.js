@@ -93,6 +93,7 @@ test('Prowlarr: uma busca por site só na categoria de livros dele, com a capa q
     assert.equal((await pw.latest({ indexerIds: [amigos.id], categories: amigos.categories, offset: 100 })).length, 0, 'o Prowlarr não pagina');
     const tolkien = await pw.search('tolkien', { indexerIds: [targets.find((t) => t.site === 'bjshare').id], categories: [100010] });
     assert.deepEqual(tolkien.map((r) => r.title).sort(), ['Em Busca de Tolkien_ Uma Odisse - Erico Borgo.epub', 'O Senhor dos Aneis_ A Sociedade - J.R.R. Tolkien.epub']);
+    assert.deepEqual(await pw.siteKeys(), { amigosshare: 'demo', capybarabr: 'demo' }, 'as chaves dos sites com API vêm do Prowlarr; o cookie do BJ-Share nunca');
     const bad = new Prowlarr(() => ({ url: fake.base, key: 'errada' }));
     await assert.rejects(() => bad.test(), /recusou a chave/);
   } finally { await fake.close(); }
