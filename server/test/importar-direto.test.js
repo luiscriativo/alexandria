@@ -141,3 +141,21 @@ test('repetidas: as capas são comparadas — parecidas seguem o tamanho, bem di
   // Não compara de novo o que já comparou
   assert.equal(await s.core.inbox.compareCovers(), 0);
 });
+
+test('EPUB cortado no meio (download incompleto) fica na lista com erro, em vez de entrar no acervo', async (t) => {
+  const { makeEpub } = require('./helpers');
+  const s = boot({ auto: true });
+  t.after(() => s.core.shutdown());
+  await makeEpub(path.join(s.entrada, 'Livro Bom - Autora.epub'), { title: 'Livro Bom', author: 'Autora' });
+  const whole = path.join(s.entrada, 'inteiro.epub');
+  await makeEpub(whole, { title: 'Zumbeatles', author: 'Alan Goldsher' });
+  const bytes = fs.readFileSync(whole);
+  fs.rmSync(whole);
+  fs.writeFileSync(path.join(s.entrada, 'Zumbeatles - Alan Goldsher.epub'), bytes.subarray(0, Math.floor(bytes.length * 0.6)));
+  fs.utimesSync(path.join(s.entrada, 'Zumbeatles - Alan Goldsher.epub'), old, old);
+  const st = await s.core.inbox.scan();
+  assert.deepEqual(s.core.store.works.map((w) => w.title), ['Livro Bom'], 'só o EPUB inteiro vai para o acervo');
+  assert.equal(st.drafts.length, 1);
+  assert.equal(st.drafts[0].name, 'Zumbeatles - Alan Goldsher.epub');
+  assert.match(st.drafts[0].error, /corrompido ou incompleto/);
+});

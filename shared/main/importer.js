@@ -372,6 +372,11 @@ async function analyzeEntry(entry, { imaging, saveCover, signal } = {}) {
         const ce = coverEntry(listing.pages);
         coverInput = ce ? await archive.readEntry(entry.path, ce.name, format) : null;
       } else if (format === 'epub') {
+        // Um EPUB é um ZIP: se ele não abre (download cortado no meio) ou não tem o índice do
+        // livro, o leitor não consegue abrir. Antes isto passava sem erro — a obra entrava no
+        // acervo só com o nome do arquivo, sem capa, e só se descobria ao tentar ler.
+        const inside = await archive.listEntries(entry.path, 'cbz');
+        if (!inside.some((e) => /^META-INF\/container\.xml$/i.test(String(e.name).replace(/\\/g, '/')))) throw Object.assign(new Error('Este arquivo não é um EPUB válido: falta o índice do livro (META-INF/container.xml).'), { friendly: true });
         const r = await epubDetails(entry.path);
         embedded = { ...r.meta, _source: 'file' };
         coverInput = r.cover;
