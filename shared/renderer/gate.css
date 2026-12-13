@@ -1,0 +1,61 @@
+/* Trava de ações (action-gate.js): o botão usado gira, a tela espera depois de 400 ms e, depois
+   de 15 s, vira a barra "Continuar usando". Cores e raios vêm dos tokens do app (base.css),
+   então acompanha o tema claro e o escuro. Nada fica apagado: o estado é o cursor de espera, o
+   indicador girando e o texto. */
+
+:root { --gate-z-cover: 9000; --gate-z-stuck: 9010; }
+
+/* 1. Na hora: o elemento usado gira; o painel em volta espera junto. */
+[data-gate-busy], [data-gate-wait], [data-gate-wait] * { cursor: progress !important; }
+button[data-gate-busy], [role="button"][data-gate-busy] { position: relative; }
+button[data-gate-busy]::after, [role="button"][data-gate-busy]::after {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-left: 8px; vertical-align: -2px; flex-shrink: 0;
+  border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+  animation: gate-spin 0.8s linear infinite;
+}
+
+/* 2. Passou de 400 ms: a tela inteira espera. */
+.gate-cover {
+  position: fixed; inset: 0; z-index: var(--gate-z-cover);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: color-mix(in srgb, var(--bg) 60%, transparent); backdrop-filter: blur(1px); cursor: progress;
+  animation: gate-in 0.15s ease-out;
+}
+.gate-card {
+  display: flex; align-items: center; gap: 14px; max-width: min(460px, 100%); padding: 16px 20px;
+  border-radius: var(--radius-l); border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.28);
+}
+.gate-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
+.gate-text small { font-size: 13px; color: var(--text-2); }
+
+/* 3. Passou de 15 s: deixa de cobrir e oferece voltar a usar o app. */
+.gate-stuck {
+  position: fixed; left: 50%; top: 16px; transform: translateX(-50%); z-index: var(--gate-z-stuck);
+  display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 32px);
+  padding: 10px 12px 10px 16px; border-radius: var(--radius-l); font-size: 14px;
+  background: var(--text); color: var(--bg); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.3);
+}
+.gate-stuck-text { flex: 1; min-width: 0; }
+.gate-stuck button {
+  flex-shrink: 0; min-height: 34px; padding: 6px 14px; border: 0; border-radius: var(--radius); cursor: pointer;
+  font: inherit; font-weight: 600; background: var(--bg); color: var(--text);
+}
+.gate-stuck button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.gate-spinner {
+  width: 22px; height: 22px; flex-shrink: 0; border-radius: 50%;
+  border: 3px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor;
+  animation: gate-spin 0.8s linear infinite;
+}
+.gate-spinner.sm { width: 14px; height: 14px; border-width: 2px; }
+
+@keyframes gate-spin { to { transform: rotate(360deg); } }
+@keyframes gate-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Menos movimento: nada gira; o estado continua visível. */
+@media (prefers-reduced-motion: reduce) {
+  button[data-gate-busy]::after, [role="button"][data-gate-busy]::after { animation: none; border-right-color: currentColor; opacity: 0.6; }
+  .gate-spinner { animation: none; border-color: currentColor; opacity: 0.6; }
+  .gate-cover { animation: none; }
+}

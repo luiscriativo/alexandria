@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);
   },
+  /** A tela avisa que há (ou não há mais) uma gravação pedida por você em andamento (trava de ações). */
+  gateBusy: (busy) => ipcRenderer.send('gate:busy', !!busy),
   /** Caminho de um arquivo/pasta solto na janela (arrastar e soltar). */
   filePath: (file) => webUtils.getPathForFile(file),
   info: () => invoke('app:info'),

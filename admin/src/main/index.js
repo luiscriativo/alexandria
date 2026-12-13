@@ -1,7 +1,7 @@
 // Alexandria Admin — processo principal do app de catalogação.
 'use strict';
 
-const { app, dialog, shell, nativeTheme, BrowserWindow } = require('electron');
+const { app, dialog, shell, nativeTheme, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -1448,8 +1448,21 @@ app.whenReady().then(async () => {
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
   // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo
   core.win.once('closed', () => app.quit());
+  // Uma gravação pedida por você está em andamento (apagar obras, aplicar escolhas): a tela avisa (trava de ações)
+  let gateBusy = false;
+  ipcMain.on('gate:busy', (e, v) => { if (e.sender === core.win?.webContents) gateBusy = !!v; });
   core.win.on('close', (e) => {
-    if (quitConfirmed || core.quitting || !queue.isBusy()) return;
+    if (quitConfirmed || core.quitting) return;
+    if (gateBusy) {
+      e.preventDefault();
+      dialog.showMessageBox(core.win, {
+        type: 'warning', buttons: ['Esperar terminar', 'Fechar mesmo assim'], defaultId: 0, cancelId: 0,
+        title: 'Ainda gravando', message: 'O Admin ainda está terminando o que você pediu.',
+        detail: 'Se fechar agora, a alteração pode ficar pela metade.',
+      }).then(({ response }) => { if (response === 1) { quitConfirmed = true; core.win.close(); } });
+      return;
+    }
+    if (!queue.isBusy()) return;
     e.preventDefault();
     const n = queue.activeCount();
     dialog.showMessageBox(core.win, {

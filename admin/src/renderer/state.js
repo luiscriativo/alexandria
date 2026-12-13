@@ -1,7 +1,42 @@
 // Estado da interface do Admin, compartilhado pelas telas.
 import { h, icon } from './shared/ui.js';
+import { installActionGate } from './shared/action-gate.js';
+import { gateApi } from './shared/gate-core.js';
 
-export const api = window.api;
+// Trava de ações: enquanto uma gravação que você pediu acontece, a tela não deixa repetir nem
+// sair no meio (shared/gate-core.js). No Electron, quem pergunta antes de fechar é o processo
+// principal — a página só avisa quando está ocupada.
+const gate = installActionGate({ confirmUnload: false, onBusy: (busy) => window.api.gateBusy?.(busy) });
+
+/**
+ * As gravações que passam pela trava, com o nome que aparece na espera. Ficam de fora: leituras;
+ * a gravação de um campo da ficha ao sair dele; o que abre uma janela do sistema (escolher
+ * arquivo); e o que já tem a própria espera com "Parar" (enviar a importação, o Claude).
+ */
+const GATED = {
+  'work.remove': 'Apagando do catálogo e do canal',
+  'work.bulk': 'Aplicando as alterações',
+  'work.retry': 'Colocando na fila de envio',
+  'work.makePrimary': 'Trocando o arquivo principal',
+  'work.removeAlternate': 'Tirando o formato',
+  'work.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : source?.kind === 'pick' || source?.kind === 'url' ? 'Trocando a capa' : null),
+  'importer.resolve': 'Aplicando a escolha',
+  'importer.resolveMany': 'Aplicando as escolhas',
+  'importer.remove': 'Tirando da lista',
+  'importer.clear': 'Descartando a importação',
+  'importer.bulk': 'Aplicando as alterações',
+  'importer.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : source?.kind === 'pick' || source?.kind === 'url' ? 'Trocando a capa' : null),
+  'catalog.resolveConflict': 'Aplicando a escolha no catálogo',
+  'catalog.publish': 'Publicando o catálogo',
+  'queue.retryAll': 'Recolocando os envios na fila',
+  'queue.clearFinished': 'Limpando os concluídos',
+  'review.apply': 'Aplicando o lote',
+  'review.discard': 'Descartando o lote',
+};
+
+// ?lento no endereço ou localStorage "alexandria-lento": atrasa só as gravações travadas, para conferir a trava
+const slowMs = Number(new URLSearchParams(location.search).get('lento') || localStorage.getItem('alexandria-lento') || 0) || 0;
+export const api = gateApi(gate, window.api, GATED, { slowMs });
 
 export const S = {
   info: null,

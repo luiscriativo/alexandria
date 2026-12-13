@@ -1,3 +1,5 @@
+import { installActionGate } from './shared/action-gate.js';
+import { gateApi } from './shared/gate-core.js';
 // Ponte entre a interface e o servidor: o mesmo "window.api" que as janelas dos apps de
 // desktop recebem do Electron, só que por HTTP. Chamar uma função é um POST em
 // /api/rpc/<canal>; os avisos do servidor chegam por uma conexão de eventos.
@@ -223,4 +225,33 @@ window.api = {
   cache: { clear: async () => ({ ok: true }) },
 };
 
-export const api = window.api;
+// Trava de ações: enquanto uma gravação que você pediu acontece, a página não deixa repetir nem
+// sair no meio (shared/gate-core.js). Fechar ou recarregar a aba no meio pede confirmação.
+const gate = installActionGate();
+
+/**
+ * As gravações que passam pela trava, com o nome que aparece na espera. Ficam de fora: leituras;
+ * a gravação de um campo da ficha ao sair dele; envios de arquivo (têm barra própria); e o que
+ * já mostra o próprio andamento com "Parar" (procurar na entrada, guardar no acervo, o Claude).
+ */
+const GATED = {
+  'work.trash': 'Movendo para a lixeira',
+  'work.trashMany': 'Movendo para a lixeira',
+  'work.bulk': 'Aplicando as alterações',
+  'work.makePrimary': 'Trocando o arquivo principal',
+  'work.removeAlternate': 'Tirando o formato',
+  'work.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : 'Trocando a capa'),
+  'importer.resolve': 'Aplicando a escolha',
+  'importer.remove': 'Tirando da lista',
+  'importer.discard': 'Apagando da entrada',
+  'importer.bulk': 'Aplicando as alterações',
+  'importer.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : 'Trocando a capa'),
+  'catalog.tidy': 'Arrumando as pastas',
+  'catalog.reconcile': 'Conferindo o acervo com o HD',
+  'review.apply': 'Aplicando o lote',
+  'review.discard': 'Descartando o lote',
+};
+
+// ?lento=1500 no endereço: atrasa só as gravações travadas, para conferir a trava
+const slowMs = Number(new URLSearchParams(location.search).get('lento') || 0) || 0;
+export const api = gateApi(gate, window.api, GATED, { slowMs });
