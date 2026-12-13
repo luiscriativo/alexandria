@@ -132,6 +132,38 @@ test('gravação sem gesto durante uma ação sua vira a etapa mostrada; a de se
   assert.equal(gate.snapshot().label, '');
 });
 
+test('ação leve (uma linha de lista): só o botão fica ocupado; a tela não trava nem cobre', async () => {
+  const w = world(); const gate = createGate(w.env);
+  const a = pending(); const b = pending();
+  gate.gesture('aceitar-1', 'lista'); const outA = gate.track('Aplicando a escolha', a.p, { light: true });
+  assert.deepEqual(w.marks.get('aceitar-1'), { el: 1, box: 0 });
+  assert.equal(w.marks.get('lista'), undefined); // o painel em volta não espera
+  assert.equal(gate.snapshot().busy, false); // o clique na linha seguinte vale
+  w.advance(100);
+  gate.gesture('aceitar-2', 'lista'); const outB = gate.track('Aplicando a escolha', b.p, { light: true });
+  assert.deepEqual(w.marks.get('aceitar-2'), { el: 1, box: 0 });
+  w.advance(20000);
+  assert.equal(gate.snapshot().covering, false);
+  assert.equal(gate.snapshot().stuck, false);
+  a.ok(); await outA;
+  assert.deepEqual(w.marks.get('aceitar-1'), { el: 0, box: 0 });
+  assert.deepEqual(w.marks.get('aceitar-2'), { el: 1, box: 0 });
+  b.ok(); await outB;
+  assert.equal(gate.pending(), 0);
+});
+
+test('gateApi: { label, light } passa a ação como leve', async () => {
+  const w = world(); const gate = createGate(w.env);
+  const job = pending();
+  const api = gateApi(gate, { importer: { resolve: () => job.p } }, { 'importer.resolve': { label: 'Aplicando a escolha', light: true } });
+  gate.gesture('aceitar', null);
+  const out = api.importer.resolve('x', 'keep');
+  assert.equal(gate.snapshot().busy, false);
+  assert.deepEqual(w.marks.get('aceitar'), { el: 1, box: 0 });
+  job.ok({ ok: true }); assert.deepEqual(await out, { ok: true });
+  assert.deepEqual(w.marks.get('aceitar'), { el: 0, box: 0 });
+});
+
 test('o retrato só muda de objeto quando algo muda', () => {
   const w = world(); const gate = createGate(w.env);
   const a = gate.snapshot();

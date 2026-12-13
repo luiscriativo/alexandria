@@ -241,8 +241,9 @@ const GATED = {
   'work.makePrimary': 'Trocando o arquivo principal',
   'work.removeAlternate': 'Tirando o formato',
   'work.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : 'Trocando a capa'),
-  'importer.resolve': 'Aplicando a escolha',
-  'importer.remove': 'Tirando da lista',
+  // Linha a linha, clicadas em sequência: só o botão usado fica ocupado (a página não espera)
+  'importer.resolve': { label: 'Aplicando a escolha', light: true },
+  'importer.remove': { label: 'Tirando da lista', light: true },
   'importer.discard': 'Apagando da entrada',
   'importer.bulk': 'Aplicando as alterações',
   'importer.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : 'Trocando a capa'),

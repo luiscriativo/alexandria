@@ -36,7 +36,8 @@ function createGate(env, opts = {}) {
   let snap = { busy: false, covering: false, stuck: false, label: '', since: 0 };
 
   const emit = () => {
-    const list = [...tasks.values()];
+    // As ações leves (uma linha de uma lista) só ocupam o próprio botão: não entram na conta da tela
+    const list = [...tasks.values()].filter((t) => !t.light);
     const covering = list.filter((t) => t.covering && !t.stuck);
     const named = [...list].reverse().find((t) => t.label);
     const next = {
@@ -59,7 +60,7 @@ function createGate(env, opts = {}) {
     t.timers.forEach((x) => env.clearTimeout(x));
     if (t.el) env.mark(t.el, 'el', false);
     if (t.box) env.mark(t.box, 'box', false);
-    if (!tasks.size) detail = null;
+    if (![...tasks.values()].some((x) => !x.light)) detail = null;
     emit();
   };
 
@@ -77,8 +78,18 @@ function createGate(env, opts = {}) {
      */
     track(label, task, o = {}) {
       if (o.background || !fromGesture()) {
-        if (tasks.size && !o.background && label) { detail = label; emit(); }
+        if (!o.background && label && [...tasks.values()].some((t) => !t.light)) { detail = label; emit(); }
         return task;
+      }
+      // Ação leve — o "Aceitar" de uma linha, numa lista em que você vai clicando uma depois da
+      // outra: só o botão usado fica ocupado (não repete); as outras linhas e o resto da tela
+      // continuam valendo, e a tela não é coberta.
+      if (o.light) {
+        const lid = nextId++;
+        const lt = { id: lid, label, el: gesture.el, box: null, started: env.now(), covering: false, stuck: false, timers: [], light: true };
+        tasks.set(lid, lt);
+        if (lt.el) env.mark(lt.el, 'el', true);
+        return task.finally(() => finish(lid));
       }
       const g = gesture;
       const id = nextId++;
@@ -105,8 +116,10 @@ function createGate(env, opts = {}) {
  * api.importer.resolve…) — o ponto único por onde elas saem da tela. O que não está em
  * `labels` segue igual (leituras, gravação de campo ao sair dele, o que tem espera própria).
  *
- * labels: { 'work.remove': 'Apagando as obras', 'work.setCover': (id, source) => texto | null }
- * (função: o nome depende do pedido; null = este pedido não trava).
+ * labels: { 'work.remove': 'Apagando as obras', 'work.setCover': (id, source) => texto | null,
+ * 'importer.resolve': { label: 'Aplicando a escolha', light: true } }
+ * (função: o nome depende do pedido; null = este pedido não trava; light: só o botão usado fica
+ * ocupado — para ações de uma linha de lista, clicadas em sequência).
  * slowMs: atrasa as gravações travadas (só para testar a trava).
  */
 function gateApi(gate, api, labels, { slowMs = 0 } = {}) {
@@ -117,13 +130,15 @@ function gateApi(gate, api, labels, { slowMs = 0 } = {}) {
     const fn = api[group]?.[method];
     if (typeof fn !== 'function') continue;
     if (out[group] === api[group]) out[group] = { ...api[group] };
-    const label = labels[full];
+    const spec = labels[full];
+    const light = !!(spec && typeof spec === 'object' && spec.light);
+    const label = spec && typeof spec === 'object' ? spec.label : spec;
     out[group][method] = (...args) => {
       const text = typeof label === 'function' ? label(...args) : label;
       if (text == null) return fn(...args);
       const call = () => fn(...args);
       const r = slowMs ? new Promise((resolve) => { setTimeout(resolve, slowMs); }).then(call) : call();
-      return r && typeof r.then === 'function' ? gate.track(text, r) : r;
+      return r && typeof r.then === 'function' ? gate.track(text, r, light ? { light: true } : undefined) : r;
     };
   }
   return out;

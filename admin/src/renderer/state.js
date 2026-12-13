@@ -20,9 +20,10 @@ const GATED = {
   'work.makePrimary': 'Trocando o arquivo principal',
   'work.removeAlternate': 'Tirando o formato',
   'work.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : source?.kind === 'pick' || source?.kind === 'url' ? 'Trocando a capa' : null),
-  'importer.resolve': 'Aplicando a escolha',
+  // Linha a linha, clicadas em sequência: só o botão usado fica ocupado (a tela não espera)
+  'importer.resolve': { label: 'Aplicando a escolha', light: true },
   'importer.resolveMany': 'Aplicando as escolhas',
-  'importer.remove': 'Tirando da lista',
+  'importer.remove': { label: 'Tirando da lista', light: true },
   'importer.clear': 'Descartando a importação',
   'importer.bulk': 'Aplicando as alterações',
   'importer.setCover': (id, source) => (source?.kind === 'remove' ? 'Tirando a capa' : source?.kind === 'pick' || source?.kind === 'url' ? 'Trocando a capa' : null),
