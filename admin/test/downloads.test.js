@@ -311,8 +311,14 @@ test('capa pela internet: guarda só o endereço, não pergunta duas vezes e nã
   assert.equal(await cf.find('Livro que ninguém tem', ''), '');
   assert.equal(calls, 2, 'cada livro é procurado uma vez');
   assert.equal(cf.cached('lacerda', 'MARIO MAGALHAES'), 'https://x/lacerda.jpg');
-  // As duas bases fora do ar: não fica anotado como "não achei"
-  const off = new CoverFinder({ file: path.join(dir, 'capas2.json'), lookup: async () => ({ results: [], errors: ['a', 'b'] }) });
-  await off.find('Dom Casmurro', '');
+  // Uma base recusou (limite diário do Google Books): nada fica anotado como "não achei" e ele para de perguntar por um tempo
+  let asked = 0;
+  const off = new CoverFinder({ file: path.join(dir, 'capas2.json'), lookup: async () => { asked++; return { results: [], errors: ['Google Books: HTTP 429'] }; } });
+  assert.equal(await off.find('Dom Casmurro', ''), '');
   assert.equal(off.map.size, 0);
+  assert.equal(await off.find('Memórias Póstumas', ''), '');
+  assert.equal(asked, 1, 'em pausa: não gasta mais pedidos');
+  // "Não achei" antigo, gravado quando uma base estava fora, não vale mais
+  fs.writeFileSync(path.join(dir, 'capas3.json'), JSON.stringify({ 'lacerda|mario magalhaes': { u: '', t: Date.now() }, 'o hobbit|tolkien': { u: 'https://x/h.jpg', t: 1 } }));
+  assert.deepEqual([...new CoverFinder({ file: path.join(dir, 'capas3.json'), lookup }).map.keys()], ['o hobbit|tolkien']);
 });
