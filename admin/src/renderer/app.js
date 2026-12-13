@@ -153,7 +153,9 @@ function reuseCovers(el, pool) {
     const img = c.querySelector('img');
     const k = img && `${c.className}|${img.getAttribute('src')}`;
     const old = k && pool.get(k);
-    if (old && old !== c) { pool.delete(k); c.replaceWith(old); }
+    // A capa antiga pode já estar na tela nova (a linha dela foi reaproveitada inteira): tirá-la de
+    // lá deixaria aquela linha sem capa. Acontecia com duas repetidas do mesmo livro, de capa igual.
+    if (old && old !== c && !el.contains(old)) { pool.delete(k); c.replaceWith(old); }
   });
 }
 
