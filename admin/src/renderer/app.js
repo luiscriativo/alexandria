@@ -1,5 +1,5 @@
 // Alexandria Admin — interface de catalogação (sempre no tema escuro, de tinta).
-import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, telegramMessageUrl, colorFor, initials } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, telegramMessageUrl, colorFor, initials, countdown } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsView } from './shared/diagnostics.js';
@@ -82,6 +82,9 @@ function bannersEl() {
         button('A do canal', { size: 'small', onClick: () => resolveConflict('remote') }),
         button('A deste computador', { size: 'small', kind: 'primary', onClick: () => resolveConflict('local') })));
     }
+  } else if (st.pausedUntil > Date.now()) {
+    // Pausa pedida pelo Telegram: não é um erro, e publicar "agora" só a aumentaria
+    host.append(banner('warn', 'O Telegram pediu uma pausa', h('span', 'Foram muitos envios em pouco tempo. O catálogo é publicado sozinho em ', countdown(st.pausedUntil), '. Não precisa fazer nada; as obras e os envios ficam guardados.')));
   } else if (st.state === 'offline' && st.error) {
     host.append(banner('error', 'Sem conexão com o canal', `${st.error} As alterações ficam guardadas e são publicadas quando a conexão voltar.`,
       busyButton('Reconectar', { size: 'small', iconName: 'refresh' }, async () => { await api.tg.connect(); })));
@@ -844,7 +847,7 @@ async function boot() {
     const before = S.catStatus;
     S.catStatus = s;
     if (welcomeStep) return;
-    if (!!before?.conflict !== !!s.conflict || (before?.state !== s.state && ['error', 'offline', 'synced'].includes(s.state))) root.querySelector('.banners')?.replaceWith(bannersEl());
+    if (!!before?.conflict !== !!s.conflict || (before?.pausedUntil || 0) !== (s.pausedUntil || 0) || (before?.state !== s.state && ['error', 'offline', 'synced'].includes(s.state))) root.querySelector('.banners')?.replaceWith(bannersEl());
     refreshRail();
     // A situação escrita no topo do Acervo acompanha (antes só mudava ao redesenhar a lista)
     const label = root.querySelector('.sync-label');

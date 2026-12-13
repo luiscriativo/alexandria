@@ -203,6 +203,26 @@ export function promptDialog({ title, message, label, type = 'text', placeholder
 
 const BANNER_ICON = { info: 'info', ok: 'check-circle', warn: 'alert', error: 'x-circle' };
 
+/** "12 min 05 s", "45 s", ou "instantes" quando o tempo já passou. */
+export function remaining(until) {
+  const s = Math.ceil((until - Date.now()) / 1000);
+  if (!(s > 0)) return 'instantes';
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+}
+
+/**
+ * Contagem regressiva até `until` (data em ms): um texto que se atualiza sozinho a cada segundo,
+ * para uma espera longa (a pausa pedida pelo Telegram) mostrar quanto falta em vez de parecer travada.
+ */
+export function countdown(until) {
+  if (!ticking) {
+    ticking = true;
+    setInterval(() => document.querySelectorAll('[data-until]').forEach((el) => { el.textContent = remaining(Number(el.dataset.until)); }), 1000);
+  }
+  return h('b.mono', { dataset: { until: String(until) } }, remaining(until));
+}
+let ticking = false;
+
 export function banner(kind, title, text, ...actions) {
   return h(`div.banner.${kind}`, icon(BANNER_ICON[kind] || 'info'), h('div.grow', title ? h('div.title', title) : null, text ? h('div.text', typeof text === 'string' ? linkify(text) : text) : null), ...actions);
 }

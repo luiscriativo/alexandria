@@ -21,6 +21,7 @@ const RULES = [
   [/MESSAGE_ID_INVALID|MESSAGE_NOT_FOUND/i, 'A mensagem com este arquivo não existe mais no canal.'],
   [/FILE_PARTS_INVALID|FILE_PART_.*_MISSING|FILE_TOO_BIG|DOCUMENT_INVALID/i, 'O Telegram recusou o arquivo (o limite é 2 GB por arquivo, ou 4 GB com Premium).'],
   [/FLOOD_WAIT_(\d+)|A wait of (\d+) seconds/i, (m) => `O Telegram pediu uma pausa de ${formatWait(Number(m[1] || m[2]))}. Tudo continua sozinho depois.`],
+  [/^FLOOD/i, 'O Telegram pediu uma pausa por excesso de envios. Tudo continua sozinho depois.'],
   [/USER_CANCELED|AbortError|canceled|cancelado/i, 'Cancelado.'],
   // Arquivos locais
   [/ENOSPC/i, 'Não há espaço livre no disco.'],
@@ -43,6 +44,9 @@ function rawMessage(err) {
 
 function friendlyError(err) {
   if (err && err.friendly) return err.message;
+  // A pausa do Telegram nem sempre vem escrita como FLOOD_WAIT_X: a biblioteca manda só "FLOOD" e os segundos à parte
+  const wait = floodWaitSeconds(err);
+  if (wait) return `O Telegram pediu uma pausa de ${formatWait(wait)}. Tudo continua sozinho depois.`;
   const raw = rawMessage(err);
   for (const [re, msg] of RULES) {
     const m = re.exec(raw) || (err?.code && re.exec(String(err.code)));

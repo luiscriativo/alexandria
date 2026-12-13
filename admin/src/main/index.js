@@ -250,6 +250,7 @@ function publicState() {
     // auto: o que não tem "needs" está a caminho da fila de envio e não precisa aparecer na lista
     auto: canAuto() && !session.autoOff,
     autoNote: session.autoNote,
+    autoUntil: session.autoUntil > Date.now() ? session.autoUntil : 0, // até quando o envio direto espera (para a contagem na tela)
     drafts: session.drafts.map((d) => ({ ...d, duplicateOf: dups.get(d.id) || null, needs: pending.get(d.id) || null, edited: [...(session.edited.get(d.id) || [])] })),
   };
 }
@@ -395,7 +396,9 @@ function whyStalled(s) {
   if (!s || s.autoOff || Date.now() < s.autoUntil) return null; // esses casos já têm o próprio aviso
   const ready = planOf(s, findDups(s.drafts)).ids.length;
   if (!ready) return null;
-  if (Date.now() - (s.lastSentAt || s.startedAt || Date.now()) < 90000) return null;
+  // Conta a partir do último grupo enviado, do começo da importação ou do fim de uma pausa (o que for mais recente):
+  // logo depois de uma pausa do Telegram as obras ainda estão entrando, não paradas
+  if (Date.now() - Math.max(s.lastSentAt || 0, s.startedAt || 0, s.autoUntil || 0) < 90000) return null;
   const st = store?.publicStatus() || {};
   if (!core.telegram.channel) return `o canal do Telegram não está aberto (situação da conexão: ${core.telegram.status?.state || 'desconhecida'})`;
   if (!store?.catalog) return 'o catálogo do canal não está carregado';
@@ -470,9 +473,9 @@ function autoSend(s) {
     s.autoOff = gaveUp;
     const sec = wait ? wait + 2 : Math.min(120, 10 * 2 ** (Math.min(s.autoFails, 5) - 1));
     s.autoUntil = Date.now() + sec * 1000;
-    s.autoNote = wait ? `O Telegram pediu uma pausa de ${formatWait(wait)}. O envio continua sozinho depois.`
+    s.autoNote = wait ? 'O Telegram pediu uma pausa, por excesso de envios em pouco tempo.'
       : gaveUp ? `O envio direto não está conseguindo: ${friendlyError(failure)} Ele tenta de novo a cada 2 minutos; se preferir, use o botão de enviar, no rodapé.`
-        : `${friendlyError(failure)} Tentando de novo em ${formatWait(sec)}.`;
+        : friendlyError(failure);
     const t = setTimeout(() => { if (session === s) autoSend(s); }, sec * 1000 + 50);
     t.unref?.();
     if (session === s) sendState();
@@ -1018,6 +1021,16 @@ function registerIpc() {
     return { ok: true, state: publicState() };
   });
   handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
+  // Várias escolhas de uma vez ("aceitar as sugestões"): a que não vale mais (a obra saiu da lista
+  // ou deixou de ser repetida por causa de uma escolha anterior) é pulada, sem parar as outras
+  handle('import:resolveMany', (pairs) => {
+    let done = 0;
+    for (const [id, resolution] of Array.isArray(pairs) ? pairs : []) {
+      if (!session?.drafts.some((d) => d.id === id)) continue;
+      try { resolveDuplicate(id, resolution); done++; } catch { /* pulada */ }
+    }
+    return { ok: true, done, state: publicState() };
+  });
   handle('import:commit', (ids) => serial(() => commitImport(ids).catch((err) => { if (!err?.friendly) logImport(`enviar pelo botão: ${err?.stack || rawMessage(err)}`.slice(0, 1500)); throw err; })));
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 

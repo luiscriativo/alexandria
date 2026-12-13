@@ -2,11 +2,11 @@
 // catálogo e para a fila de envio; na lista fica só o que espera você (repetida para escolher,
 // arquivo com erro, grande demais). A lista fica à esquerda; a ficha da obra escolhida, à direita.
 // Sem o canal aberto nada é enviado sozinho: a lista aparece inteira, com o botão de enviar.
-import { h, clear, icon, button, busyButton, toast, modal, confirmDialog, lazyFill } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, modal, confirmDialog, lazyFill, countdown } from './shared/ui.js';
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
-import { S, api, go, fileUrl, imageUrl, filesFromDrop, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
+import { S, api, go, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 let repaint = () => {};
@@ -180,7 +180,67 @@ function drawnRows() {
 /** Texto curto que muda quando a linha muda (o texto inteiro seria grande demais para guardar em cada linha). */
 function shortSig(text) { let a = 0; let b = 0; for (let i = 0; i < text.length; i++) { a = (a * 31 + text.charCodeAt(i)) | 0; b = (b * 131 + text.charCodeAt(i)) | 0; } return `${text.length}.${a}.${b}`; }
 
+// ── Repetidas na lista: as duas capas e a sugestão, para aceitar sem abrir uma a uma ──
+
+/** Repetida no mesmo formato, esperando a escolha de qual arquivo fica. */
+const isAsk = (d) => d.duplicateOf?.type === 'version' && d.duplicateOf.action === 'ask';
+/** A sugestão (a mesma do botão em destaque na comparação): fica o arquivo maior, que costuma ser o scan melhor. */
+const suggestionOf = (d) => ((d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+
+/** As duas capas lado a lado: a do que já está lá e a do arquivo novo; a que a sugestão mantém fica marcada. */
+function coverPair(d) {
+  const m = d.duplicateOf;
+  const keepOld = suggestionOf(d) === 'keep';
+  const old = m.workId ? workById(m.workId) : null;
+  const side = (label, work, url, keep) => h(`div${keep ? '.keep' : ''}`, h('div.item-cover', coverEl(work, url, { label: false })), h('div.cap', label));
+  return h('div.item-pair',
+    side(m.workId ? 'No acervo' : 'Na lista', old || asWork(d), m.workId ? imageUrl(m.coverRef) : fileUrl(m.coverFile), keepOld),
+    h('div.dup-vs', 'ou'),
+    side('Novo', asWork(d), fileUrl(d.cover?.file), !keepOld));
+}
+
+/** Linha de uma repetida: capas, tamanhos, a sugestão e os dois cliques mais usados. */
+function askRow(d) {
+  const w = asWork(d);
+  const m = d.duplicateOf;
+  const ex = m.existing || {};
+  const keepOld = suggestionOf(d) === 'keep';
+  const on = S.impChecked.has(d.id);
+  const check = h(`button.ck${on ? '.on' : ''}`, { title: 'Marcar', onclick: (e) => { e.stopPropagation(); if (on) S.impChecked.delete(d.id); else S.impChecked.add(d.id); repaint(); } }, on ? icon('check') : null);
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; repaint(); } },
+    check,
+    coverPair(d),
+    h('div.grow', { style: { minWidth: 0 } },
+      h('div.item-title.ellipsis', displayTitle(w)),
+      h('div.small.faint.ellipsis', { title: ex.name }, `${where(m) === 'no acervo' ? 'No acervo' : 'Na lista'}: ${formatBytes(ex.size)} · ${ex.name || '—'}`),
+      h('div.small.faint.ellipsis', { title: d.path }, `Novo: ${formatBytes(d.size)} · ${d.name}`)),
+    h('span.fmt', FORMAT_NAME[d.format] || '?'),
+    h('div.item-ask-actions',
+      h('span.badge.warn', { title: 'O maior costuma ser o scan de melhor qualidade' }, keepOld ? `sugestão: fica o ${m.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo'),
+      h('div.row', { style: { gap: '6px' } },
+        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: keepOld ? 'Fica o arquivo que já estava; o novo sai da lista' : 'Fica o novo; ele substitui o que já estava', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
+        button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
+        button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande', onClick: stop(() => chooseVersion(d)) }))));
+}
+
+/** Aceita de uma vez a sugestão de todas as repetidas (ou só das marcadas). */
+async function acceptSuggestions(list) {
+  const keep = list.filter((d) => suggestionOf(d) === 'keep').length;
+  const swap = list.length - keep;
+  const lines = [
+    keep ? `Em ${plural(keep, 'obra', 'obras')} fica o arquivo que já estava: o novo sai da lista (o arquivo no seu computador não é tocado).` : '',
+    swap ? `Em ${plural(swap, 'obra', 'obras')} fica o arquivo novo: ele vai para a fila e substitui o que já estava no canal.` : '',
+  ].filter(Boolean);
+  if (!(await confirmDialog({ title: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}?`, message: h('div.col', { style: { gap: '8px' } }, lines.map((t) => h('p.muted', t)), h('p.small.faint', 'Antes de aceitar, use "Manter as duas" nas linhas em que as capas são de obras diferentes.')), confirmLabel: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}` }))) return;
+  const r = await apply(api.importer.resolveMany(list.map((d) => [d.id, suggestionOf(d)])));
+  if (r?.error) return;
+  S.impChecked.clear();
+  toast('success', `${plural(r.done, 'sugestão aceita', 'sugestões aceitas')}.${r.done < list.length ? ` ${plural(list.length - r.done, 'ficou', 'ficaram')} para você ver (mudaram com as escolhas anteriores).` : ''}`);
+}
+
 function row(d) {
+  if (isAsk(d)) return askRow(d);
   const w = asWork(d);
   const check = h(`button.ck${S.impChecked.has(d.id) ? '.on' : ''}`, { title: 'Marcar', onclick: (e) => { e.stopPropagation(); if (S.impChecked.has(d.id)) S.impChecked.delete(d.id); else S.impChecked.add(d.id); repaint(); } }, S.impChecked.has(d.id) ? icon('check') : null);
   const sub = [d.meta.kind === 'book' ? (d.meta.authors || [])[0] : d.meta.publisher, d.meta.year, d.name].filter(Boolean).join(' · ');
@@ -337,6 +397,8 @@ export function importView() {
   const allOn = checked.length > 0 && checked.length === list.length;
   const totalSize = list.reduce((n, d) => n + (d.size || 0), 0);
   const auto = !!S.imp?.auto;
+  // Repetidas esperando escolha: todas, ou só as marcadas (se houver alguma marcada)
+  const asks = list.filter((d) => isAsk(d) && (!checked.length || checked.includes(d.id)));
   const drawn = drawnRows();
   const items = h('div.items');
   if (list.length) {
@@ -349,7 +411,9 @@ export function importView() {
   }
   const body = dropTarget(h('div.import-list',
     scanStrip(),
-    S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', auto ? `${S.imp.autoNote} ${plural(onTheWay(), 'obra espera', 'obras esperam')} para entrar na fila de envio.` : S.imp.autoNote)) : null,
+    S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', S.imp.autoNote,
+      S.imp.autoUntil ? [' O envio continua sozinho em ', countdown(S.imp.autoUntil), '. Não precisa fazer nada; é só deixar o app aberto.'] : null,
+      auto && onTheWay() ? ` ${plural(onTheWay(), 'obra lida espera', 'obras lidas esperam')} para entrar na fila de envio.` : null)) : null,
     auto ? h('div.small.faint', list.length
       ? 'O que não depende de você já foi para a fila de envio. Aqui fica só o que espera uma decisão sua.'
       : 'Nada espera você até agora: o que é lido vai direto para a fila de envio.') : null,
@@ -359,7 +423,8 @@ export function importView() {
       h('span.small.muted', checked.length ? `${checked.length} marcada(s)` : 'Marque para editar várias de uma vez'),
       checked.length > 1 ? button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkDialog(checked) }) : null,
       checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'trash', onClick: () => apply(api.importer.remove(checked)) }) : null,
-      h('span.spacer'), h('span.small.faint', 'Arraste mais arquivos para cá')),
+      h('span.spacer'),
+      asks.length ? button(checked.length ? `Aceitar a sugestão das ${asks.length} marcadas` : `Aceitar as ${asks.length} sugestões`, { size: 'small', kind: 'primary', iconName: 'check', title: 'Fica o arquivo maior em cada repetida. Antes, use "Manter as duas" onde as capas forem de obras diferentes.', onClick: () => acceptSuggestions(asks) }) : h('span.small.faint', 'Arraste mais arquivos para cá')),
     items],
     S.imp?.skipped?.length ? skippedPanel() : null));
   return {

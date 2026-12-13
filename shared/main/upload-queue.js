@@ -239,10 +239,10 @@ class UploadQueue extends EventEmitter {
         if (isCancel(err) || opts.signal.aborted) throw err;
         if (attempt >= 2 && !wait) throw err;
         const sec = wait || 5 * (attempt + 1);
-        this._update(job, { detail: `O Telegram pediu uma pausa: tentando de novo em ${sec} s…`, percent: 0 });
+        this._update(job, { detail: `O Telegram pediu uma pausa: tentando de novo em ${sec} s…`, percent: 0, pauseUntil: Date.now() + sec * 1000 });
         await new Promise((r) => { const t = setTimeout(r, sec * 1000); opts.signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
         if (opts.signal.aborted) throw abortErr();
-        this._update(job, { detail: 'Enviando para o canal…' });
+        this._update(job, { detail: 'Enviando para o canal…', pauseUntil: 0 });
       }
     }
   }

@@ -22,7 +22,7 @@ const { readJson, writeJsonAtomic } = require('./store');
 const { parseCatalog, serializeCatalog, emptyCatalog, nowIso, newId, validateWork } = require('./catalog');
 const { mergeCatalogs, contentKey } = require('./catalog-merge');
 const { catalogStats } = require('./catalog-view');
-const { friendlyError, userError } = require('./errors');
+const { friendlyError, userError, floodWaitSeconds, rawMessage } = require('./errors');
 const { plural } = require('./format');
 
 const PUBLISH_DELAY_MS = 2500;
@@ -97,7 +97,8 @@ class CatalogStore extends EventEmitter {
   get catalog() { return this.work?.catalog || null; }
 
   _setStatus(patch) {
-    this.status = { ...this.status, ...patch };
+    // pausedUntil só vale enquanto a pausa do Telegram durar: qualquer outra situação a limpa
+    this.status = { ...this.status, pausedUntil: null, ...patch };
     this.emit('status', this.publicStatus());
   }
 
@@ -425,7 +426,10 @@ class CatalogStore extends EventEmitter {
     // Publicou há pouco e ainda há muito por vir: espera o intervalo mínimo
     const gap = Number(this.minPublishGapMs()) || 0;
     if (gap > 0 && this.work.publishedAt) delay = Math.max(delay, this.work.publishedAt + gap - Date.now());
-    this._setStatus({ state: 'pending', error: null });
+    // Em pausa pedida pelo Telegram: uma alteração nova não adianta a publicação
+    const paused = this.status.pausedUntil > Date.now() ? this.status.pausedUntil : 0;
+    if (paused) delay = Math.max(delay, paused - Date.now());
+    this._setStatus({ state: 'pending', error: null, pausedUntil: paused || null });
     this.timer = setTimeout(() => this.publish().catch(() => {}), delay);
     this.timer.unref?.();
   }
@@ -503,16 +507,20 @@ class CatalogStore extends EventEmitter {
       return this.publicStatus();
     } catch (err) {
       if (this.work !== w) return this.publicStatus();
+      // O Telegram pediu uma pausa: insistir antes da hora só a aumenta. Espera o tempo pedido
+      // (sem saber quanto, 5 minutos) em vez dos 30 s de uma falha comum
+      const flood = floodWaitSeconds(err) || (/FLOOD/i.test(rawMessage(err)) ? 300 : 0);
+      const retry = flood ? (flood + 5) * 1000 : RETRY_MS;
       if (!w.dirty && !force) {
         // Era só a conferência: tenta de novo mais tarde, sem alarmar
-        this._scheduleVerify(RETRY_MS);
+        this._scheduleVerify(retry);
         return this.publicStatus();
       }
-      this._setStatus({ state: 'error', error: friendlyError(err) });
-      this.emit('publish-error', friendlyError(err));
-      // Tenta de novo sozinho em 30 s (ex.: internet voltou)
+      this._setStatus(flood ? { state: 'pending', error: null, pausedUntil: Date.now() + retry } : { state: 'error', error: friendlyError(err) });
+      if (!flood) this.emit('publish-error', friendlyError(err));
+      // Tenta de novo sozinho: em 30 s numa falha comum (ex.: internet voltou), ou quando a pausa acabar
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.publish().catch(() => {}), RETRY_MS);
+      this.timer = setTimeout(() => this.publish().catch(() => {}), retry);
       this.timer.unref?.();
       return this.publicStatus();
     }

@@ -563,7 +563,81 @@ function dupPanel(d) {
 
 // ── Importar: lista ──────────────────────────────────────────────────────
 
+// ── Repetidas na lista: as duas capas e a sugestão, para aceitar sem abrir uma a uma ──
+
+/** A sugestão (a mesma do botão em destaque na comparação): fica o arquivo maior, que costuma ser o scan melhor. */
+const suggestionOf = (d) => ((d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+
+/** As duas capas lado a lado: a do que já está lá e a do arquivo novo; a que a sugestão mantém fica marcada. */
+function coverPair(d) {
+  const m = d.duplicateOf;
+  const keepOld = suggestionOf(d) === 'keep';
+  const oldWork = m.workId ? workById(m.workId) : null;
+  const oldDraft = m.workId ? null : draftById(m.draftId);
+  const side = (label, work, url, keep) => h(`div${keep ? '.keep' : ''}`, h('div.item-cover', coverEl(work, url, { label: false })), h('div.cap', label));
+  return h('div.item-pair',
+    side(m.workId ? 'No acervo' : 'Na lista', oldWork || (oldDraft ? asWork(oldDraft) : asWork(d)), m.workId ? coverUrl(oldWork, true) : draftCoverUrl(oldDraft), keepOld),
+    h('div.dup-vs', 'ou'),
+    side('Novo', asWork(d), draftCoverUrl(d), !keepOld));
+}
+
+/** Linha de uma repetida: capas, tamanhos, a sugestão e os dois cliques mais usados. */
+function askRow(d) {
+  const w = asWork(d);
+  const m = d.duplicateOf;
+  const ex = m.existing || {};
+  const keepOld = suggestionOf(d) === 'keep';
+  const on = C.impChecked.has(d.id);
+  const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  return h(`div.item${C.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id }, onclick: () => { C.impSelected = d.id; host.repaint({ keepScroll: true }); } },
+    check,
+    coverPair(d),
+    h('div.grow', { style: { minWidth: 0 } },
+      h('div.item-title.ellipsis', displayTitle(w)),
+      h('div.small.faint.ellipsis', { title: ex.name }, `${m.workId ? 'No acervo' : 'Na lista'}: ${formatBytes(ex.size)} · ${ex.name || '—'}`),
+      h('div.small.faint.ellipsis', { title: d.rel }, `Novo: ${formatBytes(d.size)} · ${d.rel || d.name}`)),
+    h('span.fmt', fmtName(d.format)),
+    h('div.item-ask-actions',
+      h('span.badge.warn', { title: 'O maior costuma ser o scan de melhor qualidade' }, keepOld ? `sugestão: fica o ${m.workId ? 'do acervo' : 'primeiro'}` : 'sugestão: fica o novo'),
+      h('div.row', { style: { gap: '6px' } },
+        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: keepOld ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
+        button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
+        button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande', onClick: stop(() => chooseVersion(d)) }))));
+}
+
+/** Aceita de uma vez a sugestão de todas as repetidas (ou só das marcadas). */
+async function acceptSuggestions(list) {
+  const keep = list.filter((d) => suggestionOf(d) === 'keep').length;
+  const swap = list.length - keep;
+  const lines = [
+    keep ? `Em ${plural(keep, 'obra', 'obras')} fica o arquivo que já estava: o novo sai da entrada.` : '',
+    swap ? `Em ${plural(swap, 'obra', 'obras')} fica o arquivo novo, no lugar do que já estava.` : '',
+  ].filter(Boolean);
+  const yes = await confirmDialog({ title: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}?`, message: h('div.col', { style: { gap: '8px' } }, lines.map((t) => h('p.muted', t)), h('p.small.faint', 'O arquivo que não ficar vai para a lixeira da biblioteca (30 dias). Antes de aceitar, use "Manter as duas" nas linhas em que as capas são de obras diferentes.')), confirmLabel: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}` });
+  if (!yes) return;
+  let done = 0;
+  let last = null;
+  let failed = '';
+  for (const id of list.map((d) => d.id)) {
+    const d = draftById(id);
+    // Uma escolha anterior pode ter resolvido esta (ou tirado a obra da lista)
+    if (!isVersionAsk(d)) continue;
+    const r = await api.importer.resolve(id, suggestionOf(d));
+    if (!r?.ok) { failed = r?.error || 'não foi possível aplicar'; break; }
+    last = r;
+    setImportState(r.state);
+    done++;
+  }
+  C.impChecked.clear();
+  if (last) autoToast(last.auto);
+  if (done) toast('success', `${plural(done, 'sugestão aceita', 'sugestões aceitas')}.`);
+  if (failed) toast('error', `Parei em uma delas: ${failed}`);
+  host.repaint({ keepScroll: true });
+}
+
 function row(d) {
+  if (isVersionAsk(d)) return askRow(d);
   const w = asWork(d);
   const on = C.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
@@ -764,6 +838,8 @@ export function importView() {
   const ready = (list) => list.filter((d) => !d.error && d.format);
   const target = checked.length ? ready(checked) : ready(drafts);
   const allOn = drafts.length > 0 && checked.length === drafts.length;
+  // Repetidas esperando escolha: todas, ou só as marcadas (se houver alguma marcada)
+  const asks = drafts.filter((d) => isVersionAsk(d) && (!checked.length || C.impChecked.has(d.id)));
   const sendButtons = () => [
     button('Enviar arquivos', { iconName: 'upload', disabled: !ok || busy, onClick: async () => uploadFiles((await pickFiles({ multiple: true })).map((file) => ({ file, rel: file.name }))) }),
     button('Enviar pasta', { iconName: 'folder', disabled: !ok || busy, onClick: async () => uploadFiles((await pickFiles({ folder: true })).map((file) => ({ file, rel: file.webkitRelativePath || file.name }))) }),
@@ -797,7 +873,8 @@ export function importView() {
           if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
         } }) : null,
         checked.length ? button('Apagar da entrada', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: busy, title: 'Os arquivos saem da pasta entrada e vão para a lixeira da biblioteca (30 dias)', onClick: () => discard(checked.map((d) => d.id)) }) : null,
-        busyButton(saveLabel(target, checked.length > 0), { kind: 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
+        asks.length ? busyButton(checked.length ? `Aceitar a sugestão das ${asks.length} marcadas` : `Aceitar as ${asks.length} sugestões`, { size: 'small', kind: 'primary', iconName: 'check', busyLabel: 'Aplicando…', disabled: busy, title: 'Fica o arquivo maior em cada repetida. Antes, use "Manter as duas" onde as capas forem de obras diferentes.' }, () => acceptSuggestions(asks)) : null,
+        busyButton(saveLabel(target, checked.length > 0), { kind: asks.length ? '' : 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
       items);
   }
 

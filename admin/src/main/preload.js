@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld('api', {
     bulk: (ids, patch) => invoke('import:bulk', ids, patch),
     setCover: (id, source) => invoke('import:setCover', id, source),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
+    resolveMany: (pairs) => invoke('import:resolveMany', pairs),
     commit: (ids) => invoke('import:commit', ids),
     reveal: (id) => invoke('import:reveal', id),
   },

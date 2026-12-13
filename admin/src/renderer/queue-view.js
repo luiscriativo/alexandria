@@ -1,5 +1,5 @@
 // Fila de envio: cada obra com as etapas, progresso, velocidade e tempo restante.
-import { h, clear, icon, button, emptyState } from './shared/ui.js';
+import { h, clear, icon, button, emptyState, remaining } from './shared/ui.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { S, api, go, STAGE_LABEL, isActiveJob, workById } from './state.js';
 import { pickFiles } from './import-view.js';
@@ -9,6 +9,7 @@ const ORDER = { waiting: 0, packing: 1, uploading: 2, done: 3 };
 
 /** Texto do andamento de um envio. */
 export function jobDetail(job) {
+  if (job.pauseUntil > Date.now()) return `O Telegram pediu uma pausa por excesso de envios: volta sozinho em ${remaining(job.pauseUntil)}`;
   if (job.stage === 'uploading') {
     return [job.size ? `${formatBytes((job.percent / 100) * job.size)} de ${formatBytes(job.size)}` : '', job.speed ? `${formatBytes(job.speed)}/s` : '', job.eta ? `faltam ${formatEta(job.eta)}` : ''].filter(Boolean).join(' · ') || job.detail || '';
   }
@@ -85,6 +86,15 @@ export function queueView() {
   const renderSoon = () => { if (timer) return; timer = setTimeout(() => { timer = null; if (root.isConnected) { render(); renderHead(); } }, 300); };
   render();
   renderHead();
+  // Envio em pausa pedida pelo Telegram: o tempo que falta desce a cada segundo
+  const tick = setInterval(() => {
+    if (!root.isConnected) { if (shownOnce) clearInterval(tick); return; }
+    shownOnce = true;
+    const paused = S.jobs.find((j) => j.pauseUntil > Date.now());
+    const el = paused && list.querySelector(`[data-id="${paused.id}"]`);
+    if (el) patchJob(el, paused);
+  }, 1000);
+  let shownOnce = false;
   const root = h('div.page', head,
     h('p.small.muted', 'As capas vão para o canal na hora do envio; os arquivos, um de cada vez, nesta fila. Pastas de imagens viram CBZ antes. Fechar o app interrompe o envio atual — dá para retomar depois.'),
     h('div.panel.pad', list));
