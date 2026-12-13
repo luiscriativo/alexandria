@@ -7,10 +7,11 @@ import { formatBytes, plural } from './shared/format.js';
 import { coverEl, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
-import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
+import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending, paintScan } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
+import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 const root = document.getElementById('app');
@@ -509,6 +510,9 @@ async function suggestWork(w) {
   if (res?.error) toast('error', res.error); else toast('success', 'Dados atualizados.');
 }
 
+/** As imagens candidatas a capa ficam em arquivos na pasta de dados do app: a tela mostra direto do disco. */
+const pickSrc = (set, it) => fileUrl(it.file);
+
 function workInspector() {
   const w = workById(S.selected);
   if (!w) {
@@ -544,7 +548,17 @@ function workInspector() {
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', subtitleOf(w)),
         h('div.row', { style: { gap: '8px' } }, h('span.mono.small', code), barcode(code, { width: 90 })),
-        busyButton('Trocar capa', { size: 'small', iconName: 'image' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); }))),
+        h('div.row.wrap', { style: { gap: '6px' } },
+          busyButton('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher uma imagem do seu computador' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); }),
+          busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo original (capa do EPUB, primeiras páginas da HQ ou do PDF). Precisa do original neste computador.' },
+            () => chooseCover(fromFileOptions({ load: () => api.work.coverPicks(w.id), apply: (source) => api.work.setCover(w.id, source), srcOf: pickSrc }))),
+          S.settings.claudeOn ? busyButton('Procurar com o Claude', { size: 'small', iconName: 'sparkles', title: 'O Claude procura a capa desta edição na internet (editora, livrarias, Skoob, Amazon…) e você escolhe uma. Leva até um minuto.' },
+            () => chooseCover({
+              load: () => api.work.findCover(w.id), apply: (source) => api.work.setCover(w.id, source), srcOf: pickSrc,
+              title: 'Capas achadas pelo Claude',
+              intro: (r) => [r.summary, 'Clique na capa desta edição. Passe o mouse para ver de que site veio.'].filter(Boolean).join(' '),
+              empty: 'O Claude não achou nenhuma capa que desse para baixar.',
+            })) : null))),
     h('div.row.wrap', { style: { gap: '6px' } }, workStatus(w), h('span.badge.outline', KIND_LABEL[w.kind]), h('span.badge.outline', FORMAT_NAME[w.format] || w.format),
       (w.alternates || []).map((a) => h('span.badge.info', { title: 'Outro formato: o Alexandria oferece para baixar' }, `+ ${FORMAT_NAME[a.format] || a.format}`))),
     job?.error ? h('div.banner.error', icon('alert'), h('div.text', job.error)) : null,

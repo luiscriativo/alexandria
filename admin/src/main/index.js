@@ -25,6 +25,7 @@ const review = require('./review');
 const covers = require('./covers');
 const cleanup = require('./channel-cleanup');
 const duplicates = require('./duplicates');
+const { CoverPicks } = require('./shared/cover-picks');
 const wm = require('./shared/work-meta');
 
 applyDevProfile();
@@ -576,6 +577,48 @@ async function coverFromUrl(url) {
   return found;
 }
 
+// ── Capas para escolher: de dentro do arquivo, ou achadas pelo Claude ────
+
+let picks; // lotes de imagens candidatas (pasta temporária na pasta de dados do app, esvaziada a cada abertura)
+
+/** As imagens de dentro do arquivo original de uma obra do acervo (se ele ainda estiver neste computador). */
+async function workCoverPicks(id) {
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  const src = sources[id];
+  if (!src?.path || !(await countExisting([src.path]))) throw userError('O arquivo original desta obra não está mais neste computador (as imagens de dentro dele vêm do arquivo). Use "Procurar com o Claude" ou "Trocar capa".', 'MISSING');
+  return { ok: true, ...(await picks.fromFiles([{ file: src.path, format: w.format, folder: !!src.pack }])) };
+}
+
+/** O Claude procura a capa desta edição na internet; as imagens que baixarem vêm para você escolher. */
+async function findCover(id) {
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
+  const draft = { name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w };
+  const head = `Procurando a capa de "${displayTitle(w)}" com o Claude`;
+  core.send('busy', { message: `${head}…`, cancel: 'claude' });
+  const ac = new AbortController();
+  workClaudeAc = ac;
+  try {
+    const raw = await claude.runClaude({
+      exe: claudeExe(), prompt: claude.buildCoverPrompt(draft, { instructions: core.settings.get('claudeInstructions') }), schema: claude.COVER_SCHEMA,
+      model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, timeoutMs: 5 * 60 * 1000,
+      onProgress: (text) => core.send('busy', { message: `${head} · ${text}`, cancel: 'claude' }),
+    });
+    const ans = claude.cleanCoverAnswer(raw);
+    const total = ans.images.length + ans.pages.length;
+    if (!total) throw userError(`O Claude não achou a capa na internet.${ans.summary ? ` ${ans.summary}` : ''}`, 'NOT_FOUND');
+    core.send('busy', { message: `Baixando ${plural(total, 'capa encontrada', 'capas encontradas')}…`, cancel: 'claude' });
+    const r = await picks.fromUrls(ans, { signal: ac.signal });
+    if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou use "Trocar capa".', 'NOT_FOUND');
+    return { ok: true, ...r, summary: ans.summary };
+  } finally {
+    workClaudeAc = null;
+    core.send('busy', null);
+  }
+}
+
 async function pickImage(title = 'Escolher imagem de capa') {
   const r = await dialog.showOpenDialog(core.win, { title, properties: ['openFile'], filters: [{ name: 'Imagens', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'jfif'] }] });
   return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
@@ -584,7 +627,8 @@ async function pickImage(title = 'Escolher imagem de capa') {
 /** Capa de uma origem: { kind: 'file' } (escolher), { kind: 'url', url }, { kind: 'path', path }. */
 async function coverFrom(source) {
   if (source?.kind === 'url') return coverFromUrl(source.url);
-  const file = source?.kind === 'path' ? source.path : await pickImage();
+  // 'pick': uma das imagens mostradas para escolher (de dentro do arquivo, ou achadas pelo Claude)
+  const file = source?.kind === 'pick' ? picks.need(source.set, source.name) : source?.kind === 'path' ? source.path : await pickImage();
   if (!file) return null;
   return covers.prepareImage(file, coverDir(), imaging);
 }
@@ -1041,6 +1085,13 @@ function registerIpc() {
   handle('work:update', (id, patch, opts) => ({ ok: true, work: store.updateWork(id, cleanMeta(patch), { source: sourceOf(opts) }) }));
   handle('work:bulk', (ids, patch) => { const clean = cleanMeta(patch); for (const id of ids) store.updateWork(id, clean, { source: 'manual' }); return { ok: true }; });
   handle('work:setCover', (id, source) => setWorkCover(id, source));
+  handle('work:coverPicks', (id) => workCoverPicks(id));
+  handle('work:findCover', (id) => findCover(id));
+  handle('import:coverPicks', async (id) => {
+    const d = draftById(id);
+    if (d.error) throw userError('Este arquivo não pôde ser lido.', 'BAD_FILE');
+    return { ok: true, ...(await picks.fromFiles([{ file: d.path, format: d.format, folder: !!d.folder }])) };
+  });
   handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
   handle('work:retry', (ids) => retryPending(ids));
   handle('work:missing', () => missingOriginals());
@@ -1159,6 +1210,7 @@ app.whenReady().then(async () => {
   core.createWindow();
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
+  picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true });
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
   // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo
   core.win.once('closed', () => app.quit());
@@ -1188,6 +1240,7 @@ app.on('before-quit', () => {
   clearImport();
   queue?.flush();
   store?.flush();
+  try { picks?.clear(); } catch { /* some na próxima abertura */ }
   imaging?.destroy();
   core.shutdown();
 });

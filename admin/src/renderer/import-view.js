@@ -8,6 +8,7 @@ import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
 import { S, api, go, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
+import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
 
 let repaint = () => {};
 export function setImportRepaint(fn) { repaint = fn; }
@@ -485,7 +486,9 @@ export function draftInspector() {
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [FORMAT_NAME[d.format] || '?', d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
         h('div.row.wrap', { style: { gap: '6px' } },
-          button('Trocar capa', { size: 'small', iconName: 'image', onClick: () => setCover({ kind: 'file' }) }),
+          button('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher uma imagem do seu computador', onClick: () => setCover({ kind: 'file' }) }),
+          d.error ? null : busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo (capa do EPUB, primeiras páginas da HQ ou do PDF)' },
+            () => chooseCover(fromFileOptions({ load: () => api.importer.coverPicks(d.id), apply: async (source) => { const r = await api.importer.setCover(d.id, source); if (r?.state !== undefined) { setState(r.state); repaint(); } return r; }, srcOf: (set, it) => fileUrl(it.file) }))),
           d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error)) : null,
     d.sendError ? h('div.banner.error', icon('alert'), h('div.text', `${d.sendError} Corrija o dado na ficha abaixo: a obra vai para a fila assim que for aceita.`)) : null,
