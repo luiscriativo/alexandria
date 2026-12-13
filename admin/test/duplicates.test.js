@@ -228,3 +228,22 @@ test('importação direta: o formato melhor vira o principal só em obra criada 
   const cbz = work({ format: 'cbz', sourceName: 'Tex 012.cbz' });
   assert.equal(preferBetterFormat([d2], findDuplicates([d2], [cbz]), [cbz], new Set(['w1'])), false);
 });
+
+test('repetidas: ISBN de enfeite (zeros, sequência) não junta livros diferentes; ISBN de verdade continua juntando', () => {
+  const { realIsbn } = require('../src/main/duplicates');
+  assert.equal(realIsbn('0000000000000'), '');
+  assert.equal(realIsbn('1234567891234'), '');
+  assert.equal(realIsbn('978-85-359-2002-4'), '9788535920024');
+  assert.equal(realIsbn('85-359-0277-5'), '8535902775');
+  const book = (extra) => work({ kind: 'book', format: 'epub', series: '', number: '', title: '10 Maneiras de ser bom em conversar', authors: ['James Fries'], sourceName: '10 Maneiras de ser bom em conversar - James Fries.epub', ...extra });
+  const novo = (isbn) => draft({ name: 'Branding - Marcos Hiller.epub', format: 'epub' }, { kind: 'book', series: '', number: '', title: 'Branding', authors: ['Marcos Hiller'], isbn });
+  // O caso real: o livro do acervo e os novos, todos com "0000000000000" nos dados do arquivo
+  assert.equal(findDuplicates([novo('0000000000000')], [book({ isbn: '0000000000000' })]).get('d1'), undefined);
+  assert.equal(sameWork(novo('1234567891234'), book({ isbn: '1234567891234' })), false);
+  // Dois arquivos novos com o mesmo enfeite também não são a mesma obra
+  const a = novo('0000000000000');
+  const b = { ...draft({ id: 'd2', name: 'O poder da mente - Romulo.epub', format: 'epub', fingerprint: 'ccc' }, { kind: 'book', series: '', number: '', title: 'O poder da mente', authors: ['Rômulo B Rodrigues'], isbn: '0000000000000' }) };
+  assert.equal(findDuplicates([a, b], []).size, 0);
+  // ISBN de verdade igual: é a mesma obra, mesmo com outro título no arquivo
+  assert.equal(findDuplicates([novo('978-85-359-2002-4')], [book({ isbn: '9788535920024' })]).get('d1').type, 'version');
+});

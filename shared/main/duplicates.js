@@ -43,11 +43,31 @@ function slotsOf(w) {
   ];
 }
 
+/**
+ * ISBN que identifica um livro de verdade, só com os dígitos; '' se não serve para comparar.
+ * Muito e-book vem com um ISBN de enfeite ("0000000000000", "1234567891234"): dois livros
+ * diferentes com o mesmo enfeite não são a mesma obra. Vale o ISBN de 10 ou 13 dígitos com o
+ * dígito verificador certo e que não seja um dígito só repetido.
+ */
+const realIsbn = memo((raw) => {
+  const v = String(raw || '').replace(/[\s-]/g, '').toUpperCase();
+  if (/^(\d)\1+$/.test(v)) return '';
+  if (/^\d{13}$/.test(v)) {
+    const sum = [...v].reduce((n, d, i) => n + Number(d) * (i % 2 ? 3 : 1), 0);
+    return sum % 10 === 0 ? v : '';
+  }
+  if (/^\d{9}[\dX]$/.test(v)) {
+    const sum = [...v].reduce((n, d, i) => n + (d === 'X' ? 10 : Number(d)) * (10 - i), 0);
+    return sum % 11 === 0 ? v : '';
+  }
+  return '';
+});
+
 /** A obra que o rascunho descreve (meta + nome) e a obra x (do acervo ou outro rascunho) são a mesma? */
 function sameWork(d, x) {
   const m = d.meta || {};
   if (stem(d.name) && stem(d.name) === stem(x.sourceName)) return true;
-  if (m.isbn && x.isbn && m.isbn.replace(/-/g, '') === x.isbn.replace(/-/g, '')) return true;
+  if (realIsbn(m.isbn) && realIsbn(m.isbn) === realIsbn(x.isbn)) return true;
   if (m.series && m.number && same(m.series, x.series) && same(m.number, x.number) && (m.volume ?? null) === (x.volume ?? null)) return true;
   // Livro sem série: mesmo título e mesmo autor
   if (!m.series && !x.series && m.kind === 'book' && x.kind === 'book' && same(m.title, x.title) && same((m.authors || [])[0], (x.authors || [])[0])) return true;
@@ -81,7 +101,7 @@ function formatRank(format, kind) {
 
 /** As chaves de comparação de uma obra (ou de um rascunho visto como obra): uma por regra de sameWork. */
 function keysOf(x) {
-  const k = { stem: stem(x.sourceName), isbn: x.isbn ? x.isbn.replace(/-/g, '') : '', sn: null, book: null };
+  const k = { stem: stem(x.sourceName), isbn: realIsbn(x.isbn), sn: null, book: null };
   if (x.series && x.number) k.sn = `${normalize(x.series)}\u0000${normalize(x.number)}\u0000${x.volume ?? null}`;
   const author = (x.authors || [])[0];
   if (!x.series && x.kind === 'book' && x.title && author) k.book = `${normalize(x.title)}\u0000${normalize(author)}`;
@@ -99,7 +119,7 @@ class FirstIndex {
     let best = -1;
     const take = (rule, key) => { const p = key ? this.maps[rule].get(key) : undefined; if (p !== undefined && (best < 0 || p < best)) best = p; };
     take('stem', stem(d.name));
-    if (m.isbn) take('isbn', m.isbn.replace(/-/g, ''));
+    if (realIsbn(m.isbn)) take('isbn', realIsbn(m.isbn));
     if (m.series && m.number) take('sn', `${normalize(m.series)}\u0000${normalize(m.number)}\u0000${m.volume ?? null}`);
     const author = (m.authors || [])[0];
     if (!m.series && m.kind === 'book' && m.title && author) take('book', `${normalize(m.title)}\u0000${normalize(author)}`);
@@ -233,4 +253,4 @@ function preferBetterFormat(drafts, dups, works, recent) {
   return changed;
 }
 
-module.exports = { findDuplicates, indexWorks, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };
+module.exports = { realIsbn, findDuplicates, indexWorks, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };
