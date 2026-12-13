@@ -262,10 +262,11 @@ export function searchView() {
   input.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => setQuery(input.value), 700); });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); setQuery(input.value); } else if (e.key === 'Escape' && input.value) { input.value = ''; clearTimeout(typing); setQuery(''); } });
   const hide = !!S.settings?.dlHideOwned;
-  const hideSwitch = h('label.row.small.dl-hide', { title: 'Esconde da grade os livros que já estão no acervo' },
-    'Ocultar os que já tenho',
-    h('label.switch', h('input', { type: 'checkbox', checked: hide, onchange: async (e) => { const r = await api.settings.set({ dlHideOwned: e.target.checked }); if (!r?.error) S.settings = r.settings; repaint({ keepTop: true }); } }), h('span')));
-  const actions = [h('div.input-wrap.search.dl-search', icon('search'), input), hideSwitch,
+  // Junto dos outros filtros da grade (antes ficava no topo, longe deles, e passava despercebido)
+  const hideCheck = h('label.row.small.dl-hide', { title: 'Esconde da grade os livros que já estão no acervo' },
+    h('input.check', { type: 'checkbox', checked: hide, onchange: async (e) => { const r = await api.settings.set({ dlHideOwned: e.target.checked }); if (!r?.error) S.settings = r.settings; repaint({ keepTop: true }); } }),
+    'Ocultar os que já tenho');
+  const actions = [h('div.input-wrap.search.dl-search', icon('search'), input),
     button('', { size: 'small', kind: 'ghost', iconName: 'refresh', title: 'Atualizar a lista', disabled: Q.loading, onClick: () => load({ fresh: true }) })];
 
   const d = Q.data;
@@ -284,6 +285,7 @@ export function searchView() {
   const filters = h('div.row.wrap', { style: { gap: '6px' } },
     srcChip('all', 'Todas'), ...(d?.sources || []).map((s) => srcChip(s.key, s.name, s)),
     h('span.spacer'),
+    hideCheck,
     h('div.segmented', FORMAT_CHIPS.map(([v, label]) => h(`button${Q.format === v ? '.active' : ''}`, { onclick: () => { Q.format = v; repaint({ keepTop: true }); } }, label))),
     sortSel);
 

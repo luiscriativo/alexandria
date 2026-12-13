@@ -75,7 +75,7 @@
 /* ── Buscar livros e Downloads ── */
 .rail-sep { width: 26px; height: 1px; background: var(--border-strong); margin: 6px 0; flex: none; }
 .a-top .dl-search { width: min(420px, 32vw); }
-.dl-hide { gap: 8px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.dl-hide { gap: 8px; color: var(--text); cursor: pointer; white-space: nowrap; margin-right: 6px; }
 .dl-search-page { display: flex; flex-direction: column; gap: 14px; }
 .dl-search-page.loading .dl-grid { opacity: .55; transition: opacity .2s var(--ease); }
 .dl-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
