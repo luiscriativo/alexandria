@@ -392,6 +392,8 @@ test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela
   fs.writeFileSync(path.join(src, 'Livro.epub'), 'conteudo do livro');
   fs.writeFileSync(path.join(src, 'Pack', 'a.cbr'), 'a');
   fs.writeFileSync(path.join(src, 'Pack', 'b.cbr'), 'bb');
+  fs.mkdirSync(path.join(src, 'Pack', '2015'));
+  fs.writeFileSync(path.join(src, 'Pack', '2015', 'c.pdf'), 'ccc');
   let dir = '';
   const z = new ZimaInbox(() => dir, { timeoutMs: 1500 });
   assert.deepEqual([(await z.check()).configured, (await z.check()).online], [false, false], 'sem pasta anotada');
@@ -421,7 +423,8 @@ test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela
   assert.equal(fs.readFileSync(path.join(inbox, 'Livro.epub'), 'utf8'), 'outro');
   // Uma pasta inteira
   assert.equal((await z.deliver(path.join(src, 'Pack'), { id: 'd2' })).name, 'Pack');
-  assert.deepEqual(fs.readdirSync(path.join(inbox, 'Pack')).sort(), ['a.cbr', 'b.cbr']);
+  assert.deepEqual(fs.readdirSync(path.join(inbox, 'Pack')).sort(), ['2015', 'a.cbr', 'b.cbr']);
+  assert.equal(fs.readFileSync(path.join(inbox, 'Pack', '2015', 'c.pdf'), 'utf8'), 'ccc', 'as subpastas vão junto');
   await assert.rejects(() => z.deliver(path.join(src, 'sumiu.epub'), { id: 'd3' }), /não está acessível/);
   // Procurar pela marca (como nos discos compartilhados do servidor)
   assert.deepEqual(await z.find('x', []), []);

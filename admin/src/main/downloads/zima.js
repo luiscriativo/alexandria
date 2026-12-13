@@ -87,7 +87,7 @@ class ZimaInbox {
     await fs.promises.mkdir(work, { recursive: true });
     const temp = path.join(work, path.basename(dest));
     try {
-      if (src.isDirectory()) await fs.promises.cp(source, temp, { recursive: true, force: true, signal });
+      if (src.isDirectory()) await copyTree(source, temp, signal);
       else await fs.promises.copyFile(source, temp);
       // A marca sumiu no meio (HD desligado): o que foi copiado não vale
       if (!(await stat(path.join(root, MARKER), this.timeoutMs))) throw new ZimaError('O HD da biblioteca do Zima saiu no meio da cópia. Tento de novo quando ele voltar.', 'OFFLINE');
@@ -119,6 +119,22 @@ class ZimaInbox {
       }
     }
     return found;
+  }
+}
+
+/**
+ * Copia uma pasta inteira, arquivo por arquivo. (O fs.cp do Node tenta acertar as permissões das
+ * pastas no fim, e a pasta de rede do Zima recusa: "EINVAL … chmod". Aqui só se cria e se copia.)
+ */
+async function copyTree(from, to, signal, depth = 0) {
+  if (depth > 40) throw new ZimaError('A pasta tem níveis demais para copiar.', 'FAILED');
+  await fs.promises.mkdir(to, { recursive: true });
+  for (const e of await fs.promises.readdir(from, { withFileTypes: true })) {
+    if (signal?.aborted) throw new ZimaError('A cópia para o Zima foi interrompida.', 'FAILED');
+    const a = path.join(from, e.name);
+    const b = path.join(to, e.name);
+    if (e.isDirectory()) await copyTree(a, b, signal, depth + 1);
+    else if (e.isFile()) await fs.promises.copyFile(a, b);
   }
 }
 
