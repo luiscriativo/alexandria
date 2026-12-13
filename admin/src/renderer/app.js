@@ -32,7 +32,7 @@ setNavigate(async (name, params = {}) => {
   return true;
 });
 
-const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar livros', downloads: 'Downloads', settings: 'Configurações', diagnostics: 'Diagnóstico' };
+const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar', downloads: 'Downloads', settings: 'Configurações', diagnostics: 'Diagnóstico' };
 /** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
 const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
 // A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
@@ -76,7 +76,7 @@ function rail() {
     item('queue', 'Fila de envio', 'cloud-upload', q.active || q.errors || q.interrupted, !q.active && (q.errors || q.interrupted)),
     item('series', 'Séries', 'layers'),
     h('span.rail-sep'),
-    item('search', 'Buscar livros (Amigos Share, BJ-Share, CapybaraBR)', 'search'),
+    item('search', 'Buscar livros, revistas e HQs (Amigos Share, BJ-Share, CapybaraBR)', 'search'),
     item('downloads', 'Downloads', 'download', dl.active || dl.attention, !dl.active && dl.attention),
     h('span.spacer'),
     h('button.r', { title: `${label}${st.revision ? ` · revisão ${st.revision}` : ''}`, onclick: () => go('diagnostics') }, h(`span.led.${led}`)),
@@ -899,6 +899,7 @@ async function boot() {
   S.downloads = dls?.items || [];
   S.dlStatus = dls?.status || null;
   S.dlSources = dls?.sources || {};
+  S.dlZima = dls?.zima || null;
   S.catalog = cat?.catalog || null;
   S.catStatus = cat?.status || { state: 'idle' };
   if (S.imp?.drafts?.length) S.impSelected = S.imp.drafts[0].id;
@@ -966,6 +967,7 @@ async function boot() {
   api.on('dl:reset', (items) => { S.downloads = items || []; dlChanged(); });
   api.on('dl:status', (st) => { const before = S.dlStatus; S.dlStatus = st; if (S.view.name === 'downloads') { if (JSON.stringify(before?.configured) !== JSON.stringify(st.configured)) renderContent(); else current?.refreshDownloads?.(); } });
   api.on('dl:show', () => go('downloads'));
+  api.on('dl:zima', (z) => { S.dlZima = z; if (S.view.name === 'downloads') current?.refreshDownloads?.(); else if (S.view.name === 'search') renderContent({ keepTop: true }); });
   api.on('import:state', (st) => onImportState(st));
   api.on('import:progress', (p) => {
     S.impProgress = p?.stage === 'done' ? null : p;

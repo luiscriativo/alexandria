@@ -28,6 +28,29 @@ const othersText = (n) => (n == null ? '' : n === 0 ? 'só você está enviando'
 const siteOf = (r) => r.seed?.siteName || r.indexer || '';
 export const nameOf = (r) => r.workTitle || r.display?.title || r.title;
 const inCatalog = (r) => (r.works || 0) > 0;
+const wantsZima = (r) => r.target === 'zima' || r.target === 'both';
+const wantsDesktop = (r) => r.target !== 'zima';
+const zimaFailed = (r) => wantsZima(r) && r.zima?.state === 'error';
+
+/** Um selo por destino: onde este download já chegou e onde ainda falta. */
+function destChips(r) {
+  if (r.state === 'removed') return null;
+  const chip = (cls, ic, text, title) => h(`span.dl-dest${cls}`, { title }, ic ? icon(ic) : null, text);
+  const out = [];
+  if (wantsDesktop(r)) {
+    if (r.state === 'sent') out.push(inCatalog(r) ? chip('.ok', 'check', 'Desktop', 'Está no acervo deste Admin (no canal)') : chip('', null, 'Desktop: fora do acervo', 'Nada novo entrou no acervo: repetido ou descartado na importação'));
+    else if (r.state === 'importing') out.push(chip('.wait', null, r.reading ? 'Desktop: lendo' : 'Desktop: na importação', 'Está na tela Importar'));
+    else if (r.state === 'uploading') out.push(chip(r.attention ? '.err' : '.wait', null, r.attention ? 'Desktop: envio parado' : 'Desktop: enviando', 'Subindo para o canal'));
+    else out.push(chip('', null, 'Desktop', 'Vai entrar na importação deste Admin quando terminar de baixar'));
+  }
+  if (wantsZima(r)) {
+    const z = r.zima || {};
+    const map = { done: ['.ok', 'check', 'Zima', `Copiado para a entrada da biblioteca do Zima${z.name ? `: ${z.name}` : ''}`], copying: ['.wait', 'loader', 'Zima: copiando', 'Copiando para a biblioteca do Zima agora'], waiting: ['.wait', null, 'Zima: esperando', z.error || 'Esperando o Zima voltar'], error: ['.err', 'alert', 'Zima: não foi', z.error || 'A cópia para o Zima falhou'] }[z.state]
+      || ['', null, 'Zima', r.state === 'downloading' ? 'Vai ser copiado para o Zima quando terminar de baixar' : 'Na fila para copiar para o Zima'];
+    out.push(chip(map[0], map[1], map[2], map[3]));
+  }
+  return h('div.dl-dests', out);
+}
 
 /** Sem Prowlarr (ou a chave de um site) ou sem Transmission: o convite para configurar. null se está tudo certo. */
 export function needsSetup() {
@@ -44,6 +67,7 @@ function needsYou(r) {
   if (r.state === 'removed') return true;
   if (r.state === 'downloading') return !!(r.error || r.stopped);
   if (r.state === 'downloaded') return !!(r.pathError || r.importError);
+  if (zimaFailed(r)) return true;
   if (r.state === 'importing') return !r.reading;
   return r.state === 'uploading' && !!r.attention;
 }
@@ -53,7 +77,7 @@ export function dlCounts() {
   const items = S.downloads || [];
   return {
     active: items.filter((r) => LIVE.includes(r.state)).length,
-    attention: items.filter((r) => (r.state === 'downloaded' && (r.pathError || r.importError)) || r.state === 'removed' || (LIVE.includes(r.state) && r.error) || (r.state === 'uploading' && r.attention)).length,
+    attention: items.filter((r) => zimaFailed(r) || (r.state === 'downloaded' && (r.pathError || r.importError)) || r.state === 'removed' || (LIVE.includes(r.state) && r.error) || (r.state === 'uploading' && r.attention)).length,
   };
 }
 
@@ -64,10 +88,10 @@ function stateBadge(r) {
     downloaded: [r.pathError || r.importError ? 'Precisa de você' : 'Entrando na importação', r.pathError || r.importError ? 'warn' : 'accent'],
     importing: ['Na importação', 'info'],
     uploading: [r.attention ? 'Envio com pendência' : 'Enviando ao canal', r.attention ? 'warn' : 'accent'],
-    sent: inCatalog(r) ? ['No acervo', 'ok'] : ['Fora do acervo', 'outline'],
+    sent: ['Semeando', ''],
     removed: ['Removido', 'err'],
   }[r.state] || [r.state, ''];
-  return h(`span.badge${map[1] ? `.${map[1]}` : ''}`, r.state === 'sent' && inCatalog(r) ? icon('check') : null, map[0]);
+  return h(`span.badge${map[1] ? `.${map[1]}` : '.outline'}`, map[0]);
 }
 
 function detailText(r) {
@@ -86,7 +110,7 @@ function detailText(r) {
       const d = r.seed || {};
       if (d.gone) return 'o site apagou este torrent: não há mais o que semear';
       if (r.error) return `Erro no Transmission: ${r.error}`;
-      return [inCatalog(r) ? (r.works > 1 ? `${r.works} obras no acervo` : '') : 'nada novo entrou no acervo (repetido ou descartado)', d.sec ? `semeou ${span(d.sec)}${d.goalDays && !d.reached ? ` de ${plural(d.goalDays, 'dia', 'dias')}` : ''}` : 'começando a semear', othersText(d.others)].filter(Boolean).join(' · ');
+      return [zimaFailed(r) ? r.zima.error : '', wantsDesktop(r) ? (inCatalog(r) ? (r.works > 1 ? `${r.works} obras no acervo` : '') : 'nada novo entrou no acervo (repetido ou descartado)') : '', d.sec ? `semeou ${span(d.sec)}${d.goalDays && !d.reached ? ` de ${plural(d.goalDays, 'dia', 'dias')}` : ''}` : 'começando a semear', othersText(d.others)].filter(Boolean).join(' · ');
     }
     case 'removed':
       return r.error || 'O torrent foi removido do Transmission.';
@@ -111,7 +135,13 @@ function itemEl(r) {
   const acts = [];
   if (r.state === 'importing') acts.push(button('Abrir Importar', { size: 'small', kind: 'primary', iconName: 'arrow-right', onClick: () => go('import') }));
   if (r.state === 'uploading') acts.push(button('Fila de envio', { size: 'small', iconName: 'cloud-upload', onClick: () => go('queue') }));
-  if ((r.state === 'downloaded' && r.importError) || (r.state === 'sent' && !inCatalog(r) && r.localPath)) acts.push(busyButton('Importar de novo', { size: 'small', iconName: 'refresh', disabled: busy, title: 'Põe o arquivo deste download na importação outra vez' }, async () => { const x = await api.dl.reimport(r.id); if (x?.error) toast('error', x.error); }));
+  const setTarget = (target, okText) => async () => { const x = await api.dl.setTarget(r.id, target); if (x?.error) toast('error', x.error); else toast('success', okText); };
+  if (zimaFailed(r)) {
+    acts.push(busyButton('Tentar de novo', { size: 'small', kind: 'primary', iconName: 'refresh', disabled: busy, title: 'Tenta copiar para o Zima outra vez' }, async () => { const x = await api.dl.zimaRetry(r.id); if (x?.error) toast('error', x.error); }));
+    acts.push(busyButton(wantsDesktop(r) ? 'Só no desktop' : 'Desistir do Zima', { size: 'small', disabled: busy, title: 'Tira o Zima do destino deste download' }, setTarget('desktop', wantsDesktop(r) ? 'Fica só no desktop.' : 'O Zima saiu do destino; o arquivo voltou para a importação daqui.')));
+  } else if (!wantsZima(r) && r.state !== 'downloading') acts.push(busyButton('Enviar ao Zima', { size: 'small', iconName: 'upload', disabled: busy, title: 'Copia este download também para a biblioteca do Zima' }, setTarget(wantsDesktop(r) ? 'both' : 'zima', 'Vai ser copiado para o Zima.')));
+  if (!wantsDesktop(r) && ['downloaded', 'sent'].includes(r.state) && r.localPath) acts.push(busyButton('Importar no desktop', { size: 'small', iconName: 'file-in', disabled: busy, title: 'Põe este download também na importação deste Admin' }, setTarget('both', 'Entrou na importação daqui.')));
+  if (wantsDesktop(r) && ((r.state === 'downloaded' && r.importError) || (r.state === 'sent' && !inCatalog(r) && r.localPath))) acts.push(busyButton('Importar de novo', { size: 'small', iconName: 'refresh', disabled: busy, title: 'Põe o arquivo deste download na importação outra vez' }, async () => { const x = await api.dl.reimport(r.id); if (x?.error) toast('error', x.error); }));
   if (r.state === 'downloaded' && r.pathError && !/não está acessível agora/.test(r.pathError)) acts.push(button('Pastas', { size: 'small', iconName: 'folder', onClick: () => go('settings', { section: 'downloads' }) }));
   if (r.stopped && ON_SERVER.includes(r.state)) acts.push(busyButton('Retomar', { size: 'small', iconName: 'play', disabled: busy }, async () => { const x = await api.dl.resume(r.id); if (x?.error) toast('error', x.error); }));
   if (r.localPath && ['downloaded', 'importing', 'uploading', 'sent'].includes(r.state)) acts.push(button('', { size: 'small', kind: 'ghost', iconName: 'folder', title: 'Mostrar o arquivo na pasta', onClick: async () => { const x = await api.dl.open(r.id); if (x?.error) toast('error', x.error); } }));
@@ -132,7 +162,7 @@ function itemEl(r) {
       h('div.row', { style: { gap: '8px' } }, h('div.name.ellipsis', { title: r.name }, nameOf(r)), stateBadge(r), r.freeleech && r.state === 'downloading' ? h('span.badge.ok', 'freeleech') : null),
       h('div.detail.ellipsis', { title: `${r.name}\n${detailText(r)}\n${r.localPath || r.remotePath || ''}` }, [d.author && !r.workTitle ? d.author : '', siteOf(r), formatBytes(r.size), detailText(r)].filter(Boolean).join(' · ')),
       bar != null ? h(`div.progress${r.state === 'downloading' ? '.signal' : ''}`, h('div', { style: { width: `${bar}%` } })) : null),
-    h('div.dl-right', seedEl(r), h('div.row.dl-acts', acts)));
+    h('div.dl-right', destChips(r), seedEl(r), h('div.row.dl-acts', acts)));
 }
 
 // ── Excluir do servidor ──────────────────────────────────────────────────
@@ -147,7 +177,7 @@ function askRemove(check) {
   const site = d.siteName || 'site';
   const size = formatBytes(check.torrent?.size || r.size);
   const gone = h('div.small.muted', 'Some do servidor: ', h('b', { style: { color: 'var(--text)' } }, check.torrent?.name || r.name), `, ${size}. Não dá para desfazer.`);
-  const kept = check.saved === 'yes' ? h('div.row.small', icon('check'), 'O livro continua no acervo.') : null;
+  const kept = check.saved === 'yes' ? h('div.row.small', icon('check'), wantsDesktop(r) && wantsZima(r) ? 'Continua no acervo daqui e já foi copiado para o Zima.' : wantsZima(r) ? 'Já foi copiado para o Zima.' : 'O livro continua no acervo.') : null;
   const ratio = d.free === false && check.level !== 'downloading' ? h('div.small.muted', `Este não é Free: o download contou no seu ratio e você devolveu ${formatBytes(d.uploaded)} de ${size}.`) : null;
   const unknown = d.others == null && check.level !== 'downloading' && !d.gone ? h('div.small.muted', 'Não deu para saber quantas pessoas estão enviando este torrent agora.') : null;
   const goal = d.goalDays && !d.reached && !d.gone
@@ -170,12 +200,13 @@ function askRemove(check) {
       actions = [anywayLabel('Cancelar e excluir'), { label: 'Continuar baixando', value: null, autofocus: true }];
       break;
     case 'notSaved': {
-      title = check.saved === 'partial' ? 'Nem tudo subiu para o canal' : check.saved === 'unknown' ? 'Não deu para conferir no acervo' : 'Nada deste download está no acervo'; iconName = 'alert';
-      const text = check.saved === 'partial' ? 'Há arquivos com erro ou que ainda não subiram. Sem os do servidor, eles não vão subir.'
+      title = check.saved === 'zima' ? 'Ainda não foi copiado para o Zima' : check.saved === 'partial' ? 'Nem tudo subiu para o canal' : check.saved === 'unknown' ? 'Não deu para conferir no acervo' : wantsDesktop(r) ? 'Nada deste download está no acervo' : 'Este download só existe no servidor'; iconName = 'alert';
+      const text = check.saved === 'zima' ? `Você pediu para mandar este download para o Zima e a cópia ainda não aconteceu${r.zima?.error ? ` (${r.zima.error})` : ''}. Se excluir agora, ele não chega lá.`
+        : check.saved === 'partial' ? 'Há arquivos com erro ou que ainda não subiram. Sem os do servidor, eles não vão subir.'
         : check.saved === 'unknown' ? 'O catálogo do canal não está carregado agora, então não sei se o livro está guardado. Conecte e tente de novo.'
           : 'Na importação ele foi reconhecido como repetido, descartado ou deu erro. Se o livro já está no acervo por outro arquivo, pode excluir sem medo; se não, este é o único.';
       body = [note(check.saved === 'no' ? 'warn' : 'error', 'alert', check.saved === 'no' ? 'Confira antes de excluir' : 'Se excluir, você pode ficar sem ele', text), d.others === 0 ? h('div.small.muted', `Só você está enviando este torrent no ${site}.`) : null, goal, ratio, gone];
-      actions = [anyway, cancel, check.saved === 'no' && r.localPath ? { label: 'Importar de novo', kind: 'primary', value: 'import' } : null];
+      actions = [anyway, cancel, check.saved === 'no' && r.localPath && wantsDesktop(r) ? { label: 'Importar de novo', kind: 'primary', value: 'import' } : null];
       break;
     }
     case 'alone':
@@ -255,6 +286,28 @@ async function removeReady(list) {
   toast(kept ? 'warn' : 'success', `${plural(done, 'download excluído', 'downloads excluídos')} do servidor${freed ? ` (${formatBytes(freed)} liberados)` : ''}.${kept ? ` ${plural(kept, 'ficou', 'ficaram')} na lista: confira um a um.` : ''}`);
 }
 
+// ── O Zima ──
+
+/** O estado do Zima no cabeçalho (só quando algum download vai para lá, ou ele já está achado). */
+function zimaBadge() {
+  const z = S.dlZima;
+  if (!z || (!z.configured && !z.pending)) return null;
+  if (!z.configured) return h('span.badge.warn', icon('alert'), 'Zima: falta achar a biblioteca');
+  if (z.online === false) return h('span.badge.warn', { title: z.reason }, icon('wifi-off'), `Zima desligado${z.pending ? ` · ${z.pending} esperando` : ''}`);
+  if (z.online) return h('span.badge.ok', { title: z.dir }, icon('wifi'), `Zima ligado${z.free != null ? ` · ${formatBytes(z.free)} livres` : ''}`);
+  return null;
+}
+
+/** Zima fora do ar com entregas esperando: um aviso só, no topo, em vez de um erro por linha. */
+function zimaBanner(items) {
+  const z = S.dlZima;
+  const waiting = items.filter((r) => wantsZima(r) && r.zima && ['waiting', 'pending'].includes(r.zima.state) && r.state !== 'downloading').length;
+  if (!z || !waiting || (z.configured && z.online !== false)) return null;
+  const again = busyButton('Tentar agora', { size: 'small', iconName: 'refresh' }, async () => { await api.dl.zimaRetry(); });
+  if (!z.configured) return h('div.banner.warn', icon('alert'), h('div.grow', h('div.title', 'Não sei onde fica a biblioteca do Zima'), h('div.text', `${plural(waiting, 'download espera', 'downloads esperam')} para ser copiado para lá. Procure a pasta em Configurações → Downloads.`)), button('Configurar', { size: 'small', onClick: () => go('settings', { section: 'downloads' }) }));
+  return h('div.banner.warn', icon('wifi-off'), h('div.grow', h('div.title', z.reason || 'O Zima não respondeu'), h('div.text', `${plural(waiting, 'download espera', 'downloads esperam')} para ser copiado para lá. Nada para por causa disso; tento de novo sozinho a cada minuto.`)), again);
+}
+
 // ── Tela ─────────────────────────────────────────────────────────────────
 
 let redrawList = null; // lista aberta agora
@@ -276,7 +329,7 @@ export function downloadsView() {
     if (groups.you.length) parts.push(`${plural(groups.you.length, 'download espera', 'downloads esperam')} você.`);
     if (groups.ready.length) parts.push(`${plural(groups.ready.length, 'já pode ser excluído e libera', 'já podem ser excluídos e liberam')} ${formatBytes(bytes)} no servidor.`);
     if (!parts.length && groups.active.length) parts.push(`${plural(groups.active.length, 'download em andamento', 'downloads em andamento')}. Nada para você fazer agora.`);
-    if (!parts.length && groups.seeding.length) parts.push(`${plural(groups.seeding.length, 'livro semeando', 'livros semeando')}. Nada para você fazer agora.`);
+    if (!parts.length && groups.seeding.length) parts.push(`${plural(groups.seeding.length, 'item semeando', 'itens semeando')}. Nada para você fazer agora.`);
     return items.length ? parts.join(' ') : '';
   };
 
@@ -291,6 +344,7 @@ export function downloadsView() {
     clear(leadEl, lead(items, groups));
     clear(statusEl,
       st.online === false ? h('span.badge.err', { title: st.error || '' }, icon('wifi-off'), 'Transmission fora do ar') : st.online ? h('span.badge.ok', icon('wifi'), 'Transmission conectado') : null,
+      zimaBadge(),
       st.freeSpace != null ? h('span.small.muted', h('span.mono', formatBytes(st.freeSpace)), ' livres no servidor') : null,
       busyButton('', { size: 'small', kind: 'ghost', iconName: 'refresh', title: 'Atualizar agora' }, () => api.dl.refresh()));
     const group = (key, title, list, { fold = false, extra = null, cls = '' } = {}) => {
@@ -306,6 +360,7 @@ export function downloadsView() {
     clear(listEl,
       st.saveError ? h('div.banner.error', icon('alert'), h('div.grow', h('div.title', 'Não consegui gravar'), h('div.text', `${st.saveError} O acompanhamento continua; libere espaço para não perder o andamento se o app fechar.`))) : null,
       st.online === false && items.length ? h('div.banner.warn', icon('wifi-off'), h('div.grow', h('div.title', 'O Transmission não responde'), h('div.text', `${st.error || ''} Nada é marcado como perdido enquanto ele estiver fora; tento de novo a cada 30 segundos.`))) : null,
+      zimaBanner(items),
       items.length
         ? [
           group('you', 'Precisam de você', groups.you, { cls: '.warn' }),

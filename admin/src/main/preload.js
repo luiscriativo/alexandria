@@ -11,7 +11,7 @@ const ALLOWED_EVENTS = new Set([
   'import:progress', 'import:state',
   'book:fetch', 'book:pages', // janela de visualização (a mesma tela de leitura do Alexandria)
   'check:state', // varredura do acervo
-  'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', // Buscar livros e Downloads
+  'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', 'dl:zima', // Buscar livros e Downloads
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -121,7 +121,12 @@ contextBridge.exposeInMainWorld('api', {
     details: (guid) => invoke('dl:details', guid),
     files: (guid) => invoke('dl:files', guid),
     cover: (guid) => invoke('dl:cover', guid),
-    grab: (guids) => invoke('dl:grab', guids),
+    grab: (guids, target) => invoke('dl:grab', guids, target),
+    setTarget: (id, target) => invoke('dl:setTarget', id, target),
+    zima: () => invoke('dl:zima'),
+    zimaRetry: (id) => invoke('dl:zimaRetry', id),
+    zimaFind: () => invoke('dl:zimaFind'),
+    pickZima: () => invoke('dl:pickZima'),
     watch: (on) => invoke('dl:watch', on),
     refresh: () => invoke('dl:refresh'),
     forget: (id) => invoke('dl:forget', id),

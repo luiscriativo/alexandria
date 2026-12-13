@@ -12,6 +12,8 @@ const { torrentFiles } = require('./torrent-file');
 
 const BASE = 'https://amigos-share.club';
 const BOOKS = 58; // "Livros e HQs / Livros"
+const CATEGORY = { book: [58], magazine: [62], comic: [20, 57] }; // Livros · Revistas · HQs e Mangás
+const CATEGORY_LABEL = { book: 'Livros', magazine: 'Revistas', comic: 'HQs' };
 const PER_MINUTE = 15;
 const LIST_TTL = 5 * 60000;
 const PER_PAGE = 100;
@@ -33,7 +35,7 @@ function validLink(link, id, base = BASE) {
   try { const u = new URL(link); return u.origin === new URL(base).origin && new RegExp(`^/api/v1/torrents/${id}/download(/|$)`).test(u.pathname); } catch { return false; }
 }
 
-function toRelease(d) {
+function toRelease(d, kind = 'book') {
   const info = httpsUrl(d?.details_url);
   const id = torrentId(info);
   const title = text(d?.title).trim();
@@ -43,7 +45,7 @@ function toRelease(d) {
     guid: info, infoUrl: info, indexerId: null, indexer: 'Amigos Share', title, size: num(d.size) || 0,
     seeders: num(d.seeders), leechers: num(d.leechers), grabs: num(d.grabs), files: num(d.num_files),
     publishDate: d.published_at ? text(d.published_at, 40) : null,
-    categories: ['Livros'], freeleech: factor === 0, halfleech: factor === 0.5, protocol: 'torrent', direct: 'amigosshare',
+    categories: [CATEGORY_LABEL[kind] || 'Livros'], freeleech: factor === 0, halfleech: factor === 0.5, protocol: 'torrent', direct: 'amigosshare',
     format: '', audio: false, poster: httpsUrl(d.poster),
   };
 }
@@ -84,9 +86,9 @@ class Amigos {
     try { return await res.json(); } catch { throw new AmigosError('O Amigos Share respondeu algo que não entendi (manutenção?). Tente mais tarde.'); }
   }
 
-  async _list(name, perPage, page) {
+  async _list(name, perPage, page, kind = 'book') {
     const q = new URLSearchParams({ per_page: String(perPage) });
-    q.append('categories[]', String(BOOKS));
+    for (const c of CATEGORY[kind] || CATEGORY.book) q.append('categories[]', String(c));
     if (name) q.set('q', name);
     if (page > 1) q.set('page', String(page));
     const d = await this.request(`/torrents?${q}`);
@@ -101,19 +103,20 @@ class Amigos {
   }
 
   /** Uma página de livros: { results, page, hasNext }. */
-  async page({ name = '', page = 1, fresh = false } = {}) {
+  async page({ name = '', page = 1, fresh = false, kind = 'book' } = {}) {
     const n = Math.max(1, Math.min(MAX_PAGE, Math.floor(Number(page)) || 1));
     const q = String(name || '').trim();
-    const cacheKey = JSON.stringify([q.toLowerCase(), n]);
+    const cacheKey = JSON.stringify([q.toLowerCase(), n, kind]);
+    const firstKey = `${kind}|${q.toLowerCase()}`;
     const hit = this.pages.get(cacheKey);
     if (hit && !fresh && this.now() - hit.at < LIST_TTL) return { ...hit.out, results: hit.out.results.map((r) => ({ ...r })) };
     if (n > 1 && this.noPaging) return { results: [], page: n, hasNext: false, noPaging: true };
-    const got = await this._list(q, PER_PAGE, n);
+    const got = await this._list(q, PER_PAGE, n, kind);
     const first = got.data[0]?.details_url || '';
-    if (n === 1) this.firstOf.set(q.toLowerCase(), first);
+    if (n === 1) this.firstOf.set(firstKey, first);
     // A página pedida veio igual à primeira: o site ignorou o número da página
-    else if (first && this.firstOf.get(q.toLowerCase()) === first) { this.noPaging = true; return { results: [], page: n, hasNext: false, noPaging: true }; }
-    const out = { results: got.data.map(toRelease).filter(Boolean), page: n, hasNext: got.hasNext && !this.noPaging && got.data.length > 0 };
+    else if (first && this.firstOf.get(firstKey) === first) { this.noPaging = true; return { results: [], page: n, hasNext: false, noPaging: true }; }
+    const out = { results: got.data.map((d) => toRelease(d, kind)).filter(Boolean), page: n, hasNext: got.hasNext && !this.noPaging && got.data.length > 0 };
     if (this.pages.size > 40) this.pages.clear();
     this.pages.set(cacheKey, { at: this.now(), out });
     return { ...out, results: out.results.map((r) => ({ ...r })) };

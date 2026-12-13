@@ -99,4 +99,36 @@ function parseRelease(raw, { knownAuthor = null } = {}) {
   return out;
 }
 
-module.exports = { parseRelease, key, nameScore, flipName, FORMATS };
+const ISSUE_NOISE = /\b(cbr|cbz|cb7|pdf|epub|hq|hqs|scan|scans|digital|c2c|retail|completo|completa|complete|pt|br|ptbr|portugues|ed|edicao|edition|n|no|num|numero|vol|volume|v|tomo)\b/g;
+
+/**
+ * Chave de uma HQ ou revista para comparar com o acervo: sem acento, sem ano, sem as palavras de
+ * formato e de numeração, e com os números sem zeros à esquerda.
+ * "Tex.012_(1975)_[CRG].cbr", "Tex nº 12" e "Tex 12" → "tex 12".
+ */
+function issueKey(raw) {
+  const s = String(raw || '').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ').replace(/\([^)]*\)/g, ' ').replace(/[#º°ª]/g, ' ');
+  return key(s).replace(ISSUE_NOISE, ' ').replace(/\b0+(\d)/g, '$1').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * O nome de um torrent de HQ ou revista: não tem "título - autor", então fica o nome limpo.
+ * { title, author: '', format, year, audio: false, pack, series: '', parts }
+ */
+function parseIssue(raw) {
+  let s = String(raw || '').replace(/[\u0000-\u001f]/g, ' ').trim();
+  const out = { title: '', author: '', format: '', year: null, audio: false, pack: /\b(pack|cole[cç][aã]o|collection|completa?|s[ée]rie completa|\d+\s*a\s*\d+|#?\d+\s*-\s*#?\d+)\b/i.test(s), series: '', parts: [] };
+  const ext = /\.([a-z0-9]{2,5})$/i.exec(s);
+  if (ext && FORMATS.includes(ext[1].toLowerCase())) { out.format = ext[1].toLowerCase(); s = s.slice(0, ext.index); }
+  const y = /[([]((?:19|20)\d\d)[)\]]/.exec(s);
+  if (y) out.year = Number(y[1]);
+  const fm = /[([](cbr|cbz|pdf|epub)[)\]]/i.exec(s);
+  if (!out.format && fm) out.format = fm[1].toLowerCase();
+  s = s.replace(/\[[^\]]*\]|\{[^}]*\}/g, ' ');
+  if (!/\s/.test(s.trim())) s = s.replace(/[._]+/g, ' ');
+  out.title = tidy(s.replace(/_/g, ' ')) || tidy(String(raw || ''));
+  out.parts = [out.title];
+  return out;
+}
+
+module.exports = { parseRelease, parseIssue, issueKey, key, nameScore, flipName, FORMATS };

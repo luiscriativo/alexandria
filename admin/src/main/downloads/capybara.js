@@ -11,6 +11,8 @@ const { torrentFiles } = require('./torrent-file');
 
 const BASE = 'https://capybarabr.com';
 const BOOKS = 11; // categoria "Livros"
+const CATEGORY = { book: 11, magazine: 13, comic: 10 }; // "Livros", "Revistas", "HQs"
+const CATEGORY_LABEL = { book: 'Livros', magazine: 'Revistas', comic: 'HQs' };
 const PER_MINUTE = 15; // o padrão do site é 30 por minuto: fica na metade
 const LIST_TTL = 5 * 60000; // o próprio site guarda a resposta por 5 minutos
 const PER_PAGE = 100;
@@ -35,7 +37,7 @@ function validLink(link, id) {
 }
 
 /** Um livro da API no formato dos resultados do Prowlarr. Baixa pela própria API (direct). */
-function toRelease(d, poster = '') {
+function toRelease(d, poster = '', kind = 'book') {
   const a = d?.attributes || {};
   const id = String(d?.id ?? '');
   const title = text(a.name).trim();
@@ -48,7 +50,7 @@ function toRelease(d, poster = '') {
     seeders: num(a.seeders), leechers: num(a.leechers), grabs: num(a.times_completed), files: num(a.num_file),
     // O site escreve a hora de Brasília com "Z" no fim
     publishDate: a.created_at ? text(a.created_at, 40).replace(/(\.\d+)?Z$/, '-03:00') : null,
-    categories: ['Livros'], freeleech: free >= 100, halfleech: free >= 50 && free < 100, protocol: 'torrent', direct: 'capybarabr',
+    categories: [CATEGORY_LABEL[kind] || 'Livros'], freeleech: free >= 100, halfleech: free >= 50 && free < 100, protocol: 'torrent', direct: 'capybarabr',
     format: EBOOK_TYPES.has(type) ? type : '', audio: AUDIO_TYPES.has(type), poster,
   };
 }
@@ -63,13 +65,14 @@ class Capybara {
     this.calls = [];
     this.pages = new Map();
     this.links = new Map(); // torrent → link do .torrent (tem a chave: nunca sai daqui)
-    this.types = new Map(); // formato ("epub") → código dele no site
+    this.types = new Map(); // formato de LIVRO ("epub", "mp3") → código dele no site; só o que apareceu na categoria Livros
+    this.learned = false; // nesta sessão já olhei a categoria Livros sem filtro (para conhecer formatos novos)
   }
 
   configured() { return !!this.getKey(); }
 
   /** Chave trocada: esquece o que veio com a anterior. */
-  reset() { this.links.clear(); this.pages.clear(); this.calls = []; }
+  reset() { this.links.clear(); this.pages.clear(); this.calls = []; this.learned = false; }
 
   async request(pathAndQuery, { timeout = 20000 } = {}) {
     const key = this.getKey();
@@ -96,10 +99,10 @@ class Capybara {
   knownTypes() { return Object.fromEntries([...this.types].sort((x, y) => x[0].localeCompare(y[0]))); }
   rememberTypes(o) { for (const [k, v] of Object.entries(o || {}).slice(0, 60)) if (k && Number.isInteger(v) && v > 0 && !this.types.has(k)) this.types.set(k, v); }
 
-  async _filter(name, perPage, { page = 1, sort = 'date', types = [] } = {}) {
+  async _filter(name, perPage, { page = 1, sort = 'date', types = [], kind = 'book' } = {}) {
     const q = new URLSearchParams({ sortField: SORT_FIELDS[sort] || SORT_FIELDS.date, sortDirection: sort === 'name' ? 'asc' : 'desc', perPage: String(perPage) });
     if (page > 1) q.set('page', String(page));
-    q.append('categories[]', String(BOOKS));
+    q.append('categories[]', String(CATEGORY[kind] || BOOKS));
     for (const t of types) q.append('types[]', String(t));
     if (name) q.set('name', name);
     const d = await this.request(`/torrents/filter?${q}`);
@@ -110,7 +113,8 @@ class Capybara {
       const a = x?.attributes || {};
       if (validLink(a.download_link, id)) this.links.set(id, a.download_link);
       const type = text(a.type, 40).trim().toLowerCase();
-      if (type && Number.isInteger(Number(a.type_id)) && Number(a.type_id) > 0) this.types.set(type, Number(a.type_id));
+      // Só os formatos vistos em Livros entram no filtro de livros (CBR de uma HQ não é formato de livro)
+      if (kind === 'book' && type && Number.isInteger(Number(a.type_id)) && Number(a.type_id) > 0) this.types.set(type, Number(a.type_id));
     }
     return { data: d.data, hasNext: !!d.links?.next && d.data.length > 0 };
   }
@@ -133,22 +137,26 @@ class Capybara {
    * Navegando (sem busca), pede ao site só os formatos de e-book já conhecidos: a categoria "Livros"
    * de lá é quase toda de audiolivros. Na busca vem tudo e os audiolivros saem aqui.
    */
-  async page({ name = '', page = 1, sort = 'date', fresh = false } = {}) {
+  async page({ name = '', page = 1, sort = 'date', fresh = false, kind = 'book' } = {}) {
     const n = Math.max(1, Math.min(MAX_PAGE, Math.floor(Number(page)) || 1));
     const q = String(name || '').trim();
-    const cacheKey = JSON.stringify([q.toLowerCase(), n, sort]);
+    const cacheKey = JSON.stringify([q.toLowerCase(), n, sort, kind]);
     const hit = this.pages.get(cacheKey);
     if (hit && !fresh && this.now() - hit.at < LIST_TTL) return { ...hit.out, results: hit.out.results.map((r) => ({ ...r })) };
-    const ebookTypes = () => [...this.types].filter(([k]) => EBOOK_TYPES.has(k)).map(([, v]) => v);
-    let types = q ? [] : ebookTypes();
-    let got = await this._filter(q, PER_PAGE, { page: n, sort, types });
-    // Primeira vez (ainda não sabia os códigos dos formatos): aprendeu com esta resposta e pede de novo, filtrado
-    if (!q && !types.length && ebookTypes().length && got.data.some((d) => AUDIO_TYPES.has(text(d?.attributes?.type).trim().toLowerCase()))) {
-      types = ebookTypes();
-      got = await this._filter(q, PER_PAGE, { page: n, sort, types });
+    // Na categoria Livros quase tudo é audiolivro. Navegando, peço ao site só os formatos que não
+    // são de áudio. Para não esconder um formato que ainda não conheço, uma vez por sessão olho a
+    // lista sem filtro (os 100 mais recentes) e aprendo os formatos que aparecerem.
+    const notAudio = () => [...this.types].filter(([k]) => !AUDIO_TYPES.has(k)).map(([, v]) => v);
+    const hasAudio = () => [...this.types.keys()].some((k) => AUDIO_TYPES.has(k));
+    let types = [];
+    let got = null;
+    if (kind === 'book' && !q) {
+      if (!this.learned) { const raw = await this._filter('', PER_PAGE, { page: 1, sort: 'date', kind }); this.learned = true; if (n === 1 && sort === 'date' && !(hasAudio() && notAudio().length)) got = raw; }
+      if (hasAudio() && notAudio().length) types = notAudio();
     }
+    if (!got) got = await this._filter(q, PER_PAGE, { page: n, sort, types, kind });
     const poster = this._posters(got.data);
-    const out = { results: got.data.map((d) => toRelease(d, poster(d))).filter((r) => r && !r.audio), page: n, hasNext: got.hasNext, filtered: types.length > 0 };
+    const out = { results: got.data.map((d) => toRelease(d, poster(d), kind)).filter((r) => r && !r.audio), page: n, hasNext: got.hasNext, filtered: types.length > 0 };
     if (this.pages.size > 40) this.pages.clear();
     this.pages.set(cacheKey, { at: this.now(), out });
     return { ...out, results: out.results.map((r) => ({ ...r })) };

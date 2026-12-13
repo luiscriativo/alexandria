@@ -36,6 +36,7 @@ const GATED = {
   'dl.grab': (guids) => (Array.isArray(guids) && guids.length > 1 ? `Mandando ${guids.length} livros para o Transmission` : 'Mandando para o Transmission'),
   'dl.remove': 'Excluindo do servidor',
   'dl.reimport': { label: 'Colocando na importação', light: true },
+  'dl.setTarget': { label: 'Mudando o destino', light: true },
   'dl.forget': { label: 'Tirando da lista', light: true },
 };
 
@@ -64,6 +65,7 @@ export const S = {
   downloads: [],        // o que o Admin baixou e ainda acompanha (Transmission)
   dlStatus: null,       // Transmission ligado? espaço livre, o que está configurado
   dlSources: {},        // fontes diretas com chave (capybara, amigos)
+  dlZima: null,         // a biblioteca do Zima: achada? ligada? quantas entregas esperando
   search: null,         // estado da tela Buscar livros (search-view.js)
 };
 

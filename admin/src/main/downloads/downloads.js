@@ -9,6 +9,13 @@
 //   removed      o torrent sumiu do Transmission antes de terminar
 //   cleared      não está mais no servidor (você excluiu, ou saiu do Transmission)
 //
+// Cada download tem um destino (target), escolhido na hora de baixar e mudável depois:
+//   desktop  entra na importação do Admin e vai para o canal (o caminho de sempre)
+//   zima     é copiado para a entrada da biblioteca do Zima; não passa pela importação daqui
+//   both     os dois
+// A entrega no Zima (campo zima: { state: pending | copying | waiting | done | error, … }) anda por
+// fora dos estados acima: o download termina, semeia e pode ser importado com o Zima desligado.
+//
 // Só entra aqui o que o Admin baixou. Nada é apagado sozinho: o torrent e os arquivos só saem do
 // servidor quando você clica em "Excluir" e confirma (remove), e só com a etiqueta "alexandria".
 // Veio do Pergamus; muda a ligação com o acervo (um download pode virar várias obras, ou nenhuma).
@@ -27,6 +34,9 @@ const HISTORY_DAYS = 60;
 const SPACE_MARGIN = 2 * 1024 ** 3; // folga para o servidor não encher até o último byte
 const LIVE = new Set(['downloading', 'downloaded', 'importing', 'uploading']);
 const ON_SERVER = new Set([...LIVE, 'sent']); // ainda ocupa o servidor
+const TARGETS = ['desktop', 'zima', 'both'];
+const wantsZima = (r) => r.target === 'zima' || r.target === 'both';
+const wantsDesktop = (r) => r.target !== 'zima';
 
 // ── Pastas: caminho no servidor → caminho neste computador ───────────────
 
@@ -108,6 +118,8 @@ class Downloads extends EventEmitter {
       // A lista da tela Importar não sobrevive a fechar o app: o que estava nela (sendo lido ou
       // esperando uma escolha sua) entra de novo sozinho. O que já foi para o acervo é reconhecido como igual.
       if (r.state === 'importing') { r.state = 'downloaded'; r.importedAt = null; }
+      if (!TARGETS.includes(r.target)) r.target = 'desktop'; // baixado antes de existir a escolha do destino
+      if (r.zima?.state === 'copying') r.zima = { ...r.zima, state: 'pending' }; // a cópia foi interrompida: recomeça
       r.misses = 0;
       const g = cleanGuid(r.guid); // gravado com a chave pessoal dentro
       if (g !== (r.guid || '')) { r.guid = g; this.dirty = true; }
@@ -186,7 +198,7 @@ class Downloads extends EventEmitter {
   // ── Procurar e baixar ──
 
   /** Manda um resultado (do Prowlarr ou de um site direto) para o Transmission. */
-  async grab(release) {
+  async grab(release, { target = 'desktop' } = {}) {
     const s = this.getSettings();
     const known = this.items.find((r) => r.guid && r.guid === release.guid && LIVE.has(r.state));
     if (known) return { item: known, duplicate: true };
@@ -213,6 +225,8 @@ class Downloads extends EventEmitter {
       remoteDir: '', localPath: '', pathError: '', error: '', works: 0, workTitle: '', poster: release.poster || '', display: release.display || null,
       addedAt: this.now(), doneAt: null, uploadedAt: null, updatedAt: this.now(),
       adopted: added.duplicate, // já estava no Transmission (adicionado por fora)
+      kind: release.kind || 'book', target: TARGETS.includes(target) ? target : 'desktop',
+      zima: target === 'zima' || target === 'both' ? { state: 'pending', error: '', at: null } : null,
     };
     this.items.unshift(item);
     this.save();
@@ -429,6 +443,30 @@ class Downloads extends EventEmitter {
   /** A leitura terminou (o que não espera escolha já foi para o acervo). */
   imported(id) { const r = this.get(id); if (r) { this._update(r, { importedAt: this.now() }); this._link(r); } }
   /** A importação não pôde começar: fica para você mandar de novo. */
+  /** Destino só o Zima: não entra na importação daqui; vai direto para "semeando". */
+  skipImport(id) { const r = this.get(id); if (r && r.state === 'downloaded') this._update(r, { state: 'sent', importedAt: this.now(), uploadedAt: this.now(), rate: 0, eta: 0 }); }
+
+  /**
+   * Muda o destino de um download. Acrescentar o Zima cria a entrega; acrescentar o desktop a um
+   * que era só do Zima devolve o arquivo para a importação.
+   */
+  setTarget(id, target) {
+    const r = this.get(id);
+    if (!r || !TARGETS.includes(target) || !ON_SERVER.has(r.state)) return null;
+    const hadDesktop = wantsDesktop(r);
+    const patch = { target };
+    if (target === 'zima' || target === 'both') { if (r.zima?.state !== 'done') patch.zima = { state: 'pending', error: '', at: null }; } else if (r.zima?.state !== 'done') patch.zima = null;
+    this._update(r, patch);
+    if (!hadDesktop && wantsDesktop(r) && r.state === 'sent' && !r.works) this.reimport(id);
+    return r;
+  }
+
+  /** A entrega no Zima andou. */
+  zimaSet(id, patch) { const r = this.get(id); if (r && wantsZima(r)) this._update(r, { zima: { ...(r.zima || {}), ...patch, at: this.now() } }); }
+
+  /** O que falta entregar no Zima e já tem arquivo para copiar. */
+  zimaPending() { return this.items.filter((r) => wantsZima(r) && ON_SERVER.has(r.state) && r.state !== 'downloading' && r.localPath && !r.pathError && r.zima && r.zima.state !== 'done' && r.zima.state !== 'copying'); }
+
   importFailed(id, message) { const r = this.get(id); if (r) this._update(r, { state: 'downloaded', importedAt: this.now(), importError: message }); }
   /** "Importar de novo": volta a esperar a importação. */
   reimport(id) {
@@ -484,7 +522,11 @@ class Downloads extends EventEmitter {
     if (up.state === 'pending') return blocked('O que veio deste download ainda está subindo para o canal, e o envio lê os arquivos do servidor. Quando terminar, você consegue excluir.');
     const busy = this.inUse(r);
     if (busy) return blocked(busy);
-    const saved = up.state === 'done' ? 'yes' : up.state === 'unknown' ? 'unknown' : up.state === 'attention' ? 'partial' : 'no';
+    // Guardado onde você pediu? No desktop (acervo do canal), no Zima (entrada da biblioteca) ou nos dois
+    const desk = !wantsDesktop(r) ? 'yes' : up.state === 'done' ? 'yes' : up.state === 'unknown' ? 'unknown' : up.state === 'attention' ? 'partial' : 'no';
+    const zimaOk = !wantsZima(r) || r.zima?.state === 'done';
+    if (r.zima?.state === 'copying') return blocked('Este download está sendo copiado para o Zima agora. Espere a cópia terminar.');
+    const saved = desk !== 'yes' ? desk : zimaOk ? 'yes' : 'zima';
     const out = { saved, item: this.publicItem(r), seed: this.publicItem(r).seed, torrent: { name: t.name, dir: t.dir, size: t.size || r.size, percent: t.percent } };
     if (!t.done) return { ...out, level: 'downloading' };
     if (saved !== 'yes') return { ...out, level: 'notSaved' };
@@ -538,4 +580,4 @@ function fmt(n) {
   return `${v.toLocaleString('pt-BR', { maximumFractionDigits: i >= 3 ? 1 : 0 })} ${u[i]}`;
 }
 
-module.exports = { Downloads, normalizePathMap, mapRemotePath, pathsOverlap, LABEL, ON_SERVER, LIVE };
+module.exports = { Downloads, normalizePathMap, mapRemotePath, pathsOverlap, LABEL, ON_SERVER, LIVE, TARGETS, wantsZima, wantsDesktop };

@@ -5,14 +5,15 @@
 
 const fs = require('fs');
 const path = require('path');
-const { Prowlarr, baseUrl, bookTargets, onePerSite } = require('./prowlarr');
+const { Prowlarr, baseUrl, bookTargets, onePerSite, KINDS } = require('./prowlarr');
 const { Transmission, rpcUrl } = require('./transmission');
 const { Capybara } = require('./capybara');
 const { Amigos } = require('./amigos');
-const { Downloads } = require('./downloads');
+const { Downloads, TARGETS, wantsZima, wantsDesktop } = require('./downloads');
+const { ZimaInbox } = require('./zima');
 const { SITES, siteKey, siteName, siteList, normalizeGoals } = require('./sites');
-const { parseRelease, key } = require('./release-title');
-const { indexWorks, findOwned, knownAuthor } = require('./owned');
+const { parseRelease, parseIssue, key } = require('./release-title');
+const { indexWorks, findOwned, findOwnedIssue, knownAuthor } = require('./owned');
 const { torrentFiles } = require('./torrent-file');
 const { CoverFinder } = require('./cover-finder');
 
@@ -27,6 +28,7 @@ const secretKeys = ['prowlarrKey', 'transmissionPassword', 'capybaraKey', 'amigo
 const settingsDefaults = {
   prowlarrUrl: '', transmissionUrl: '', transmissionUser: '', dlLocalDir: '', seedGoals: {},
   dlHideOwned: true, dlCoverLookup: true, capybaraTypes: {},
+  dlTarget: 'desktop', zimaInbox: '',
 };
 
 const settingsRules = {
@@ -41,6 +43,8 @@ const settingsRules = {
   seedGoals: (v) => normalizeGoals(v),
   dlHideOwned: (v) => !!v,
   dlCoverLookup: (v) => !!v,
+  dlTarget: (v) => (TARGETS.includes(v) ? v : 'desktop'),
+  zimaInbox: (v) => text(v, 500).replace(/[\\/]+$/, ''),
 };
 
 /** O caminho p está dentro de base (ou é o próprio)? Pastas de rede no Windows: sem diferenciar maiúsculas. */
@@ -81,6 +85,7 @@ function setupDownloads(c) {
   // A chave de cada site com API própria é a que você já pôs no Prowlarr (nada é digitado nem guardado aqui)
   if (core.settings.hasSecret('capybaraKey') || core.settings.hasSecret('amigosKey')) core.settings.set({ capybaraKey: '', amigosKey: '' }); // de uma versão anterior, que pedia as chaves
   const fromProwlarr = { at: 0, keys: {} };
+  if (fake && !get('zimaInbox')) core.settings.set({ zimaInbox: path.resolve(dev('dl-fake-dir') || c.userDir('..', 'downloads'), '..', 'zima-biblioteca', 'entrada') });
   const capybara = new Capybara(() => fromProwlarr.keys.capybarabr || '', fake ? { base: `${fake}/capy` } : {});
   const amigos = new Amigos(() => fromProwlarr.keys.amigosshare || '', fake ? { base: `${fake}/amigos` } : {});
   /** Lê do Prowlarr as chaves dos sites (a cada 10 minutos, ou quando o Prowlarr muda). */
@@ -133,6 +138,8 @@ function setupDownloads(c) {
   /** Um download terminou e o arquivo está acessível: entra na importação (você revisa lá, como sempre). */
   function onReady(r) {
     if (running.has(r.id) || r.state !== 'downloaded' || r.importedAt) return;
+    zimaSoon(); // o arquivo chegou: se o destino inclui o Zima, a cópia pode começar
+    if (!wantsDesktop(r)) { downloads.skipImport(r.id); return; } // só para o Zima: não passa pela importação daqui
     running.add(r.id);
     downloads.importing(r.id);
     Promise.resolve().then(() => c.addToImport([r.localPath]))
@@ -169,6 +176,78 @@ function setupDownloads(c) {
     }
   }
 
+  // ── Entrega no Zima ──
+  //
+  // Quem tem o Zima no destino é copiado para a entrada da biblioteca de lá, um por vez. Com o
+  // Zima desligado (ou o HD da biblioteca desmontado) a entrega fica esperando e é tentada de novo
+  // sozinha a cada minuto; nada mais para por causa disso: o download termina, semeia e, se o
+  // destino inclui o desktop, entra na importação normalmente.
+
+  const zima = new ZimaInbox(() => get('zimaInbox'));
+  let zimaStatus = { configured: !!get('zimaInbox'), online: null, reason: '', dir: get('zimaInbox') || '', free: null, pending: 0 };
+  let zimaBusy = false;
+  let zimaTimer = null;
+  const setZima = (st) => {
+    const next = { ...st, pending: downloads.items.filter((r) => wantsZima(r) && r.zima && r.zima.state !== 'done' && r.state !== 'cleared' && r.state !== 'removed').length };
+    if (JSON.stringify(next) === JSON.stringify(zimaStatus)) return;
+    zimaStatus = next;
+    core.send('dl:zima', zimaStatus);
+  };
+
+  function zimaSoon(ms = 500) {
+    clearTimeout(zimaTimer);
+    zimaTimer = setTimeout(() => { zimaTick().catch(() => {}); }, ms);
+    zimaTimer.unref?.();
+  }
+
+  /** Uma rodada: confere o Zima e entrega o que está esperando. */
+  async function zimaTick() {
+    if (zimaBusy) return;
+    zimaBusy = true;
+    try {
+      const todo = downloads.zimaPending();
+      const st = await zima.check();
+      setZima(st);
+      if (!todo.length) return;
+      if (!st.online) {
+        for (const r of todo) if (r.zima.state !== 'waiting' || r.zima.error !== st.reason) downloads.zimaSet(r.id, { state: 'waiting', error: st.reason });
+        return;
+      }
+      for (const r of todo) {
+        if (!downloads.get(r.id) || !wantsZima(r) || r.zima?.state === 'done') continue; // mudou enquanto a rodada andava
+        downloads.zimaSet(r.id, { state: 'copying', error: '' });
+        try {
+          const out = await zima.deliver(r.localPath, { id: r.id, size: r.size });
+          downloads.zimaSet(r.id, { state: 'done', error: '', name: out.name });
+        } catch (err) {
+          const offline = err?.code === 'OFFLINE' || err?.code === 'NOT_CONFIGURED';
+          // Zima caiu no meio: espera; outro problema (sem espaço, permissão) fica como erro até você mandar de novo
+          downloads.zimaSet(r.id, { state: offline ? 'waiting' : 'error', error: err?.friendly ? err.message : `A cópia para o Zima falhou: ${err?.message || err}` });
+          if (offline) break;
+        }
+      }
+      setZima(await zima.check());
+    } finally {
+      zimaBusy = false;
+      // Enquanto houver entrega esperando, tenta de novo a cada minuto (o Zima pode ter voltado)
+      if (downloads.zimaPending().some((r) => r.zima.state !== 'error')) zimaSoon(60000);
+    }
+  }
+
+  /** "Tentar agora": os que deram erro voltam a esperar, e a rodada começa já. */
+  function zimaRetry(id) {
+    for (const r of downloads.items) if (wantsZima(r) && r.zima && ['error', 'waiting'].includes(r.zima.state) && (!id || r.id === id)) downloads.zimaSet(r.id, { state: 'pending', error: '' });
+    zimaSoon(0);
+  }
+
+  /** Procura a biblioteca do Zima na rede (pela marca), nos discos compartilhados do servidor do Transmission. */
+  async function findZima() {
+    let host = '';
+    try { host = new URL(/^https?:/i.test(get('transmissionUrl')) ? get('transmissionUrl') : `http://${get('transmissionUrl')}`).hostname; } catch { /* sem endereço */ }
+    if (!host || /^(localhost|127\.0\.0\.1)$/i.test(host)) return { ok: true, found: [], host };
+    return { ok: true, host, found: await zima.find(host, await networkShares(host)) };
+  }
+
   // ── Fontes e busca ──
 
   let indexerCache = null;
@@ -180,12 +259,12 @@ function setupDownloads(c) {
   }
 
   /** As fontes de livros que dá para usar agora: [{ key, name, target?, direct }] */
-  async function sourceList() {
+  async function sourceList(kind = 'book') {
     let targets = [];
     let prowlarrError = null;
     await loadSiteKeys();
     if (prowlarr.configured()) {
-      try { targets = onePerSite(bookTargets(await cachedIndexers())); } catch (err) { prowlarrError = err.message; indexerCache = null; }
+      try { targets = onePerSite(bookTargets(await cachedIndexers(), kind)); } catch (err) { prowlarrError = err.message; indexerCache = null; }
     }
     const out = new Map();
     for (const t of targets) out.set(t.site || `ix${t.id}`, { key: t.site || `ix${t.id}`, name: siteName(t.site, t.name), target: t, direct: null });
@@ -209,40 +288,42 @@ function setupDownloads(c) {
   /** Um resultado como a tela vê: título e autor lidos do nome, o que já está no acervo, o download. */
   function decorate(r) {
     const idx = owned();
-    const p = parseRelease(r.title, { knownAuthor: knownAuthor(idx) });
+    const kind = r.kind || 'book';
+    const p = kind === 'book' ? parseRelease(r.title, { knownAuthor: knownAuthor(idx) }) : parseIssue(r.title);
     const site = siteKey(r.indexer);
     const d = downloads.list().find((x) => x.guid && x.guid === r.guid);
     // Pelo nome, ou porque este mesmo resultado já foi baixado e virou obra do acervo
     const viaDownload = d?.works && (d.workIds || []).map((id) => c.getWork(id)).find(Boolean);
-    const has = findOwned(p, idx) || (viaDownload ? { id: viaDownload.id, title: viaDownload.title, formats: [viaDownload.format].filter(Boolean), size: viaDownload.file?.size || 0, exact: true } : null);
+    const has = (kind === 'book' ? findOwned(p, idx) : findOwnedIssue(r.title, idx)) || (viaDownload ? { id: viaDownload.id, title: viaDownload.title, formats: [viaDownload.format].filter(Boolean), size: viaDownload.file?.size || 0, exact: true } : null);
     const { downloadUrl, magnetUrl, direct: via, audio, ...slim } = r;
     return {
-      ...slim, site, siteName: siteName(site, r.indexer),
+      ...slim, kind, site, siteName: siteName(site, r.indexer),
       display: { title: p.title, author: p.author, year: p.year, series: p.series, pack: p.pack },
       format: r.format || p.format || '',
       poster: r.poster || covers.cached(p.title, p.author) || '',
       posterFound: !r.poster && !!covers.cached(p.title, p.author),
       owned: has,
-      download: d ? { id: d.id, state: d.state } : null,
+      download: d ? { id: d.id, state: d.state, target: d.target } : null,
     };
   }
 
-  const isAudio = (r) => r.audio || parseRelease(r.title).audio;
+  const isAudio = (r) => r.audio || ((r.kind || 'book') === 'book' && parseRelease(r.title).audio);
 
   /**
    * Uma página de livros. query vazio = novidades. source: 'all' ou o código de um site.
    * Cada site responde pelo melhor caminho que tem: direto (com páginas) ou pelo Prowlarr (só a
    * primeira página). Um site fora do ar não derruba os outros.
    */
-  async function browse({ query = '', page = 1, source = 'all', sort = '', fresh = false } = {}) {
+  async function browse({ query = '', page = 1, source = 'all', sort = '', fresh = false, kind = 'book' } = {}) {
+    if (!KINDS[kind]) kind = 'book';
     const q = text(query, 120);
     if (q && q.length < 2) throw c.userError('Digite pelo menos 2 letras para procurar.');
     const n = Math.max(1, Math.floor(Number(page)) || 1);
     const order = SORTS.includes(sort) ? sort : q ? 'seeders' : 'date';
-    const { list, prowlarrError } = await sourceList();
+    const { list, prowlarrError } = await sourceList(kind);
     if (!list.length) {
       if (prowlarrError) throw c.userError(prowlarrError);
-      throw c.userError('Nenhuma fonte de livros: confira em Configurações → Downloads o Prowlarr (com Amigos Share, BJ-Share ou CapybaraBR ligados) ou a chave de um site.', 'NO_SOURCE');
+      throw c.userError(`Nenhuma fonte tem a categoria de ${KINDS[kind].label.toLowerCase()}: confira no Prowlarr se Amigos Share, BJ-Share ou CapybaraBR estão ligados.`, 'NO_SOURCE');
     }
     const wanted = list.filter((s) => source === 'all' || s.key === source);
     if (!wanted.length) throw c.userError('Essa fonte não está mais disponível.', 'NO_SOURCE');
@@ -251,7 +332,7 @@ function setupDownloads(c) {
     const runs = wanted.map(async (s) => {
       if (s.direct) {
         try {
-          const r = await s.direct.page({ name: q, page: n, sort: order, fresh });
+          const r = await s.direct.page({ name: q, page: n, sort: order, fresh, kind });
           return { ...s, paged: !r.noPaging, hasNext: r.hasNext, results: r.results };
         } catch (err) {
           // O caminho direto falhou: na primeira página, o Prowlarr ainda resolve
@@ -279,6 +360,7 @@ function setupDownloads(c) {
     const types = capybara.knownTypes();
     if (JSON.stringify(types) !== JSON.stringify(get('capybaraTypes') || {})) core.settings.set({ capybaraTypes: types });
 
+    for (const s of done) for (const r of s.results) r.kind = kind;
     let results = done.flatMap((s) => s.results).filter((r) => !isAudio(r));
     const seen = new Set();
     results = results.filter((r) => r.guid && !seen.has(r.guid) && seen.add(r.guid));
@@ -291,7 +373,7 @@ function setupDownloads(c) {
     results.sort(by);
     remember(results);
     return {
-      ok: true, query: q, page: n, sort: order, source, checkedAt: Date.now(),
+      ok: true, kind, query: q, page: n, sort: order, source, checkedAt: Date.now(),
       hasNext: done.some((s) => s.hasNext),
       results: results.map(decorate),
       sources: list.map((s) => {
@@ -312,7 +394,7 @@ function setupDownloads(c) {
     const rel = find(guid);
     const me = decorate(rel);
     const k = key(me.display.title);
-    const others = k ? [...lastResults.values()].filter((r) => r.guid !== guid && !isAudio(r)).map(decorate).filter((o) => key(o.display.title) === k).slice(0, 6) : [];
+    const others = k ? [...lastResults.values()].filter((r) => r.guid !== guid && (r.kind || 'book') === me.kind && !isAudio(r)).map(decorate).filter((o) => key(o.display.title) === k).slice(0, 6) : [];
     const w = me.owned ? c.getWork(me.owned.id) : null;
     const goal = siteList([rel.indexer], get('seedGoals')).find((s) => s.key === me.site);
     return {
@@ -331,7 +413,9 @@ function setupDownloads(c) {
   }
 
   /** Manda vários para o Transmission, um por vez. Um que falha não para os outros. */
-  async function grab(guids) {
+  async function grab(guids, target) {
+    const dest = TARGETS.includes(target) ? target : get('dlTarget');
+    if (TARGETS.includes(target) && target !== get('dlTarget')) core.settings.set({ dlTarget: target }); // a escolha vale para os próximos
     const list = [...new Set((Array.isArray(guids) ? guids : [guids]).filter((g) => typeof g === 'string'))].slice(0, 200);
     if (!list.length) throw c.userError('Nada selecionado para baixar.');
     const out = [];
@@ -339,8 +423,8 @@ function setupDownloads(c) {
       const rel = lastResults.get(guid);
       if (!rel) { out.push({ guid, error: 'Esse resultado expirou. Atualize a lista.' }); continue; }
       try {
-        const p = parseRelease(rel.title, { knownAuthor: knownAuthor(owned()) });
-        const r = await downloads.grab({ ...rel, poster: rel.poster || covers.cached(p.title, p.author), display: { title: p.title, author: p.author } });
+        const p = (rel.kind || 'book') === 'book' ? parseRelease(rel.title, { knownAuthor: knownAuthor(owned()) }) : parseIssue(rel.title);
+        const r = await downloads.grab({ ...rel, poster: rel.poster || covers.cached(p.title, p.author), display: { title: p.title, author: p.author } }, { target: dest });
         out.push({ guid, id: r.item.id, duplicate: r.duplicate, title: p.title });
       } catch (err) {
         out.push({ guid, title: rel.title, error: err?.friendly ? err.message : c.friendlyError(err), code: err?.code || '' });
@@ -351,7 +435,8 @@ function setupDownloads(c) {
         }
       }
     }
-    return { ok: true, results: out, items: out.filter((x) => x.id).map((x) => downloads.publicItem(downloads.get(x.id))), updated: list.map((g) => lastResults.get(g)).filter(Boolean).map(decorate) };
+    zimaSoon();
+    return { ok: true, target: dest, results: out, items: out.filter((x) => x.id).map((x) => downloads.publicItem(downloads.get(x.id))), updated: list.map((g) => lastResults.get(g)).filter(Boolean).map(decorate) };
   }
 
   // ── Excluir e pastas ──
@@ -438,18 +523,35 @@ function setupDownloads(c) {
   const show = () => { core.showMain?.(); core.send('dl:show'); };
 
   function register(handle) {
-    handle('dl:state', async () => { await loadSiteKeys(); return { ok: true, status: downloads.publicStatus(), items: downloads.publicList(), sources: keyInfo() }; });
+    handle('dl:state', async () => { await loadSiteKeys(); return { ok: true, status: downloads.publicStatus(), items: downloads.publicList(), sources: keyInfo(), zima: zimaStatus }; });
     handle('dl:browse', (opts) => browse(opts || {}));
     handle('dl:details', (guid) => details(String(guid)));
     handle('dl:files', (guid) => files(String(guid)));
     handle('dl:cover', async (guid) => {
       if (!get('dlCoverLookup')) return { ok: true, url: '' };
       const rel = lastResults.get(String(guid));
-      if (!rel || rel.poster) return { ok: true, url: rel?.poster || '' };
+      if (!rel || rel.poster || (rel.kind || 'book') !== 'book') return { ok: true, url: rel?.poster || '' }; // HQs e revistas não estão nas bases de livros
       const p = parseRelease(rel.title, { knownAuthor: knownAuthor(owned()) });
       return { ok: true, url: await covers.find(p.title, p.author) };
     });
-    handle('dl:grab', (guids) => grab(guids));
+    handle('dl:grab', (guids, target) => grab(guids, target));
+    handle('dl:setTarget', (id, target) => {
+      const r = downloads.setTarget(String(id), target);
+      if (!r) throw c.userError('Este download não está mais no servidor.', 'NOT_FOUND');
+      zimaSoon(0);
+      return { ok: true, item: downloads.publicItem(r) };
+    });
+    handle('dl:zima', async () => { setZima(await zima.check()); return { ok: true, zima: zimaStatus }; });
+    handle('dl:zimaRetry', (id) => { zimaRetry(id ? String(id) : ''); return { ok: true }; });
+    handle('dl:zimaFind', async () => {
+      const r = await findZima();
+      if (r.found.length === 1) { core.settings.set({ zimaInbox: r.found[0] }); setZima(await zima.check()); }
+      return { ...r, saved: r.found.length === 1 ? r.found[0] : null, zima: zimaStatus };
+    });
+    handle('dl:pickZima', async () => {
+      const r = await c.electron.dialog.showOpenDialog(core.win, { title: 'A pasta "entrada" da biblioteca do Alexandria no Zima', defaultPath: get('zimaInbox') || undefined, properties: ['openDirectory'] });
+      return { ok: true, path: r.canceled ? null : r.filePaths[0] };
+    });
     handle('dl:watch', (on) => { downloads.setWatching(!!on); return { ok: true }; });
     handle('dl:refresh', async () => { await downloads.poll(); return { ok: true }; });
     handle('dl:forget', (id) => { downloads.forget(id); return { ok: true }; });
@@ -511,6 +613,10 @@ function setupDownloads(c) {
       if ('seedGoals' in patch) core.send('dl:reset', downloads.publicList());
       if ('prowlarrUrl' in patch || 'prowlarrKey' in patch) { indexerCache = null; fromProwlarr.at = 0; fromProwlarr.keys = {}; }
     });
+    core.on('settings', (patch) => { if ('zimaInbox' in patch) zimaSoon(0); });
+    // Sem a pasta do Zima anotada: procura sozinho uma vez (pela marca da biblioteca, nos discos do servidor)
+    if (!get('zimaInbox') && get('transmissionUrl')) setTimeout(() => { findZima().then((r) => { if (r.found.length === 1 && !get('zimaInbox')) { core.settings.set({ zimaInbox: r.found[0] }); zimaSoon(0); } }).catch(() => {}); }, 8000).unref?.();
+    zimaSoon(5000);
     cleanRepairs();
     downloads.start();
     setTimeout(changed, 6000).unref?.(); // confere com o acervo o que ficou como "fora do acervo"

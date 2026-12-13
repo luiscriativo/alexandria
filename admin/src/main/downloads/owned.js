@@ -4,7 +4,7 @@
 // Depois de baixado, a importação confere de novo pelo conteúdo do arquivo.
 'use strict';
 
-const { key } = require('./release-title');
+const { key, issueKey } = require('./release-title');
 
 const MIN_PREFIX = 12; // o acervo guarda o título sem o subtítulo: só vale a partir deste tamanho
 const MIN_CUT = 22; // título cortado no site (o BJ-Share corta em ~31 letras): só com bastante texto igual
@@ -18,6 +18,7 @@ const nameTokens = (s) => key(s).split(' ').filter((w) => w.length > 2);
  */
 function indexWorks(works) {
   const byWord = new Map(); // primeira palavra do título → obras
+  const issues = new Map(); // HQs e revistas: "série número", título e nome do arquivo → obra
   const authors = new Set();
   const add = (k, entry) => { const w = k.split(' ')[0]; if (!w) return; if (!byWord.has(w)) byWord.set(w, []); byWord.get(w).push({ k, entry }); };
   for (const w of works || []) {
@@ -30,8 +31,12 @@ function indexWorks(works) {
     if (w.series && w.title && !key(w.title).startsWith(key(w.series))) titles.add(key(`${w.series} ${w.title}`));
     for (const k of titles) if (k) add(k, entry);
     for (const a of w.authors || []) if (key(a)) authors.add(key(a));
+    if (w.kind && w.kind !== 'book') {
+      const names = [w.sourceName, w.file?.name, w.title, w.series && w.number ? `${w.series} ${w.number}` : '', w.series && w.number && w.title && !key(w.title).startsWith(key(w.series)) ? `${w.series} ${w.number} ${w.title}` : ''];
+      for (const n of names) { const k = issueKey(n); if (k && k.split(' ').length >= 2 && !issues.has(k)) issues.set(k, entry); }
+    }
   }
-  return { byWord, authors, size: (works || []).length };
+  return { byWord, authors, issues, size: (works || []).length };
 }
 
 /** O texto é um autor do acervo? (para o palpite de quem é o autor no nome do torrent) */
@@ -72,4 +77,11 @@ function findOwned(parsed, index) {
   return best ? { id: best.entry.id, title: best.entry.title, formats: best.entry.formats, size: best.entry.size, exact: best.score === 3 } : null;
 }
 
-module.exports = { indexWorks, findOwned, knownAuthor };
+/** HQ ou revista: a obra do acervo com o mesmo nome (série e número), ou null. Só igualdade: "Tex 12" não é "Tex 120". */
+function findOwnedIssue(title, index) {
+  const k = issueKey(title);
+  const e = k && index?.issues?.get(k);
+  return e ? { id: e.id, title: e.title, formats: e.formats, size: e.size, exact: true } : null;
+}
+
+module.exports = { indexWorks, findOwned, findOwnedIssue, knownAuthor };

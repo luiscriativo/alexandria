@@ -278,21 +278,29 @@ function flattenCategories(cats) {
   return out;
 }
 
-// A categoria de livros do próprio site (código acima de 100000): "E-Books" no BJ-Share, "Livros"
-// no CapybaraBR, "Livros e HQs / Livros" no Amigos Share. HQs, revistas e audiolivros ficam de fora.
-const BOOK_RE = /^(e-?books?|livros?|books?)$/i;
+// As categorias do próprio site (código acima de 100000) para cada tipo de obra:
+//   livros    "E-Books" no BJ-Share, "Livros" no CapybaraBR, "Livros e HQs / Livros" no Amigos Share
+//   revistas  "Revistas" nos três
+//   HQs       "HQs" nos três e "Mangás" no Amigos Share (a categoria de HQs adultas fica de fora)
+// Audiolivros nunca entram.
+const KINDS = {
+  book: { re: /^(e-?books?|livros?|books?)$/i, std: 7020, label: 'Livros' },
+  magazine: { re: /^(revistas?|magazines?|mags?)$/i, std: 7010, label: 'Revistas' },
+  comic: { re: /^(hqs?|quadrinhos|gibis?|comics?|mang[aá]s?)$/i, std: 7030, label: 'HQs' },
+};
 
-/** Categorias de livros de um indexador. Sem uma do próprio site, vale a padrão "Books/EBook" (7020). */
-function bookCategories(indexer) {
-  const own = (indexer?.categories || []).filter((c) => c.id >= 100000 && BOOK_RE.test(String(c.name).split('/').pop().trim()));
+/** Categorias de um indexador para um tipo. Sem uma do próprio site, vale a padrão (7020, 7010 ou 7030). */
+function bookCategories(indexer, kind = 'book') {
+  const k = KINDS[kind] || KINDS.book;
+  const own = (indexer?.categories || []).filter((c) => c.id >= 100000 && k.re.test(String(c.name).split('/').pop().trim()));
   if (own.length) return own.map((c) => c.id);
-  return (indexer?.categories || []).filter((c) => c.id === 7020).map((c) => c.id);
+  return (indexer?.categories || []).filter((c) => c.id === k.std).map((c) => c.id);
 }
 
-/** Onde procurar livros: um alvo por indexador ligado que tenha categoria de livros. */
-function bookTargets(indexers) {
+/** Onde procurar: um alvo por indexador ligado que tenha categoria daquele tipo. */
+function bookTargets(indexers, kind = 'book') {
   return (indexers || []).filter((x) => x.enabled !== false)
-    .map((x) => ({ id: x.id, name: x.name, site: siteKey(x.name), categories: bookCategories(x) }))
+    .map((x) => ({ id: x.id, name: x.name, site: siteKey(x.name), categories: bookCategories(x, kind) }))
     .filter((t) => t.categories.length);
 }
 
@@ -318,4 +326,4 @@ function sameOrigin(link, configured) {
   } catch { return link; }
 }
 
-module.exports = { Prowlarr, ProwlarrError, baseUrl, cleanGuid, slimRelease, sortReleases, sameOrigin, flattenCategories, bookCategories, bookTargets, onePerSite };
+module.exports = { Prowlarr, ProwlarrError, baseUrl, cleanGuid, slimRelease, sortReleases, sameOrigin, flattenCategories, bookCategories, bookTargets, onePerSite, KINDS };

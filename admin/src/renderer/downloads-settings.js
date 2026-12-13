@@ -46,6 +46,33 @@ export function tester(label, run, describe) {
   return h('div.row.wrap', { style: { gap: '10px', padding: '10px 16px 14px' } }, b, out);
 }
 
+/** Onde fica a biblioteca do Zima, como ela está agora, e os dois jeitos de apontar a pasta. */
+function zimaRows(rerender) {
+  const z = S.dlZima || {};
+  const out = h('span.small.dl-test');
+  const paint = (st) => {
+    out.className = `small dl-test ${st.online ? 'ok' : st.configured ? 'err' : ''}`;
+    out.replaceChildren(icon(st.online ? 'check' : 'alert'), st.online ? `Ligado${st.free != null ? `, com ${formatBytes(st.free)} livres no HD da biblioteca` : ''}.` : st.reason || 'Ainda não achei a biblioteca do Zima.');
+  };
+  if (z.configured || z.reason) paint(z);
+  api.dl.zima().then((r) => { if (r?.zima) { S.dlZima = r.zima; paint(r.zima); } });
+  const find = busyButton('Procurar sozinho', { size: 'small', iconName: 'search', title: 'Procura nos discos do servidor a pasta que tem a marca da biblioteca do Alexandria' }, async () => {
+    out.className = 'small dl-test';
+    out.replaceChildren('procurando nos discos do servidor…');
+    const r = await api.dl.zimaFind();
+    if (r?.error) { out.className = 'small dl-test err'; out.replaceChildren(icon('alert'), r.error); return; }
+    if (r.saved) { S.settings = await api.settings.get(); S.dlZima = r.zima; rerender(); return; }
+    out.className = 'small dl-test err';
+    out.replaceChildren(icon('alert'), r.found.length > 1 ? `Achei ${r.found.length} bibliotecas (${r.found.join(' · ')}). Escolha a pasta "entrada" da certa.` : `Não achei nenhuma biblioteca do Alexandria nos discos de ${r.host || 'o servidor'}. O Zima está ligado? Se a pasta fica em outro lugar, escolha à mão.`);
+  });
+  const pick = button('Escolher pasta…', { size: 'small', iconName: 'folder', onClick: async () => { const r = await api.dl.pickZima(); if (r?.path && await save({ zimaInbox: r.path })) rerender(); } });
+  const forget = S.settings.zimaInbox ? button('', { size: 'small', kind: 'ghost', iconName: 'x', title: 'Esquecer esta pasta', onClick: async () => { if (await save({ zimaInbox: '' }, 'Pasta esquecida.')) { S.dlZima = null; rerender(); } } }) : null;
+  return [
+    row('Pasta de entrada da biblioteca', S.settings.zimaInbox ? h('span.mono', S.settings.zimaInbox) : 'Ainda não encontrada.', h('div.row', { style: { gap: '6px' } }, find, pick, forget)),
+    h('div', { style: { padding: '0 16px 12px' } }, out),
+  ];
+}
+
 export function settingsDownloads({ rerender }) {
   const goals = h('div.ledger');
   // As metas por site vêm do processo principal (os sites do Prowlarr que têm livros + os três conhecidos)
@@ -91,6 +118,10 @@ export function settingsDownloads({ rerender }) {
       tester('Testar', () => api.dl.testTransmission(), (r) => `Transmission ${r.version} respondeu. Baixa em "${r.dir}"${r.free != null ? `, com ${formatBytes(r.free)} livres` : ''}.${r.local ? (r.localOk ? '' : ' A pasta deste computador (abaixo) não está acessível agora.') : ' Falta dizer onde essa pasta aparece neste computador (abaixo).'}`),
       row('A pasta de download neste computador', 'Para o Admin ler o que foi baixado: o mesmo lugar em que o Transmission salva, visto daqui (uma pasta de rede).', h('div.col', { style: { gap: '6px', alignItems: 'flex-end' } }, localField, h('div.row', { style: { gap: '6px' } }, guess, pick))),
       h('div', { style: { padding: '0 16px 12px' } }, localOut)),
+
+    h('h2', 'Zima (a biblioteca do servidor)'),
+    h('p.small.muted', { style: { margin: 0 } }, 'Quando o destino de um download inclui o Zima, o Admin copia o arquivo para a pasta "entrada" da biblioteca do Alexandria de lá, e o servidor importa sozinho. O Admin acha essa pasta pela marca da biblioteca; com o Zima desligado ou o HD desmontado, a cópia espera e nada é gravado no lugar errado.'),
+    h('div.card', zimaRows(rerender)),
 
     h('h2', 'Semeio'),
     h('p.small.muted', { style: { margin: 0 } }, 'Por quantos dias você quer semear cada livro antes de excluir do servidor. É a sua meta: serve para a contagem na tela Downloads e para o aviso antes de excluir. 0 = sem meta. Nada é excluído sozinho.'),

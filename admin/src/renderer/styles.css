@@ -127,3 +127,22 @@
 .seed { text-align: right; white-space: nowrap; }
 .seed-main { font-size: 12.5px; font-weight: 600; }
 .seed-main.ok { color: var(--ok); }
+
+/* Tipos (Livros, Revistas, HQs): abas no cabeçalho; o destino na barra de baixo */
+.dl-kinds { display: inline-flex; gap: 2px; align-self: stretch; margin-left: 6px; }
+.dl-kinds button { all: unset; display: inline-flex; align-items: center; gap: 7px; padding: 0 14px; font-size: 13.5px; color: var(--text-2); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.dl-kinds button:hover { color: var(--text); }
+.dl-kinds button.active { color: var(--text); border-bottom-color: var(--signal); font-weight: 600; }
+.dl-kinds button:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.dl-kinds .icon { width: 15px; height: 15px; }
+.dl-target { flex-wrap: nowrap; }
+.dl-zima { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dl-zima.ok { color: var(--ok); }
+.dl-zima.warn { color: var(--warn); }
+.dl-zima .icon { width: 13px; height: 13px; }
+.dl-dest { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-family: var(--font-mono); letter-spacing: .04em; text-transform: uppercase; padding: 2px 6px; border-radius: 2px; border: 1px solid var(--border-strong); color: var(--text-2); white-space: nowrap; }
+.dl-dest.ok { color: var(--ok); border-color: rgba(109, 178, 122, .45); }
+.dl-dest.wait { color: var(--warn); border-color: rgba(217, 160, 74, .45); }
+.dl-dest.err { color: var(--err); border-color: rgba(224, 106, 85, .45); }
+.dl-dest .icon { width: 11px; height: 11px; stroke-width: 2.6; }
+.dl-dests { display: flex; gap: 6px; align-items: center; }

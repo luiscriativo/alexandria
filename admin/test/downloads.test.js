@@ -336,3 +336,143 @@ test('capa pela internet: guarda só o endereço, não pergunta duas vezes e nã
   fs.writeFileSync(path.join(dir, 'capas3.json'), JSON.stringify({ 'lacerda|mario magalhaes': { u: '', t: Date.now() }, 'o hobbit|tolkien': { u: 'https://x/h.jpg', t: 1 } }));
   assert.deepEqual([...new CoverFinder({ file: path.join(dir, 'capas3.json'), lookup }).map.keys()], ['o hobbit|tolkien']);
 });
+
+// ── Revistas e HQs ───────────────────────────────────────────────────────
+
+test('tipos: cada site é procurado na categoria certa de livros, revistas ou HQs (e nunca na de HQs adultas)', async () => {
+  const fake = await startFake({ dir: tmpDir('alx-dl-') });
+  try {
+    const pw = new Prowlarr(() => ({ url: fake.base, key: 'demo' }));
+    const ix = await pw.indexers();
+    const cats = (kind) => Object.fromEntries(onePerSite(bookTargets(ix, kind)).map((t) => [t.site, t.categories]));
+    assert.deepEqual(cats('book'), { amigosshare: [100058], bjshare: [100010], capybarabr: [100011] });
+    assert.deepEqual(cats('magazine'), { amigosshare: [100062], bjshare: [100009], capybarabr: [100013] });
+    assert.deepEqual(cats('comic'), { amigosshare: [100020, 100057], bjshare: [100012], capybarabr: [100010] }, 'HQs e Mangás; "HQs Adultas" fica de fora');
+    const bj = onePerSite(bookTargets(ix, 'comic')).find((t) => t.site === 'bjshare');
+    assert.deepEqual((await pw.latest({ indexerIds: [bj.id], categories: bj.categories })).map((r) => r.title).sort(), ['Tex 012 (1975) [CRG].cbr', 'Watchmen (Edição Definitiva).cbr']);
+    // Direto nos sites, com páginas
+    const cb = new Capybara(() => 'demo', { base: `${fake.base}/capy` });
+    assert.deepEqual((await cb.page({ kind: 'comic' })).results.map((r) => r.title).sort(), ['Batman #001 (2016).cbr', 'Sandman Vol. 1.cbr']);
+    assert.deepEqual((await cb.page({ kind: 'magazine' })).results.map((r) => r.title), ['Superinteressante 05-2025.pdf']);
+    assert.equal((await cb.page({ kind: 'book' })).results.length, 100, 'os livros continuam vindo');
+    const am = new Amigos(() => 'demo', { base: `${fake.base}/amigos` });
+    assert.equal((await am.page({ kind: 'comic' })).results.length, 3);
+    assert.deepEqual((await am.page({ kind: 'magazine' })).results.map((r) => r.title), ['Mundo Estranho 201.pdf']);
+  } finally { await fake.close(); }
+});
+
+test('HQs e revistas: "já tenho" pela série e número, sem confundir números parecidos', () => {
+  const { issueKey, parseIssue } = require('../src/main/downloads/release-title');
+  const { findOwnedIssue } = require('../src/main/downloads/owned');
+  assert.equal(issueKey('Tex.012_(1975)_[CRG].cbr'), 'tex 12');
+  assert.equal(issueKey('Patrulha Estelar 004 (1979) (scan Clube do Gibi).cbz'), 'patrulha estelar 4');
+  assert.deepEqual([parseIssue('Batman #001 (2016) [CRG].cbr').title, parseIssue('Batman #001 (2016) [CRG].cbr').format, parseIssue('Batman #001 (2016) [CRG].cbr').year], ['Batman #001 (2016)', 'cbr', 2016]);
+  const idx = indexWorks([
+    { id: 'a', kind: 'comic', title: 'Tex', series: 'Tex', number: '12', format: 'cbr', sourceName: 'Tex 012.cbr' },
+    { id: 'b', kind: 'magazine', title: 'Veja', series: 'Veja', number: '2912', format: 'pdf' },
+    { id: 'c', kind: 'book', title: 'Tex Willer', authors: ['G. L. Bonelli'], format: 'epub' },
+  ]);
+  assert.equal(findOwnedIssue('Tex.012_(1975)_[CRG].cbr', idx)?.id, 'a');
+  assert.equal(findOwnedIssue('Tex nº 12', idx)?.id, 'a');
+  assert.equal(findOwnedIssue('Tex 120 (1980).cbr', idx), null, 'o 120 não é o 12');
+  assert.equal(findOwnedIssue('Veja - Edição 2912 (2026)', idx)?.id, 'b');
+  assert.equal(findOwnedIssue('Tex Willer', idx), null, 'livro não entra na comparação de HQs');
+});
+
+// ── Destino: desktop, Zima ou os dois ────────────────────────────────────
+
+test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela metade e diz por que não deu', async () => {
+  const { ZimaInbox } = require('../src/main/downloads/zima');
+  const root = tmpDir('alx-zima-');
+  const lib = path.join(root, 'Alexandria');
+  const inbox = path.join(lib, 'entrada');
+  fs.mkdirSync(inbox, { recursive: true });
+  const src = path.join(root, 'baixados');
+  fs.mkdirSync(path.join(src, 'Pack'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'Livro.epub'), 'conteudo do livro');
+  fs.writeFileSync(path.join(src, 'Pack', 'a.cbr'), 'a');
+  fs.writeFileSync(path.join(src, 'Pack', 'b.cbr'), 'bb');
+  let dir = '';
+  const z = new ZimaInbox(() => dir, { timeoutMs: 1500 });
+  assert.deepEqual([(await z.check()).configured, (await z.check()).online], [false, false], 'sem pasta anotada');
+  dir = path.join(root, 'nao-existe', 'entrada');
+  assert.match((await z.check()).reason, /não respondeu|não existe mais/);
+  dir = inbox;
+  // A pasta existe, mas sem a marca: é o HD desmontado. Nada é gravado.
+  const noMark = await z.check();
+  assert.equal(noMark.online, false);
+  assert.match(noMark.reason, /marca da biblioteca/);
+  await assert.rejects(() => z.deliver(path.join(src, 'Livro.epub'), { id: 'd1' }), /marca da biblioteca/);
+  assert.deepEqual(fs.readdirSync(inbox), []);
+  // Com a marca: liga
+  fs.writeFileSync(path.join(lib, '.alexandria-volume'), '{}');
+  const ok = await z.check();
+  assert.equal(ok.online, true);
+  assert.ok(ok.free === null || ok.free > 0);
+  assert.deepEqual(await z.deliver(path.join(src, 'Livro.epub'), { id: 'd1' }), { name: 'Livro.epub', already: false });
+  assert.equal(fs.readFileSync(path.join(inbox, 'Livro.epub'), 'utf8'), 'conteudo do livro');
+  assert.equal(fs.readFileSync(path.join(src, 'Livro.epub'), 'utf8'), 'conteudo do livro', 'o original fica onde está (continua semeando)');
+  assert.deepEqual(fs.readdirSync(path.join(lib, '.tmp')), [], 'a pasta de trabalho some');
+  // De novo o mesmo: já está lá
+  assert.equal((await z.deliver(path.join(src, 'Livro.epub'), { id: 'd1' })).already, true);
+  // Outro arquivo com o mesmo nome e outro tamanho: não sobrescreve
+  fs.writeFileSync(path.join(inbox, 'Livro.epub'), 'outro');
+  assert.equal((await z.deliver(path.join(src, 'Livro.epub'), { id: 'd1' })).name, 'Livro (2).epub');
+  assert.equal(fs.readFileSync(path.join(inbox, 'Livro.epub'), 'utf8'), 'outro');
+  // Uma pasta inteira
+  assert.equal((await z.deliver(path.join(src, 'Pack'), { id: 'd2' })).name, 'Pack');
+  assert.deepEqual(fs.readdirSync(path.join(inbox, 'Pack')).sort(), ['a.cbr', 'b.cbr']);
+  await assert.rejects(() => z.deliver(path.join(src, 'sumiu.epub'), { id: 'd3' }), /não está acessível/);
+  // Procurar pela marca (como nos discos compartilhados do servidor)
+  assert.deepEqual(await z.find('x', []), []);
+});
+
+test('destino: só Zima não passa pela importação; mudar o destino depois; excluir avisa se ainda não foi para o Zima', async () => {
+  const s = await setup({ upload: () => ({ state: 'none', works: 0 }) });
+  try {
+    const rel = await s.first();
+    const { item } = await s.downloads.grab(rel, { target: 'zima' });
+    assert.deepEqual([item.target, item.zima.state], ['zima', 'pending']);
+    assert.deepEqual(s.downloads.zimaPending(), [], 'ainda baixando: nada para copiar');
+    await sleep(250);
+    await s.downloads.poll();
+    assert.equal(item.state, 'downloaded');
+    s.downloads.skipImport(item.id);
+    assert.equal(item.state, 'sent', 'vai direto para "semeando", sem importação');
+    assert.deepEqual(s.downloads.zimaPending().map((r) => r.id), [item.id]);
+    // Ainda não foi para o Zima: excluir avisa
+    [...s.fake.state.torrents.values()][0].seeders = 5;
+    s.fake.state.seedBoost = 8 * 86400;
+    const before = await s.downloads.removeCheck(item.id);
+    assert.deepEqual([before.level, before.saved], ['notSaved', 'zima']);
+    s.downloads.zimaSet(item.id, { state: 'copying' });
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'blocked', 'copiando agora: espera');
+    s.downloads.zimaSet(item.id, { state: 'done', name: 'x.epub' });
+    assert.deepEqual(s.downloads.zimaPending(), []);
+    assert.equal((await s.downloads.removeCheck(item.id)).level, 'ok', 'já está no Zima e cumpriu a meta');
+    // Acrescentar o desktop depois: volta para a importação daqui
+    const ready = [];
+    s.downloads.on('ready', (r) => ready.push(r.id));
+    s.downloads.setTarget(item.id, 'both');
+    assert.deepEqual([item.target, item.state, item.zima.state], ['both', 'downloaded', 'done']);
+    assert.deepEqual(ready, [item.id]);
+    // Outro, só desktop: "Enviar ao Zima" cria a entrega; tirar o Zima desfaz
+    const other = (await s.downloads.grab(await s.first('bjshare'))).item;
+    assert.deepEqual([other.target, other.zima], ['desktop', null]);
+    await sleep(250);
+    await s.downloads.poll();
+    s.downloads.setTarget(other.id, 'both');
+    assert.equal(other.zima.state, 'pending');
+    s.downloads.zimaSet(other.id, { state: 'error', error: 'Não cabe no HD da biblioteca do Zima' });
+    assert.deepEqual(s.downloads.zimaPending().map((r) => r.id), [other.id], 'com erro continua na lista de quem falta');
+    s.downloads.setTarget(other.id, 'desktop');
+    assert.deepEqual([other.target, other.zima], ['desktop', null]);
+    // Um download antigo, sem destino gravado, é do desktop
+    s.downloads.save();
+    const raw = JSON.parse(fs.readFileSync(path.join(s.dir, 'downloads.json'), 'utf8'));
+    for (const r of raw.items) delete r.target;
+    fs.writeFileSync(path.join(s.dir, 'downloads.json'), JSON.stringify(raw));
+    const again = new Downloads({ dir: s.dir, transmission: s.tr, prowlarr: s.pw, getSettings: () => ({ localDir: s.local }), uploadState: () => ({ state: 'none', works: 0 }) });
+    assert.ok(again.list().every((r) => r.target === 'desktop'));
+  } finally { await s.close(); }
+});

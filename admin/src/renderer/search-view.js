@@ -7,13 +7,17 @@ import { coverEl } from './shared/widgets.js';
 import { S, api, go, imageUrl, FORMAT_NAME } from './state.js';
 import { needsSetup } from './downloads-view.js';
 
-const FORMAT_CHIPS = [['', 'Todos'], ['epub', 'EPUB'], ['pdf', 'PDF'], ['mobi', 'MOBI'], ['other', 'Outros']];
+const KINDS = [['book', 'Livros', 'book'], ['magazine', 'Revistas', 'newspaper'], ['comic', 'HQs', 'comic']];
+const KIND_NOUN = { book: ['livro', 'livros'], magazine: ['revista', 'revistas'], comic: ['HQ', 'HQs'] };
+const FORMATS_OF = { book: ['epub', 'pdf', 'mobi'], magazine: ['pdf', 'cbr', 'cbz'], comic: ['cbr', 'cbz', 'pdf'] };
+const formatChips = (kind) => [['', 'Todos'], ...FORMATS_OF[kind].map((f) => [f, f.toUpperCase()]), ['other', 'Outros']];
+const TARGETS = [['desktop', 'Desktop', 'Entra na importação deste Admin e vai para o canal'], ['zima', 'Zima', 'É copiado para a biblioteca do Zima (o HD de lá)'], ['both', 'Os dois', 'Importa aqui e também copia para o Zima']];
 const SORT_LABEL = { date: 'Mais recentes', seeders: 'Mais semeados', size: 'Maiores', name: 'Título (A–Z)' };
 const LIVE = ['downloading', 'downloaded', 'importing', 'uploading', 'sent'];
 const found = new Map(); // guid → capa achada na internet ('' = não achou)
 
 /** O estado da busca fica guardado: sair e voltar para a tela não perde a página nem os marcados. */
-const Q = S.search = S.search || { query: '', page: 1, source: 'all', sort: '', format: '', loading: false, error: null, data: null, picked: new Map(), open: null, details: null, seq: 0 };
+const Q = S.search = S.search || { kind: 'book', query: '', page: 1, source: 'all', sort: '', format: '', loading: false, error: null, data: null, picked: new Map(), open: null, details: null, seq: 0 };
 
 let repaint = () => {};
 /** O app (app.js) diz como redesenhar a tela e a ficha. */
@@ -35,7 +39,7 @@ async function load({ fresh = false, keepScroll = false } = {}) {
   Q.loading = true;
   Q.error = null;
   repaint({ keepTop: keepScroll });
-  const r = await api.dl.browse({ query: Q.query, page: Q.page, source: Q.source, sort: Q.sort, fresh });
+  const r = await api.dl.browse({ kind: Q.kind, query: Q.query, page: Q.page, source: Q.source, sort: Q.sort, fresh });
   if (seq !== Q.seq) return; // chegou a resposta de um pedido antigo
   Q.loading = false;
   if (r?.error) { Q.error = r.error; Q.errorCode = r.code || ''; } else { Q.data = r; Q.sort = r.sort; }
@@ -70,6 +74,26 @@ export function onDownloadChange(item, removedId) {
   return changed;
 }
 
+// ── Para onde vai o que baixar ──
+
+const target = () => S.settings?.dlTarget || 'desktop';
+const zimaOff = () => S.dlZima && S.dlZima.configured && S.dlZima.online === false;
+
+/** "Enviar para: Desktop · Zima · Os dois", com o estado do Zima ao lado. A escolha vale para os próximos. */
+function targetPicker() {
+  const cur = target();
+  const z = S.dlZima;
+  const needs = cur !== 'desktop';
+  const note = !needs ? null
+    : !z?.configured ? h('span.small.dl-zima.warn', icon('alert'), 'Falta dizer onde fica o Zima', button('Configurar', { size: 'small', kind: 'ghost', onClick: () => go('settings', { section: 'downloads' }) }))
+      : z.online === false ? h('span.small.dl-zima.warn', { title: z.reason }, icon('wifi-off'), 'Zima desligado: baixa agora e copia quando ele voltar')
+        : z.online ? h('span.small.dl-zima.ok', icon('check'), `Zima ligado${z.free != null ? ` · ${formatBytes(z.free)} livres` : ''}`) : null;
+  return h('div.row.dl-target', { style: { gap: '8px' } },
+    h('span.small.muted', 'Enviar para'),
+    h('div.segmented', TARGETS.map(([v, label, tip]) => h(`button${cur === v ? '.active' : ''}`, { title: tip, onclick: async () => { if (cur === v) return; const r = await api.settings.set({ dlTarget: v }); if (!r?.error) S.settings = r.settings; api.dl.zima(); repaint({ keepTop: true }); } }, label))),
+    note);
+}
+
 // ── Marcar e baixar ──────────────────────────────────────────────────────
 
 async function toggle(r) {
@@ -89,7 +113,7 @@ async function toggle(r) {
 
 async function grab(list) {
   const guids = list.map((r) => r.guid);
-  const r = await api.dl.grab(guids);
+  const r = await api.dl.grab(guids, target());
   if (r?.error) { toast('error', r.error); return; }
   patchResults(r.updated);
   for (const x of r.items || []) { const i = S.downloads.findIndex((d) => d.id === x.id); if (i >= 0) S.downloads[i] = x; else S.downloads.unshift(x); }
@@ -97,7 +121,8 @@ async function grab(list) {
   const failed = r.results.filter((x) => x.error);
   const skipped = r.results.filter((x) => x.skipped).length;
   for (const x of ok) Q.picked.delete(x.guid);
-  if (ok.length) toast(failed.length ? 'warn' : 'success', `${plural(ok.length, 'livro foi', 'livros foram')} para o Transmission.${failed.length ? ` ${plural(failed.length, 'não foi', 'não foram')}: ${failed[0].error}` : ''}${skipped ? ` ${plural(skipped, 'ficou marcado', 'ficaram marcados')} para tentar de novo.` : ''}`, { action: { label: 'Ver downloads', run: () => go('downloads') }, timeout: failed.length ? 15000 : 7000 });
+  const where = { desktop: 'Depois de baixar, entram na importação daqui.', zima: zimaOff() ? 'O Zima está desligado: a cópia para lá fica esperando ele voltar.' : 'Depois de baixar, são copiados para o Zima.', both: zimaOff() ? 'Entram na importação daqui; a cópia para o Zima espera ele voltar.' : 'Entram na importação daqui e são copiados para o Zima.' }[r.target || 'desktop'];
+  if (ok.length) toast(failed.length ? 'warn' : 'success', `${plural(ok.length, 'item foi', 'itens foram')} para o Transmission. ${where}${failed.length ? ` ${plural(failed.length, 'não foi', 'não foram')}: ${failed[0].error}` : ''}${skipped ? ` ${plural(skipped, 'ficou marcado', 'ficaram marcados')} para tentar de novo.` : ''}`, { action: { label: 'Ver downloads', run: () => go('downloads') }, timeout: failed.length ? 15000 : 7000 });
   else toast('error', failed[0]?.error || 'Nada foi para o Transmission.', { timeout: 15000 });
   repaint({ keepTop: true });
 }
@@ -154,7 +179,7 @@ function tileEl(r) {
     onkeydown: (e) => { if (e.key === ' ') { e.preventDefault(); toggle(r); } else if (e.key === 'Enter') { e.preventDefault(); openDetails(r.guid); } },
   },
   h('div.cover-wrap', { style: { position: 'relative' } },
-    coverEl({ kind: 'book', title: d.title || r.title }, r.poster || null),
+    coverEl({ kind: r.kind || 'book', title: d.title || r.title }, r.poster || null),
     r.format ? h('span.cover-badge', fmtName(r.format)) : null,
     live ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
     h('div.dl-status', statusBadges(r)),
@@ -208,7 +233,7 @@ export function searchInspector() {
   return h('div.panel-body.dl-ficha',
     h('div.row', h('span.label', 'Detalhes'), h('span.spacer'), button('', { size: 'small', kind: 'ghost', iconName: 'x', title: 'Fechar (Esc)', onClick: closeDetails })),
     h('div.dl-ficha-top',
-      coverEl({ kind: 'book', title: d.title || r.title }, r.poster || null, { lazy: false }),
+      coverEl({ kind: r.kind || 'book', title: d.title || r.title }, r.poster || null, { lazy: false }),
       h('div', { style: { minWidth: 0 } },
         h('h2.dl-ficha-title', d.title || r.title),
         d.author ? h('div.muted', d.author) : null,
@@ -216,9 +241,11 @@ export function searchInspector() {
         r.posterFound ? h('div.small.faint', { style: { marginTop: '8px' } }, 'Capa achada na internet pelo título: pode não ser a desta edição.') : null)),
     live
       ? button('Ver nos downloads', { kind: 'primary', iconName: 'download', onClick: () => go('downloads') })
-      : h('div.row', { style: { gap: '8px' } },
-        busyButton('Baixar agora', { kind: 'primary', iconName: 'download' }, () => grab([r])),
-        button(on ? 'Desmarcar' : 'Marcar', { iconName: on ? 'x' : 'check', onClick: () => toggle(r) })),
+      : h('div.col', { style: { gap: '6px' } },
+        h('div.row', { style: { gap: '8px' } },
+          busyButton('Baixar agora', { kind: 'primary', iconName: 'download' }, () => grab([r])),
+          button(on ? 'Desmarcar' : 'Marcar', { iconName: on ? 'x' : 'check', onClick: () => toggle(r) })),
+        h('div.small.faint', `Vai para: ${TARGETS.find(([v]) => v === target())[1].toLowerCase()} (a escolha fica na barra de baixo).`)),
     h('dl.kv', [
       ['Fonte', r.siteName],
       ['Enviando', r.seeders != null ? `${r.seeders}${r.leechers ? ` · ${r.leechers} baixando` : ''}` : '—'],
@@ -271,7 +298,7 @@ export function searchView() {
 
   const d = Q.data;
   const all = d?.results || [];
-  const byFormat = (r) => !Q.format || (Q.format === 'other' ? !['epub', 'pdf', 'mobi'].includes(r.format) : r.format === Q.format);
+  const byFormat = (r) => !Q.format || (Q.format === 'other' ? !FORMATS_OF[Q.kind].includes(r.format) : r.format === Q.format);
   const visible = all.filter((r) => byFormat(r) && !(hide && r.owned && !Q.picked.has(r.guid)));
   const hidden = all.filter((r) => byFormat(r)).length - visible.length;
 
@@ -282,26 +309,31 @@ export function searchView() {
   const failing = (d?.sources || []).filter((s) => s.error && (Q.source === 'all' || s.key === Q.source));
   const sortSel = h('select.facet', { 'aria-label': 'Ordenar', onchange: (e) => { Q.sort = e.target.value; Q.page = 1; load(); } }, Object.entries(SORT_LABEL).map(([v, label]) => h('option', { value: v, selected: (Q.sort || d?.sort) === v }, label)));
 
+  // Livros, Revistas e HQs: cada um é uma categoria nos sites; trocar guarda o que estava marcado
+  const kindTabs = h('div.dl-kinds', { role: 'tablist', 'aria-label': 'Tipo de obra' }, KINDS.map(([v, label, ic]) => h(`button${Q.kind === v ? '.active' : ''}`, {
+    role: 'tab', 'aria-selected': String(Q.kind === v),
+    onclick: () => { if (Q.kind === v) return; Q.kind = v; Q.page = 1; Q.source = 'all'; Q.format = ''; Q.sort = ''; Q.open = null; Q.data = null; load(); },
+  }, icon(ic), label)));
   const filters = h('div.row.wrap', { style: { gap: '6px' } },
     srcChip('all', 'Todas'), ...(d?.sources || []).map((s) => srcChip(s.key, s.name, s)),
     h('span.spacer'),
     hideCheck,
-    h('div.segmented', FORMAT_CHIPS.map(([v, label]) => h(`button${Q.format === v ? '.active' : ''}`, { onclick: () => { Q.format = v; repaint({ keepTop: true }); } }, label))),
+    h('div.segmented', formatChips(Q.kind).map(([v, label]) => h(`button${Q.format === v ? '.active' : ''}`, { onclick: () => { Q.format = v; repaint({ keepTop: true }); } }, label))),
     sortSel);
 
   let content;
   if (Q.loading && !d) content = skeleton();
   else if (Q.error && !d) {
     content = Q.errorCode === 'NO_SOURCE'
-      ? emptyState('search', 'Nenhuma fonte de livros', Q.error, button('Configurar', { kind: 'primary', iconName: 'settings', onClick: () => go('settings', { section: 'downloads' }) }))
+      ? emptyState('search', `Nenhuma fonte de ${KIND_NOUN[Q.kind][1]}`, Q.error, button('Configurar', { kind: 'primary', iconName: 'settings', onClick: () => go('settings', { section: 'downloads' }) }))
       : emptyState('wifi-off', 'Não consegui buscar', Q.error, button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => load({ fresh: true }) }));
   } else if (!visible.length) {
     const answered = (d?.sources || []).filter((s) => !s.error && (Q.source === 'all' || s.key === Q.source)).length;
     content = hidden
-      ? emptyState('check-circle', 'Você já tem todos desta página', `${plural(hidden, 'livro desta página já está', 'livros desta página já estão')} no acervo e ${hidden === 1 ? 'ficou escondido' : 'ficaram escondidos'}.`, button('Mostrar os que já tenho', { onClick: async () => { const r = await api.settings.set({ dlHideOwned: false }); if (!r?.error) S.settings = r.settings; repaint(); } }), d?.hasNext ? button('Próxima página', { kind: 'primary', iconName: 'chevron-right', onClick: () => goPage(Q.page + 1) }) : null)
+      ? emptyState('check-circle', 'Você já tem todos desta página', `${plural(hidden, 'item desta página já está', 'itens desta página já estão')} no acervo e ${hidden === 1 ? 'ficou escondido' : 'ficaram escondidos'}.`, button('Mostrar os que já tenho', { onClick: async () => { const r = await api.settings.set({ dlHideOwned: false }); if (!r?.error) S.settings = r.settings; repaint(); } }), d?.hasNext ? button('Próxima página', { kind: 'primary', iconName: 'chevron-right', onClick: () => goPage(Q.page + 1) }) : null)
       : Q.query
         ? emptyState('search', `Nada encontrado para “${Q.query}”`, `${answered ? `${plural(answered, 'fonte respondeu', 'fontes responderam')} e nenhuma tem` : 'Nenhuma fonte respondeu com'} esse título ou autor${Q.format ? ' neste formato' : ''}. Tente o sobrenome do autor ou uma palavra só do título.`, button('Limpar a busca e ver as novidades', { onClick: () => { input.value = ''; setQuery(''); } }))
-        : emptyState('search', Q.page > 1 ? 'Não há mais páginas' : 'Nada por aqui agora', Q.format ? 'Nenhum livro neste formato nesta página.' : 'As fontes não devolveram livros.', Q.page > 1 ? button('Voltar para a primeira página', { onClick: () => goPage(1) }) : button('Atualizar', { iconName: 'refresh', onClick: () => load({ fresh: true }) }));
+        : emptyState('search', Q.page > 1 ? 'Não há mais páginas' : 'Nada por aqui agora', Q.format ? 'Nada neste formato nesta página.' : `As fontes não devolveram ${KIND_NOUN[Q.kind][1]}.`, Q.page > 1 ? button('Voltar para a primeira página', { onClick: () => goPage(1) }) : button('Atualizar', { iconName: 'refresh', onClick: () => load({ fresh: true }) }));
   } else {
     const grid = h('div.book-grid.tiles.dl-grid', visible.map(tileEl));
     content = grid;
@@ -309,7 +341,7 @@ export function searchView() {
   }
 
   const line = d ? h('div.row.small.faint', { style: { gap: '10px' } },
-    h('span', `${plural(visible.length, 'livro', 'livros')}${Q.query ? ` para “${Q.query}”` : ' · novidades'}${Q.page > 1 ? ` · página ${Q.page}` : ''}`),
+    h('span', `${plural(visible.length, ...KIND_NOUN[Q.kind])}${Q.query ? ` para “${Q.query}”` : ' · novidades'}${Q.page > 1 ? ` · página ${Q.page}` : ''}`),
     hidden ? h('span', `· ${plural(hidden, 'escondido por já estar', 'escondidos por já estarem')} no acervo`) : null,
     Q.loading ? h('span.row', { style: { gap: '6px' } }, icon('loader', 'spin'), 'atualizando…') : null) : null;
 
@@ -325,15 +357,19 @@ export function searchView() {
   const ownedN = picked.filter((r) => r.owned).length;
   const free = S.dlStatus?.freeSpace;
   const noRoom = free != null && bytes > free;
-  const foot = picked.length ? h('div.a-foot.dl-foot',
-    h('b', plural(picked.length, 'selecionado', 'selecionados')),
-    h('span.small.muted', [formatBytes(bytes), ownedN ? `${ownedN} já no acervo` : '', free != null ? `livre no servidor: ${formatBytes(free)}` : ''].filter(Boolean).join(' · ')),
-    noRoom ? h('span.badge.err', icon('alert'), 'Não cabe no servidor') : null,
-    button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { Q.picked.clear(); repaint({ keepTop: true }); } }),
+  // A barra existe sempre: o destino fica à vista antes de marcar, colado ao botão de baixar
+  const foot = h('div.a-foot.dl-foot',
+    picked.length ? [
+      h('b', plural(picked.length, 'selecionado', 'selecionados')),
+      h('span.small.muted', [formatBytes(bytes), ownedN ? `${ownedN} já no acervo` : '', free != null ? `livre no servidor: ${formatBytes(free)}` : ''].filter(Boolean).join(' · ')),
+      noRoom ? h('span.badge.err', icon('alert'), 'Não cabe no servidor') : null,
+      button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { Q.picked.clear(); repaint({ keepTop: true }); } }),
+    ] : h('span.small.muted', 'Clique nas capas para marcar o que quer baixar.'),
     h('span.spacer'),
-    busyButton(`Baixar ${plural(picked.length, 'selecionado', 'selecionados')}`, { kind: 'primary', iconName: 'download', disabled: noRoom }, () => grab(picked))) : null;
+    targetPicker(),
+    busyButton(picked.length ? `Baixar ${plural(picked.length, 'selecionado', 'selecionados')}` : 'Baixar', { kind: 'primary', iconName: 'download', disabled: noRoom || !picked.length }, () => grab(picked)));
 
-  return { actions, body, foot };
+  return { chips: [kindTabs], actions, body, foot };
 }
 
 /** Esc fecha a ficha; "/" leva ao campo de busca. */

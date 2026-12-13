@@ -113,6 +113,10 @@ const CAPY = [
   ['Mãe sem Manual - Rita Lisauskas [2025] [AUDIOBOOK]', 'Mãe sem Manual', 'Rita Lisauskas', 141, 2, 'MP3'],
 ];
 
+// HQs e revistas: [nome do torrent, MB, enviando, site]
+const COMICS = [['Tex 012 (1975) [CRG].cbr', 38, 14, 'bj'], ['Batman #001 (2016).cbr', 62, 9, 'capy'], ['Turma da Mônica Jovem 45.cbz', 71, 6, 'amigos'], ['Patrulha Estelar 004 (1979) (scan Clube do Gibi).cbz', 29, 5, 'amigos'], ['Watchmen (Edição Definitiva).cbr', 410, 30, 'bj'], ['Sandman Vol. 1.cbr', 340, 12, 'capy'], ['One Piece Vol. 98.cbz', 95, 22, 'amigos']];
+const MAGS = [['Veja - Edição 2912 (2026).pdf', 48, 20, 'bj'], ['Superinteressante 05-2025.pdf', 61, 11, 'capy'], ['Mundo Estranho 201.pdf', 33, 4, 'amigos'], ['National Geographic Brasil 290.pdf', 74, 9, 'bj']];
+
 /**
  * @param {object} o
  * @param {number} [o.port]       0 = qualquer porta livre
@@ -130,17 +134,27 @@ function startFake({ port = 0, dir, speedMs = 6000, amigosTotal = 260, capyTotal
   const amigos = many(AMIGOS, amigosTotal, (i) => [`Autor Amigo ${i} - Livro do Amigos ${i}.epub`, `Livro do Amigos ${i}`, `Autor Amigo ${i}`, 1 + (i % 9), 1 + (i % 12), '']).map((x, i) => ({ id: 77000 - i, name: x[0], title: x[1], author: x[2], size: Math.round(x[3] * 1048576), seeders: x[4], poster: x[5], site: 'amigos' }));
   const bj = BJ.map((x, i) => ({ id: 824000 - i, name: x[0], title: x[1], author: x[2], size: Math.round(x[3] * 1048576), seeders: x[4], site: 'bj' }));
   const capy = many(CAPY, capyTotal, (i) => [`Livro do Capybara ${i} - Autor Capy ${i} [20${10 + (i % 15)}]`, `Livro do Capybara ${i}`, `Autor Capy ${i}`, 1 + (i % 7), 2 + (i % 20), i % 4 === 0 ? 'PDF' : 'EPUB']).map((x, i) => ({ id: 107000 - i, name: x[0], title: x[1], author: x[2], size: Math.round(x[3] * 1048576), seeders: x[4], type: x[5], site: 'capy' }));
-  const all = [...amigos, ...bj, ...capy];
-  const fileName = (b) => (/\.(epub|pdf|mobi)$/i.test(b.name) ? b.name.replace(/\.(pdf|mobi)$/i, '.epub') : `${b.name}.epub`).replace(/[<>:"/\\|?*]/g, '_');
+  // Outras categorias: cada item tem o tipo e o site
+  const extra = [...COMICS.map((x, i) => ({ id: 500000 - i, name: x[0], title: x[0], author: '', size: x[1] * 1048576, seeders: x[2], site: x[3], kind: 'comic', type: /\.pdf$/i.test(x[0]) ? 'PDF' : 'CBR' })),
+    ...MAGS.map((x, i) => ({ id: 600000 - i, name: x[0], title: x[0], author: '', size: x[1] * 1048576, seeders: x[2], site: x[3], kind: 'magazine', type: 'PDF' }))];
+  // A biblioteca do Zima de mentira, ao lado da pasta de download (com a marca, a entrada e a .tmp)
+  const zimaLib = path.join(path.dirname(dir), 'zima-biblioteca');
+  fs.mkdirSync(path.join(zimaLib, 'entrada'), { recursive: true });
+  fs.mkdirSync(path.join(zimaLib, '.tmp'), { recursive: true });
+  if (!fs.existsSync(path.join(zimaLib, '.alexandria-volume'))) fs.writeFileSync(path.join(zimaLib, '.alexandria-volume'), JSON.stringify({ id: 'fake' }));
+  const KIND_OF_CAT = { 100058: 'book', 100010: 'book', 100011: 'book', 100020: 'comic', 100057: 'comic', 100012: 'comic', 100062: 'magazine', 100009: 'magazine', 100013: 'magazine' };
+  const all = [...amigos, ...bj, ...capy, ...extra];
+  // Tudo "baixa" como EPUB de verdade (é o que a importação consegue ler aqui); HQs e revistas trocam a extensão
+  const fileName = (b) => (/\.(epub|pdf|mobi|cbr|cbz)$/i.test(b.name) ? b.name.replace(/\.(pdf|mobi|cbr|cbz)$/i, '.epub') : `${b.name}.epub`).replace(/[<>:"/\\|?*]/g, '_');
   const torrentOf = (b) => makeTorrent({ name: fileName(b), length: b.size, tracker: { amigos: 'tracker.amigos-share.club', bj: 'tracker.bj-share.info', capy: 'tracker.capybarabr.com' }[b.site], title: b.title, author: b.author });
   const date = (i) => new Date(Date.now() - i * 5400000).toISOString();
   const match = (b, q) => !q || `${b.name} ${b.title} ${b.author}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().includes(q.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase());
 
   const INDEXERS = [
-    { id: 4, name: 'Amigos Share Club', definitionName: 'amigosshare', fields: [{ name: 'apikey', type: 'password', value: 'demo' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100058, name: 'Livros e HQs / Livros', subCategories: [] }, { id: 100020, name: 'Livros e HQs / HQs', subCategories: [] }, { id: 100056, name: 'Livros e HQs / Audiolivros', subCategories: [] }] } },
-    { id: 1, name: 'BJ-Share', definitionName: 'bjshare', fields: [{ name: 'cookie', type: 'textbox', value: 'COOKIE-SECRETO' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100010, name: 'E-Books', subCategories: [] }, { id: 100012, name: 'HQs', subCategories: [] }] } },
+    { id: 4, name: 'Amigos Share Club', definitionName: 'amigosshare', fields: [{ name: 'apikey', type: 'password', value: 'demo' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100058, name: 'Livros e HQs / Livros', subCategories: [] }, { id: 100020, name: 'Livros e HQs / HQs', subCategories: [] }, { id: 100062, name: 'Livros e HQs / Revistas', subCategories: [] }, { id: 100057, name: 'Livros e HQs / Mangás', subCategories: [] }, { id: 100056, name: 'Livros e HQs / Audiolivros', subCategories: [] }] } },
+    { id: 1, name: 'BJ-Share', definitionName: 'bjshare', fields: [{ name: 'cookie', type: 'textbox', value: 'COOKIE-SECRETO' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100010, name: 'E-Books', subCategories: [] }, { id: 100012, name: 'HQs', subCategories: [] }, { id: 100009, name: 'Revistas', subCategories: [] }, { id: 100023, name: 'HQs Adultas', subCategories: [] }] } },
     { id: 2, name: 'BJ-Share (tags)', enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 100010, name: 'E-Books', subCategories: [] }] } },
-    { id: 3, name: 'CapybaraBR (API)', definitionName: 'capybarabr', fields: [{ name: 'apikey', type: 'textbox', value: 'demo' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100011, name: 'Livros', subCategories: [] }, { id: 100010, name: 'HQs', subCategories: [] }] } },
+    { id: 3, name: 'CapybaraBR (API)', definitionName: 'capybarabr', fields: [{ name: 'apikey', type: 'textbox', value: 'demo' }], enable: true, protocol: 'torrent', privacy: 'private', capabilities: { categories: [{ id: 7000, name: 'Books', subCategories: [{ id: 7020, name: 'Books/EBook' }] }, { id: 100011, name: 'Livros', subCategories: [] }, { id: 100010, name: 'HQs', subCategories: [] }, { id: 100013, name: 'Revistas', subCategories: [] }] } },
   ];
   const bySite = { 4: amigos, 1: bj, 2: bj, 3: capy };
   const siteName = { 4: 'Amigos Share Club', 1: 'BJ-Share', 2: 'BJ-Share (tags)', 3: 'CapybaraBR (API)' };
@@ -223,7 +237,13 @@ function startFake({ port = 0, dir, speedMs = 6000, amigosTotal = 260, capyTotal
           const id = Number(u.searchParams.get('indexerIds'));
           const q = u.searchParams.get('query') || '';
           if (Number(u.searchParams.get('offset')) > 0 || state.down.has(String(id))) { json(res, 200, []); return; } // o Prowlarr de verdade não pagina
-          const list = (bySite[id] || []).filter((b) => match(b, q)).slice(0, id === 1 || id === 2 ? 52 : 100);
+          const cats = u.searchParams.getAll('categories').map(Number);
+          // No BJ-Share 100010 é E-Books; no CapybaraBR o mesmo código é HQs
+          const kind = id === 3 ? ({ 100011: 'book', 100010: 'comic', 100013: 'magazine' }[cats[0]] || 'book') : (KIND_OF_CAT[cats[0]] || 'book');
+          state.lastCats = cats;
+          const siteOf = { 4: 'amigos', 1: 'bj', 2: 'bj', 3: 'capy' }[id];
+          const pool = kind === 'book' ? (bySite[id] || []) : extra.filter((b) => b.kind === kind && b.site === siteOf);
+          const list = pool.filter((b) => match(b, q)).slice(0, id === 1 || id === 2 ? 52 : 100);
           json(res, 200, list.map((b, i) => ({
             guid: b.site === 'capy' ? `https://capybarabr.com/torrent/download/${b.id}.SEGREDO` : b.site === 'bj' ? `https://bj-share.info/torrents.php?action=download&id=${b.id}&source=browse` : `https://amigos-share.club/api/v1/torrents/${b.id}/download/354?signature=SEGREDO`,
             indexerId: id, indexer: siteName[id], title: b.name, size: b.size, seeders: b.seeders, leechers: 0, grabs: 3, files: 1, publishDate: date(i), protocol: 'torrent',
@@ -246,26 +266,31 @@ function startFake({ port = 0, dir, speedMs = 6000, amigosTotal = 260, capyTotal
         if (state.down.has('capy')) { json(res, 500, {}); return; }
         const per = Number(u.searchParams.get('perPage')) || 25; const page = Number(u.searchParams.get('page')) || 1; const q = u.searchParams.get('name') || '';
         const types = u.searchParams.getAll('types[]').map(Number);
-        const TYPE = { EPUB: 21, PDF: 22, MP3: 30 };
-        const list = capy.filter((b) => match(b, q) && (!types.length || types.includes(TYPE[b.type])));
+        const cat = Number(u.searchParams.get('categories[]')) || 11;
+        const TYPE = { EPUB: 21, PDF: 22, MP3: 30, CBR: 23 };
+        const pool = cat === 11 ? capy : extra.filter((b) => b.site === 'capy' && b.kind === (cat === 10 ? 'comic' : 'magazine'));
+        const list = pool.filter((b) => match(b, q) && (!types.length || types.includes(TYPE[b.type])));
         const slice = list.slice((page - 1) * per, page * per);
-        json(res, 200, { data: slice.map((b) => ({ type: 'torrent', id: String(b.id), attributes: { name: b.name, size: b.size, seeders: b.seeders, leechers: 0, times_completed: 9, num_file: 1, created_at: date(capy.indexOf(b)).replace(/\.\d+Z$/, '.000000Z'), freeleech: '100%', type: b.type, type_id: TYPE[b.type], category_id: 11, internal: 0, meta: { poster: 'https://via.placeholder.com/90x135' }, description: '', download_link: `https://capybarabr.com/torrent/download/${b.id}.SEGREDO`, details_link: `https://capybarabr.com/torrents/${b.id}` } })), links: { next: page * per < list.length ? `x?page=${page + 1}` : null }, meta: { current_page: page } });
+        json(res, 200, { data: slice.map((b) => ({ type: 'torrent', id: String(b.id), attributes: { name: b.name, size: b.size, seeders: b.seeders, leechers: 0, times_completed: 9, num_file: 1, created_at: date(Math.max(0, pool.indexOf(b))).replace(/\.\d+Z$/, '.000000Z'), freeleech: '100%', type: b.type, type_id: TYPE[b.type], category_id: 11, internal: 0, meta: { poster: 'https://via.placeholder.com/90x135' }, description: '', download_link: `https://capybarabr.com/torrent/download/${b.id}.SEGREDO`, details_link: `https://capybarabr.com/torrents/${b.id}` } })), links: { next: page * per < list.length ? `x?page=${page + 1}` : null }, meta: { current_page: page } });
         return;
       }
       const capyDl = /^\/capy\/torrent\/download\/(\d+)\.SEGREDO$/.exec(p);
-      if (capyDl) { const b = capy.find((x) => String(x.id) === capyDl[1]); res.writeHead(b ? 200 : 404, { 'Content-Type': 'application/x-bittorrent' }); res.end(b ? torrentOf(b) : ''); return; }
+      if (capyDl) { const b = all.find((x) => String(x.id) === capyDl[1]); res.writeHead(b ? 200 : 404, { 'Content-Type': 'application/x-bittorrent' }); res.end(b ? torrentOf(b) : ''); return; }
       // ── Amigos Share ──
       if (p === '/amigos/api/v1/torrents') {
         if (req.headers.authorization !== 'Bearer demo') { json(res, 401, { message: 'Unauthorized' }); return; }
         if (state.down.has('amigos')) { json(res, 500, {}); return; }
         const per = Number(u.searchParams.get('per_page')) || 25; const page = state.amigosNoPaging ? 1 : Number(u.searchParams.get('page')) || 1; const q = u.searchParams.get('q') || '';
-        const list = amigos.filter((b) => match(b, q));
+        const acats = u.searchParams.getAll('categories[]').map(Number);
+        const akind = acats.includes(58) || !acats.length ? 'book' : acats.includes(62) ? 'magazine' : 'comic';
+        const apool = akind === 'book' ? amigos : extra.filter((b) => b.site === 'amigos' && b.kind === akind);
+        const list = apool.filter((b) => match(b, q));
         const slice = list.slice((page - 1) * per, page * per);
-        json(res, 200, { data: slice.map((b) => ({ title: b.name, size: b.size, seeders: b.seeders, leechers: 0, grabs: 4, num_files: 1, poster: b.poster || null, published_at: date(amigos.indexOf(b)), info_hash: 'x', indexer_category: 58, download_volume_factor: 1, upload_volume_factor: 1, details_url: `https://amigos-share.club/torrents/${b.id}`, download_url: `https://amigos-share.club/api/v1/torrents/${b.id}/download/354?signature=SEGREDO` })) });
+        json(res, 200, { data: slice.map((b) => ({ title: b.name, size: b.size, seeders: b.seeders, leechers: 0, grabs: 4, num_files: 1, poster: b.poster || null, published_at: date(Math.max(0, apool.indexOf(b))), info_hash: 'x', indexer_category: 58, download_volume_factor: 1, upload_volume_factor: 1, details_url: `https://amigos-share.club/torrents/${b.id}`, download_url: `https://amigos-share.club/api/v1/torrents/${b.id}/download/354?signature=SEGREDO` })) });
         return;
       }
       const amDl = /^\/amigos\/api\/v1\/torrents\/(\d+)\/download\//.exec(p);
-      if (amDl) { const b = amigos.find((x) => String(x.id) === amDl[1]); res.writeHead(b ? 200 : 404, { 'Content-Type': 'application/x-bittorrent' }); res.end(b ? torrentOf(b) : ''); return; }
+      if (amDl) { const b = all.find((x) => String(x.id) === amDl[1]); res.writeHead(b ? 200 : 404, { 'Content-Type': 'application/x-bittorrent' }); res.end(b ? torrentOf(b) : ''); return; }
       res.writeHead(404); res.end('nada aqui');
     } catch (err) { res.writeHead(500); res.end(String(err?.stack || err)); }
   });
@@ -273,7 +298,7 @@ function startFake({ port = 0, dir, speedMs = 6000, amigosTotal = 260, capyTotal
   return new Promise((resolve) => {
     server.listen(port, '127.0.0.1', () => {
       base = `http://127.0.0.1:${server.address().port}`;
-      resolve({ base, dir, state, all, fileName, close: () => new Promise((ok) => { server.closeAllConnections?.(); server.close(() => ok()); }) });
+      resolve({ base, dir, zimaLib, state, all, fileName, close: () => new Promise((ok) => { server.closeAllConnections?.(); server.close(() => ok()); }) });
     });
   });
 }
