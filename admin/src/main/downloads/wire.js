@@ -513,6 +513,7 @@ function setupDownloads(c) {
     });
     cleanRepairs();
     downloads.start();
+    setTimeout(changed, 6000).unref?.(); // confere com o acervo o que ficou como "fora do acervo"
     // Prontos que ficaram esperando (o app fechou antes de entrarem na importação)
     setTimeout(() => { for (const r of downloads.waiting()) onReady(r); }, 4000).unref?.();
   }

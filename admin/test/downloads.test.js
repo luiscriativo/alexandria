@@ -229,6 +229,12 @@ test('do download ao acervo: importação → fila de envio → semeando, e "nad
     Object.assign(s.up, { state: 'none', works: 0, title: '', ids: [] });
     s.downloads.imported(other.id);
     assert.deepEqual([other.state, other.works], ['sent', 0]);
+    // O acervo diz depois que a obra existe (o envio veio depois da conferência): o download é corrigido
+    Object.assign(s.up, { state: 'done', works: 1, title: 'Lacerda', ids: ['w2'] });
+    s.downloads.relink();
+    assert.deepEqual([other.state, other.works, other.workTitle], ['sent', 1, 'Lacerda']);
+    Object.assign(s.up, { state: 'none', works: 0, title: '', ids: [] });
+    other.works = 0;
     assert.equal(s.downloads.reimport(other.id), true, '"Importar de novo" devolve para a importação');
     assert.equal(other.state, 'downloaded');
   } finally { await s.close(); }

@@ -409,7 +409,18 @@ class Downloads extends EventEmitter {
   }
 
   /** A importação ou a fila de envio andou: confere os downloads que dependem delas (sem esperar o Transmission). */
-  relink() { for (const r of this.items) if (r.state === 'importing' || r.state === 'uploading') this._link(r); }
+  relink() {
+    for (const r of this.items) {
+      if (r.state === 'importing' || r.state === 'uploading') this._link(r);
+      // Dado como "nada entrou no acervo" e o acervo diz outra coisa (o envio veio depois): corrige
+      else if (r.state === 'sent' && !r.works) {
+        const up = this.uploadState(r);
+        if (up.state === 'importing' || up.state === 'pending' || up.state === 'attention') this._update(r, { state: 'importing' });
+        else if (up.works) this._update(r, { works: up.works, workTitle: up.title || '', ...(up.ids ? { workIds: up.ids } : {}) });
+        if (r.state === 'importing') this._link(r);
+      }
+    }
+  }
 
   // ── Ligação com a importação e o acervo ──
 

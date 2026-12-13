@@ -436,7 +436,9 @@ async function addToImport(paths, { remember = true } = {}) {
       if (session !== s) return null;
       const e = s.todo.shift();
       core.send('import:progress', { ...s.scan, current: e.name });
-      const d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal, copyFor: dl?.copyFor });
+      s.reading = e.path; // enquanto é lido, o arquivo não está na fila nem na lista: os Downloads precisam saber que ele ainda está aqui
+      let d;
+      try { d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal, copyFor: dl?.copyFor }); } finally { s.reading = null; }
       if (session !== s) return null;
       fitToCatalog(d);
       s.drafts.push(d);
@@ -1507,7 +1509,7 @@ app.whenReady().then(async () => {
     core, userDir, devArg, userError, friendlyError,
     works, catalogLoaded: () => !!store?.catalog, getWork: (id) => store?.getWork(id) || null,
     jobs: () => queue.list(), sources: () => sources,
-    importing: () => ({ paths: session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path)] : [], running: !!session?.running }),
+    importing: () => ({ paths: session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : [], running: !!session?.running }),
     addToImport: (paths) => addToImport(paths, { remember: false }),
     lookup: (q, opts) => md.lookup(q, { ...opts, googleKey: core.settings.get('googleBooksKey') }),
     electron: { shell, dialog },
