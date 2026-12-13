@@ -24,6 +24,13 @@ const ACTIVE = new Set(['packing', 'uploading']);
 const FINAL = new Set(['done', 'error', 'canceled', 'interrupted']);
 const abortErr = () => Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
 
+/**
+ * Tamanho do arquivo, ou 0 se não der para ler agora (pasta de rede que oscilou): o envio entra
+ * na fila mesmo assim e o tamanho certo é lido na hora de enviar. Um erro aqui derrubava o grupo
+ * inteiro, e as obras ficavam no catálogo sem envio.
+ */
+function sizeOf(file) { try { return fs.statSync(file).size; } catch { return 0; } }
+
 class UploadQueue extends EventEmitter {
   /**
    * @param {object} o
@@ -90,7 +97,7 @@ class UploadQueue extends EventEmitter {
   add(items) {
     const created = items.map(({ file, pack, name, mimeType, size, workId, label, slot, replace, promote, pages, fingerprint, sourceName }) => ({
       id: crypto.randomUUID(), kind: pack ? 'pack' : 'file', file, name: name || path.basename(file), mimeType: mimeType || 'application/octet-stream',
-      size: size ?? (pack ? 0 : fs.statSync(file).size), label: label || path.basename(file),
+      size: size ?? (pack ? 0 : sizeOf(file)), label: label || path.basename(file),
       target: slot || replace ? { workId, slot: slot || 'main', replace: !!replace, promote: !!promote, pages: pages || 0, fingerprint: fingerprint || '', sourceName: sourceName || '' } : { workId },
       stage: 'waiting', percent: 0, overall: 0, detail: 'Na fila', speed: 0, eta: 0, error: null, createdAt: Date.now(), updatedAt: Date.now(),
     }));

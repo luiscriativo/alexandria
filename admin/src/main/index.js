@@ -367,6 +367,7 @@ function autoSend(s) {
       failure = r.failed || null; // parou no meio: o que já tinha capa foi; o resto fica para a próxima tentativa
     } catch (err) {
       failure = err;
+      logImport(`envio direto: erro inesperado: ${err?.stack || rawMessage(err)}`.slice(0, 1500));
     }
     if (!failure) {
       s.stale = 0;
@@ -580,7 +581,8 @@ async function commitImport(ids, { auto = false } = {}) {
     const jobs = saved.map((w, i) => {
       const d = items[i].d;
       sources[w.id] = { path: d.path, pack: !!d.pack };
-      return { file: d.path, pack: d.pack, name: importer.uploadName(w), mimeType: MIME[w.format], size: d.pack ? d.size : undefined, workId: w.id, label: displayTitle(w) };
+      // O tamanho já é conhecido da leitura: perguntar de novo ao disco (pasta de rede) podia falhar e derrubar o grupo
+      return { file: d.path, pack: d.pack, name: safeUploadName(w), mimeType: MIME[w.format], size: d.size || undefined, workId: w.id, label: displayTitle(w) };
     });
     // Arquivos de obras que já existem (no acervo ou que acabaram de entrar)
     const newWorkOf = new Map(items.map((x, i) => [x.d.id, saved[i].id]));
@@ -595,12 +597,13 @@ async function commitImport(ids, { auto = false } = {}) {
       const slot = replace ? m.slot : d.format;
       if (replace && slot === 'main') sources[workId] = { path: d.path, pack: !!d.pack };
       jobs.push({
-        file: d.path, pack: d.pack, name: importer.uploadName({ ...w, format: d.format }), mimeType: MIME[d.format], size: d.pack ? d.size : undefined,
+        file: d.path, pack: d.pack, name: safeUploadName({ ...w, format: d.format }), mimeType: MIME[d.format], size: d.size || undefined,
         workId, label: `${displayTitle(w)} · ${FORMAT_LABEL[d.format] || d.format}`, slot, replace, promote: !!m.promote, pages: d.pages, fingerprint: d.fingerprint, sourceName: d.name,
       });
     }
-    writeJsonAtomic(userDir('sources.json'), sources);
+    // As obras já estão no catálogo: daqui em diante nada pode impedir os envios de entrarem na fila
     queue.add(jobs);
+    try { writeJsonAtomic(userDir('sources.json'), sources); } catch (err) { logImport(`sources.json não pôde ser gravado: ${rawMessage(err)}`); }
     const sent = new Set([...items.map((x) => x.d), ...queued, ...(failed ? [] : same)].map((d) => d.id));
     s.drafts = s.drafts.filter((d) => !sent.has(d.id));
     if (!s.drafts.length && !s.scan) session = null;
@@ -615,6 +618,11 @@ async function commitImport(ids, { auto = false } = {}) {
   } finally {
     busy(null);
   }
+}
+
+/** Nome do arquivo no canal; se a ficha tiver algo que o quebre, um nome simples em vez de um erro. */
+function safeUploadName(w) {
+  try { return importer.uploadName(w); } catch (err) { logImport(`nome de envio de "${w.title}" falhou: ${rawMessage(err)}`); return `${String(w.title || 'obra').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'obra'}.${w.format}`; }
 }
 
 /** Manda uma capa para o canal. Pausa curta pedida pelo Telegram (até 2 min) é esperada aqui mesmo. */
@@ -895,7 +903,7 @@ function registerIpc() {
     return { ok: true, state: publicState() };
   });
   handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
-  handle('import:commit', (ids) => serial(() => commitImport(ids)));
+  handle('import:commit', (ids) => serial(() => commitImport(ids).catch((err) => { if (!err?.friendly) logImport(`enviar pelo botão: ${err?.stack || rawMessage(err)}`.slice(0, 1500)); throw err; })));
   handle('import:reveal', (id) => { shell.showItemInFolder(draftById(id).path); return { ok: true }; });
 
   handle('meta:lookup', (query) => lookup(query));
