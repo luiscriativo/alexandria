@@ -79,8 +79,10 @@ export function queueView() {
       S.jobs.some((j) => ['error', 'interrupted'].includes(j.stage)) ? button('Tentar todos de novo', { iconName: 'refresh', onClick: () => api.queue.retryAll() }) : null,
       S.jobs.some((j) => ['done', 'canceled'].includes(j.stage)) ? button('Limpar concluídos', { kind: 'ghost', iconName: 'check', onClick: () => api.queue.clearFinished() }) : null);
   };
-  const jobsKey = () => S.jobs.map((j) => `${j.id}:${j.stage}`).join(',');
-  let shownKey = jobsKey();
+  // Durante um envio grande entram e terminam vários envios por segundo: a lista é redesenhada
+  // no máximo 3 vezes por segundo, em vez de inteira a cada um
+  let timer = null;
+  const renderSoon = () => { if (timer) return; timer = setTimeout(() => { timer = null; if (root.isConnected) { render(); renderHead(); } }, 300); };
   render();
   renderHead();
   const root = h('div.page', head,
@@ -88,13 +90,12 @@ export function queueView() {
     h('div.panel.pad', list));
   return {
     el: root,
-    refresh: () => { const k = jobsKey(); if (k !== shownKey) { shownKey = k; render(); } renderHead(); },
+    refresh: renderSoon,
     updateJob: (job) => {
       const el = list.querySelector(`[data-id="${job.id}"]`);
-      if (el && job.stage !== 'done' && el.dataset.stage === job.stage) patchJob(el, job);
-      else if (el && job.stage !== 'done') el.replaceWith(jobEl(job));
-      else render();
-      shownKey = jobsKey();
+      // Só o progresso mudou: troca o texto e a barra, sem mexer no resto
+      if (el && job.stage !== 'done' && el.dataset.stage === job.stage) { patchJob(el, job); return; }
+      if (el && job.stage !== 'done') el.replaceWith(jobEl(job)); else renderSoon();
       renderHead();
     },
   };

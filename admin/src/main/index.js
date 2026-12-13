@@ -163,7 +163,12 @@ async function adminChecks() {
 const cleanMeta = (patch) => wm.cleanMeta(patch, works());
 const knownSeries = (name, list = works()) => wm.knownSeries(name, list);
 const canonicalMeta = (meta) => wm.canonicalMeta(meta, works());
-const fitToCatalog = (d) => wm.fitToCatalog(d, works());
+// As listas do acervo (séries, editoras, gêneros, tags) para a importação: refeitas só quando o acervo muda
+let catIndex = null;
+// O índice do acervo para achar obras repetidas, idem (a cada arquivo lido a comparação roda várias vezes)
+let dupIndex = null;
+const findDups = (drafts) => duplicates.findDuplicates(drafts, works(), (dupIndex = dupIndex || duplicates.indexWorks(works())));
+const fitToCatalog = (d) => wm.fitToCatalog(d, works(), (catIndex = catIndex || wm.catalogIndex(works())));
 const { workFromDraft } = wm;
 
 // ── Importação ───────────────────────────────────────────────────────────
@@ -200,7 +205,7 @@ function planOf(s, dups) {
 
 function publicState() {
   if (!session) return null;
-  const dups = duplicates.findDuplicates(session.drafts, works());
+  const dups = findDups(session.drafts);
   const { pending } = planOf(session, dups);
   return {
     id: session.id,
@@ -221,7 +226,7 @@ function publicState() {
 function resolveDuplicate(id, resolution) {
   const s = requireSession();
   const d = draftById(id);
-  const m = duplicates.findDuplicates(s.drafts, works()).get(id);
+  const m = findDups(s.drafts).get(id);
   if (!m) return publicState();
   if (!duplicates.RESOLUTIONS[m.type].includes(resolution)) throw userError('Opção inválida para esta obra.', 'INVALID');
   const drop = (draftId) => { s.drafts = s.drafts.filter((x) => x.id !== draftId); s.edited.delete(draftId); };
@@ -229,7 +234,7 @@ function resolveDuplicate(id, resolution) {
   else if (m.type === 'version' && resolution === 'replace' && m.draftId) { drop(m.draftId); delete d.resolution; }
   else if (resolution === 'primary' && m.draftId) {
     // Dois formatos novos da mesma obra: este passa a ser o principal e o outro vai como formato extra
-    const all = duplicates.findDuplicates(s.drafts, works());
+    const all = findDups(s.drafts);
     for (const x of s.drafts) if (x.id === m.draftId || [m.draftId, d.id].includes(all.get(x.id)?.draftId)) delete x.primary;
     d.primary = true;
     delete d.resolution;
@@ -243,7 +248,14 @@ function resolveDuplicate(id, resolution) {
   return publicState();
 }
 
-const sendState = () => core.send('import:state', publicState());
+// A lista da importação muda a cada arquivo lido e a cada obra enviada: a tela recebe o estado
+// no máximo 4 vezes por segundo (sempre o mais novo), em vez de uma vez por mudança
+let stateTimer = null;
+function sendState() {
+  if (stateTimer) return;
+  stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); }, 250);
+  stateTimer.unref?.();
+}
 
 function requireSession() {
   if (!session) throw userError('Nenhuma importação em andamento. Escolha os arquivos de novo.', 'NO_SESSION');
@@ -298,7 +310,14 @@ async function addToImport(paths) {
       sendState();
       autoSend(s);
     }
-    await commitChain; // o que foi lido por último ainda pode estar entrando no catálogo
+    // O que foi lido por último ainda está entrando no catálogo, grupo a grupo: espera esvaziar
+    // (ou parar por uma pausa do Telegram) antes de dar a importação por terminada
+    for (;;) {
+      await commitChain;
+      if (session !== s || !canAuto() || s.autoOff || Date.now() < s.autoUntil) break;
+      if (!planOf(s, findDups(s.drafts)).ids.length) break;
+      autoSend(s);
+    }
   } finally {
     s.running = false;
   }
@@ -320,18 +339,27 @@ function serial(fn) {
   return run;
 }
 
+const AUTO_GROUP = 20;
+
 /**
  * Envio direto: manda para o catálogo e para a fila tudo o que não espera uma decisão. Se o
  * Telegram pedir uma pausa ou a conexão cair, espera e tenta de novo sozinho (o que já foi não
  * volta); só depois de várias falhas seguidas desiste e mostra a lista inteira, com o botão.
  */
 function autoSend(s) {
+  if (s.autoQueued) return;
+  s.autoQueued = true;
   serial(async () => {
+    s.autoQueued = false;
     if (session !== s || !canAuto() || Date.now() < s.autoUntil) return;
-    let dups = duplicates.findDuplicates(s.drafts, works());
-    if (duplicates.preferBetterFormat(s.drafts, dups, works(), s.recent)) dups = duplicates.findDuplicates(s.drafts, works());
-    const { ids } = planOf(s, dups);
-    if (!ids.length) return;
+    let dups = findDups(s.drafts);
+    if (duplicates.preferBetterFormat(s.drafts, dups, works(), s.recent)) dups = findDups(s.drafts);
+    const all = planOf(s, dups).ids;
+    if (!all.length) return;
+    // Em grupos pequenos: cada grupo entra no catálogo e na fila assim que as capas dele sobem,
+    // em vez de centenas de obras esperarem a última capa
+    const ids = all.slice(0, AUTO_GROUP);
+    if (all.length > ids.length) setImmediate(() => { if (session === s) autoSend(s); });
     let failure = null;
     try {
       const r = await commitImport(ids, { auto: true });
@@ -416,7 +444,7 @@ function reportAuto(s) {
     t.same ? plural(t.same, 'arquivo já estava', 'arquivos já estavam') + ` no acervo e ${t.same === 1 ? 'ficou' : 'ficaram'} de fora` : '',
     t.noCover ? plural(t.noCover, 'foi', 'foram') + ' sem capa (o Telegram recusou a imagem)' : '',
   ].filter(Boolean);
-  const left = session === s && !s.autoOff ? planOf(s, duplicates.findDuplicates(s.drafts, works())).pending.size : 0;
+  const left = session === s && !s.autoOff ? planOf(s, findDups(s.drafts)).pending.size : 0;
   if (left) parts.push(`${plural(left, 'espera', 'esperam')} você em Importar`);
   if (parts.length) core.toast(left ? 'warn' : 'success', `${parts.join('; ')}.`);
 }
@@ -492,7 +520,7 @@ async function commitImport(ids, { auto = false } = {}) {
   if (store.publicStatus().conflict) throw userError('Resolva primeiro o conflito do catálogo (aviso no topo).', 'CONFLICT');
   const limit = uploadLimit(await checkPremium({ maxAge: 60 * 1000 }));
   const tooBig = ready.filter((d) => !d.pack && d.size > limit);
-  const dups = duplicates.findDuplicates(s.drafts, works());
+  const dups = findDups(s.drafts);
   const actionOf = (d) => dups.get(d.id)?.action || 'new';
   const ask = ready.filter((d) => actionOf(d) === 'ask');
   if (ask.length) throw userError(`Escolha qual arquivo deixar ${ask.length === 1 ? `em "${displayTitle({ ...ask[0].meta, format: ask[0].format })}"` : `nas ${ask.length} obras repetidas`} antes de enviar.`, 'ASK');
@@ -927,10 +955,31 @@ app.whenReady().then(async () => {
   if (!Array.isArray(lastReview?.items)) lastReview = null;
   pendingReview = readJson(path.join(ud, 'review.json'), null);
   if (!Array.isArray(pendingReview?.items)) pendingReview = null;
-  store = new CatalogStore({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), writer: `Alexandria Admin · ${os.hostname()}` });
+  store = new CatalogStore({
+    dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), writer: `Alexandria Admin · ${os.hostname()}`,
+    saveDelayMs: 1500,
+    // Cada publicação baixa o catálogo inteiro do canal, confere e envia tudo de novo (vários MB
+    // num acervo de milhares de obras). Durante uma importação ou um envio grande o catálogo muda
+    // a cada obra, e publicar em seguida disputa a conexão com os arquivos e faz o Telegram pedir
+    // pausa. Então: muita coisa na fila, uma publicação a cada 5 minutos; pouca, a cada minuto;
+    // fila vazia, na hora (como sempre). Quem lê vê as obras novas com esse atraso, no máximo.
+    minPublishGapMs: () => {
+      const waiting = queue?.activeCount() || 0;
+      return waiting > 20 || session?.running ? 5 * 60 * 1000 : waiting > 1 ? 60 * 1000 : 0;
+    },
+  });
   queue = new UploadQueue({ dir: ud, telegram: core.telegram, store, isPremium, captionFor });
 
-  store.on('catalog', (c) => core.send('catalog', c));
+  // O catálogo inteiro vai para a tela a cada mudança; com milhares de obras e um envio grande
+  // isso seria várias vezes por segundo. Junta: no máximo uma vez a cada 1,5 s, sempre o mais novo
+  let catTimer = null;
+  store.on('catalog', () => {
+    catIndex = null;
+    dupIndex = null;
+    if (catTimer) return;
+    catTimer = setTimeout(() => { catTimer = null; core.send('catalog', store.catalog); }, 1500);
+    catTimer.unref?.();
+  });
   let couldAuto = false;
   store.on('status', (s) => {
     core.send('catalog:status', s);
@@ -957,6 +1006,8 @@ app.whenReady().then(async () => {
   queue.on('done', () => { doneInBatch++; });
   queue.on('failed', (job) => core.notify('Um envio falhou', `${job.label}: ${job.error}`));
   queue.on('idle', notifyDone);
+  // A fila esvaziou: o que ficou esperando o intervalo mínimo é publicado agora
+  queue.on('idle', () => store.schedulePublish());
 
   core.on('channel-ready', async () => {
     await store.load();
@@ -999,6 +1050,7 @@ app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   clearImport();
   queue?.flush();
+  store?.flush();
   imaging?.destroy();
   core.shutdown();
 });

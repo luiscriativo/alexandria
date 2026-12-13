@@ -7,7 +7,21 @@
 //  format  — a obra já existe em outro formato: o arquivo vai como opção de download dela.
 'use strict';
 
-const { normalize, displayTitle, numberLabel } = require('./catalog-view');
+const { normalize: slowNormalize, displayTitle, numberLabel } = require('./catalog-view');
+
+// Tirar acentos e maiúsculas é o que mais pesa na comparação, e os mesmos textos (séries,
+// títulos, nomes de arquivo) voltam a cada chamada: o resultado de cada texto fica guardado.
+// (Guardar por texto, e não por obra: o catálogo altera as obras no lugar ao ligar um arquivo.)
+function memo(fn, max = 200000) {
+  const cache = new Map();
+  return (s) => {
+    const key = s == null ? '' : String(s);
+    let v = cache.get(key);
+    if (v === undefined) { if (cache.size >= max) cache.clear(); v = fn(key); cache.set(key, v); }
+    return v;
+  };
+}
+const normalize = memo(slowNormalize);
 
 /** "Patrulha Estelar nº 4 — Os Desertores" (série e número primeiro: é o que se reconhece). */
 function workLabel(w) {
@@ -18,7 +32,7 @@ function workLabel(w) {
 }
 
 // "Tex.012_(1975).cbr" e "tex 012 (1975).pdf" têm o mesmo nome
-const stem = (name) => normalize(String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '')).replace(/[\s._-]+/g, ' ').trim();
+const stem = memo((name) => slowNormalize(String(name || '').replace(/\.[a-z0-9]{2,5}$/i, '')).replace(/[\s._-]+/g, ' ').trim());
 const same = (a, b) => !!a && !!b && normalize(a) === normalize(b);
 
 /** Os arquivos de uma obra do acervo: o principal e os outros formatos. */
@@ -59,15 +73,72 @@ function formatRank(format, kind) {
   return i < 0 ? 99 : i;
 }
 
+// ── Índice para comparar rápido ──────────────────────────────────────────
+//
+// Com um acervo de milhares de obras e centenas de arquivos na importação, comparar cada
+// rascunho com cada obra (sameWork) custava segundos por chamada. O índice guarda, para cada
+// regra de sameWork, a primeira obra de cada chave; o resultado é o mesmo de percorrer a lista.
+
+/** As chaves de comparação de uma obra (ou de um rascunho visto como obra): uma por regra de sameWork. */
+function keysOf(x) {
+  const k = { stem: stem(x.sourceName), isbn: x.isbn ? x.isbn.replace(/-/g, '') : '', sn: null, book: null };
+  if (x.series && x.number) k.sn = `${normalize(x.series)}\u0000${normalize(x.number)}\u0000${x.volume ?? null}`;
+  const author = (x.authors || [])[0];
+  if (!x.series && x.kind === 'book' && x.title && author) k.book = `${normalize(x.title)}\u0000${normalize(author)}`;
+  return k;
+}
+
+
+/** Guarda a primeira posição de cada chave (a ordem da lista decide quem ganha, como no find). */
+class FirstIndex {
+  constructor() { this.maps = { stem: new Map(), isbn: new Map(), sn: new Map(), book: new Map() }; }
+  add(keys, pos) { for (const r of ['stem', 'isbn', 'sn', 'book']) if (keys[r] && !this.maps[r].has(keys[r])) this.maps[r].set(keys[r], pos); }
+  /** Posição do primeiro item que é "a mesma obra" que o rascunho d, ou -1. */
+  find(d) {
+    const m = d.meta || {};
+    let best = -1;
+    const take = (rule, key) => { const p = key ? this.maps[rule].get(key) : undefined; if (p !== undefined && (best < 0 || p < best)) best = p; };
+    take('stem', stem(d.name));
+    if (m.isbn) take('isbn', m.isbn.replace(/-/g, ''));
+    if (m.series && m.number) take('sn', `${normalize(m.series)}\u0000${normalize(m.number)}\u0000${m.volume ?? null}`);
+    const author = (m.authors || [])[0];
+    if (!m.series && m.kind === 'book' && m.title && author) take('book', `${normalize(m.title)}\u0000${normalize(author)}`);
+    return best;
+  }
+}
+
+/**
+ * O índice do acervo: a primeira obra com cada impressão digital e com cada chave de "mesma
+ * obra". Vale enquanto o acervo não mudar — quem guarda é responsável por refazer quando mudar.
+ */
+function indexWorks(works) {
+  const printOf = new Map();
+  const inCatalog = new FirstIndex();
+  works.forEach((w, i) => {
+    if (w.fingerprint && !printOf.has(w.fingerprint)) printOf.set(w.fingerprint, i);
+    for (const a of w.alternates || []) if (a.fingerprint && !printOf.has(a.fingerprint)) printOf.set(a.fingerprint, i);
+    inCatalog.add(keysOf(w), i);
+  });
+  return { printOf, inCatalog, works, size: works.length };
+}
+
 /**
  * Para cada rascunho, a obra repetida e o que fazer com ele.
  * Devolve Map draftId → { type, workId | draftId, title, slot, existing, resolution, action }.
  * action: 'new' (obra nova), 'skip', 'alternate', 'replace' ou 'ask' (falta você escolher).
+ * index: o índice do acervo (indexWorks), para quem chama muitas vezes sem o acervo ter mudado.
  */
-function findDuplicates(drafts, works) {
+function findDuplicates(drafts, works, index = null) {
   const out = new Map();
-  const fresh = []; // rascunhos que vão virar obras novas (servem de base para os seguintes)
-  const seen = []; // todos os anteriores, para achar a mesma cópia do arquivo
+  // Índice de outra lista, ou de antes de entrar/sair uma obra: não serve (ele guarda posições)
+  const { printOf, inCatalog } = index && index.works === works && index.size === works.length ? index : indexWorks(works);
+  // Rascunhos anteriores: os que vão virar obras novas (base para os seguintes), a mesma cópia
+  // do arquivo, e os que já vão como um formato de uma obra (para dois não disputarem o lugar)
+  const fresh = [];
+  const inFresh = new FirstIndex();
+  const addFresh = (d) => { inFresh.add(keysOf({ ...d.meta, sourceName: d.name }), fresh.length); fresh.push(d); };
+  const seenPrint = new Map();
+  const alternateOf = new Map(); // "obra|formato" → o primeiro rascunho que vai como esse formato dela
   // Repetida de um rascunho anterior da lista
   const fromDraft = (prev, type) => ({
     type, slot: 'main', draftId: prev.id, title: workLabel({ ...prev.meta, format: prev.format }), coverFile: prev.cover?.file || null,
@@ -82,28 +153,29 @@ function findDuplicates(drafts, works) {
     if (d.error || !d.format) continue;
     let match = null;
     // O mesmo arquivo pesa mais do que o mesmo nome
-    const byPrint = d.fingerprint && works.find((w) => slotsOf(w).some((s) => s.fingerprint === d.fingerprint));
-    const twin = !byPrint && d.fingerprint && seen.find((p) => p.fingerprint === d.fingerprint);
-    const w = byPrint || (!twin && works.find((x) => sameWork(d, x)));
+    const byPrint = d.fingerprint && printOf.has(d.fingerprint) ? works[printOf.get(d.fingerprint)] : null;
+    const twin = !byPrint && d.fingerprint ? seenPrint.get(d.fingerprint) : null;
+    let w = byPrint;
+    if (!w && !twin) { const i = inCatalog.find(d); if (i >= 0) w = works[i]; }
     if (w) match = { ...classify(d, slotsOf(w)), workId: w.id, title: workLabel(w), coverRef: w.cover || null, addedAt: w.addedAt };
     else if (twin) match = fromDraft(twin, 'same');
     if (!match) {
-      const prev = fresh.find((p) => sameWork(d, { ...p.meta, sourceName: p.name }));
-      if (prev) match = fromDraft(prev, prev.format === d.format ? 'version' : 'format');
+      const i = inFresh.find(d);
+      if (i >= 0) match = fromDraft(fresh[i], fresh[i].format === d.format ? 'version' : 'format');
     }
     if (match?.type === 'format') {
       // Outro rascunho já vai como este mesmo formato da obra: os dois disputam o lugar
-      const target = match.workId || match.draftId;
-      const rival = seen.find((p) => { const o = out.get(p.id); return o && (o.workId || o.draftId) === target && o.action === 'alternate' && p.format === d.format; });
+      const rival = alternateOf.get(`${match.workId || match.draftId}\u0000${d.format}`);
       if (rival) match = fromDraft(rival, 'version');
     }
-    seen.push(d);
-    if (!match) { fresh.push(d); continue; }
+    if (d.fingerprint && !seenPrint.has(d.fingerprint)) seenPrint.set(d.fingerprint, d);
+    if (!match) { addFresh(d); continue; }
     // 'primary' (outro formato de obra do acervo que passa a ser o principal) só vale para obra do acervo
     const resolution = (d.resolution === 'primary' && !(match.type === 'format' && match.workId) ? null : d.resolution) || DEFAULT[match.type];
     const action = resolution === 'new' ? 'new' : resolution === 'replace' ? 'replace' : resolution === 'alternate' || resolution === 'primary' ? 'alternate' : resolution === 'skip' ? 'skip' : 'ask';
     out.set(d.id, { ...match, resolution, action, promote: resolution === 'primary' });
-    if (action === 'new') fresh.push(d);
+    if (action === 'alternate') { const key = `${match.workId || match.draftId}\u0000${d.format}`; if (!alternateOf.has(key)) alternateOf.set(key, d); }
+    if (action === 'new') addFresh(d);
   }
   return out;
 }
@@ -161,4 +233,4 @@ function preferBetterFormat(drafts, dups, works, recent) {
   return changed;
 }
 
-module.exports = { findDuplicates, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };
+module.exports = { findDuplicates, indexWorks, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };

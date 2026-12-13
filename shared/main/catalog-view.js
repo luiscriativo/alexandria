@@ -6,7 +6,37 @@
 
 /** Sem acento e em minúsculas: "Coração" → "coracao". */
 function normalize(s) {
-  return String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const text = String(s ?? '');
+  // Séries, editoras, autores e títulos se repetem milhares de vezes num acervo grande: o
+  // resultado de cada texto curto fica guardado (tirar os acentos é o que mais pesa)
+  if (text.length > 200) return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  let v = normalized.get(text);
+  if (v === undefined) {
+    if (normalized.size >= 200000) normalized.clear();
+    v = text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+    normalized.set(text, v);
+  }
+  return v;
+}
+const normalized = new Map();
+
+// Comparadores prontos: localeCompare com opções monta um comparador novo a cada chamada, e a
+// ordenação de um acervo de milhares de obras faz centenas de milhares de comparações
+const NATURAL = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+const ALPHA = new Intl.Collator('pt-BR');
+
+/**
+ * Guarda o resultado de fn para esta lista/objeto. Só para onde a lista é TROCADA por outra a
+ * cada mudança (a tela do Admin recebe um catálogo novo a cada aviso); onde ela é alterada no
+ * lugar, o resultado ficaria velho.
+ */
+const kept = new WeakMap();
+function cachedFor(obj, key, fn) {
+  if (!obj || typeof obj !== 'object') return fn();
+  let m = kept.get(obj);
+  if (!m) { m = new Map(); kept.set(obj, m); }
+  if (!m.has(key)) m.set(key, fn());
+  return m.get(key);
 }
 
 /** Ordenação alfabética que ignora artigos ("O Fantasma" fica no F). */
@@ -16,7 +46,8 @@ function sortKey(title) {
 
 /** Ordenação natural: "nº 2" antes de "nº 10". */
 function naturalCompare(a, b) {
-  return String(a ?? '').localeCompare(String(b ?? ''), 'pt-BR', { numeric: true, sensitivity: 'base' });
+  if (a === b) return 0;
+  return NATURAL.compare(String(a ?? ''), String(b ?? ''));
 }
 
 const KIND_LABEL = { comic: 'HQ', manga: 'Mangá', book: 'Livro', magazine: 'Revista' };
@@ -131,7 +162,7 @@ function seriesList(works) {
       years: years.length ? [Math.min(...years), Math.max(...years)] : null,
       lastAdded: Math.max(...s.works.map((w) => Date.parse(w.addedAt) || 0)),
     };
-  }).sort((a, b) => sortKey(a.name).localeCompare(sortKey(b.name), 'pt-BR'));
+  }).map((s) => ({ s, k: sortKey(s.name) })).sort((a, b) => ALPHA.compare(a.k, b.k)).map((x) => x.s);
 }
 
 function mostCommon(list) {
@@ -183,7 +214,7 @@ function facet(works, pick) {
       if (cur) cur.count++; else byKey.set(k, { name, count: 1 });
     }
   }
-  return [...byKey.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'pt-BR'));
+  return [...byKey.values()].sort((a, b) => b.count - a.count || ALPHA.compare(a.name, b.name));
 }
 
 const categories = (works) => facet(works, (w) => w.category);
@@ -325,6 +356,6 @@ module.exports = {
   normalize, sortKey, naturalCompare, KIND_LABEL, KIND_PLURAL, KIND_CODE, numberLabel, displayTitle, subtitleOf, isAvailable,
   catalogStats, catalogCodes, referencedMessageIds,
   compareInSeries, seriesList, findSeries, seriesNeighbor,
-  searchWorks, facet, categories, tagsOf, publishers, people, languages, decades, filterWorks, SORTS, sortWorks,
+  cachedFor, searchWorks, facet, categories, tagsOf, publishers, people, languages, decades, filterWorks, SORTS, sortWorks,
   isFinishedReading, applyReadProgress, readingState, continueReading, nextUp, readingStats, weekActivity,
 };

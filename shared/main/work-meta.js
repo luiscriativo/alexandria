@@ -57,20 +57,34 @@ function cleanMeta(patch, works = []) {
   return canonicalMeta(out, works);
 }
 
+/**
+ * As listas do acervo que a importação consulta a cada obra lida (séries, gêneros, editoras e
+ * tags). Montá-las percorre o acervo inteiro: quem importa muitos arquivos calcula uma vez por
+ * mudança do acervo e passa adiante (parâmetro `index` de fitToCatalog e canonicalMeta).
+ */
+function catalogIndex(works = []) {
+  const series = seriesList(works);
+  const bySeries = new Map();
+  for (const s of series) { if (!bySeries.has(s.key)) bySeries.set(s.key, s); const k = `\u0000${sortKey(s.name)}`; if (!bySeries.has(k)) bySeries.set(k, s); }
+  const names = (list) => new Map(list.map((x) => [normalize(x.name), x.name]).reverse()); // o mais comum ganha
+  return { series, bySeries, categories: names(categories(works)), publishers: names(publishers(works)), tags: names(tagsOf(works)) };
+}
+
 /** Série do acervo com o mesmo nome (sem ligar para acentos, maiúsculas e artigo: "Cavaleiro de Prata" = "O Cavaleiro de Prata"). */
-function knownSeries(name, list = []) {
+function knownSeries(name, list = [], index = null) {
   if (!name) return null;
+  if (index) return (index.bySeries.get(normalize(name)) || index.bySeries.get(`\u0000${sortKey(name)}`))?.name || null;
   return seriesList(list).find((s) => s.key === normalize(name) || sortKey(s.name) === sortKey(name))?.name || null;
 }
 
 /** Série, editora, gênero e tags com a grafia que já existe no acervo ("bonelli" vira "Bonelli"). */
-function canonicalMeta(meta, list = []) {
+function canonicalMeta(meta, list = [], index = null) {
   const pick = (facetList, value) => facetList.find((x) => normalize(x.name) === normalize(value))?.name || value;
-  if (meta.category) meta.category = pick(categories(list), meta.category);
-  if (meta.publisher) meta.publisher = pick(publishers(list), meta.publisher);
-  if (meta.series) meta.series = knownSeries(meta.series, list) || meta.series;
+  if (meta.category) meta.category = index ? index.categories.get(normalize(meta.category)) || meta.category : pick(categories(list), meta.category);
+  if (meta.publisher) meta.publisher = index ? index.publishers.get(normalize(meta.publisher)) || meta.publisher : pick(publishers(list), meta.publisher);
+  if (meta.series) meta.series = knownSeries(meta.series, list, index) || meta.series;
   if (Array.isArray(meta.tags) && meta.tags.length) {
-    const known = new Map(tagsOf(list).map((t) => [normalize(t.name), t.name]));
+    const known = index ? index.tags : new Map(tagsOf(list).map((t) => [normalize(t.name), t.name]));
     meta.tags = meta.tags.map((t) => known.get(normalize(t)) || t);
   }
   return meta;
@@ -81,15 +95,15 @@ function canonicalMeta(meta, list = []) {
  * grafia; "Almanaque do Riso 1983" sem série, mas com o nome de uma série do acervo, entra nela
  * (com a editora e o tipo das outras edições, se faltarem).
  */
-function fitToCatalog(d, works = []) {
+function fitToCatalog(d, works = [], index = null) {
   const m = d.meta;
   if (!m.series && m.title) {
-    const s = knownSeries(m.title, works);
+    const s = knownSeries(m.title, works, index);
     if (s) { m.series = s; d.sources.series = d.sources.title || 'filename'; }
   }
   const before = m.series;
-  canonicalMeta(m, works);
-  const series = m.series && seriesList(works).find((x) => x.name === m.series);
+  canonicalMeta(m, works, index);
+  const series = m.series && (index ? index.series : seriesList(works)).find((x) => x.name === m.series);
   if (series) {
     if (!m.publisher && series.publisher) { m.publisher = series.publisher; d.sources.publisher = 'catalog'; }
     if (!d.sources.kind && series.kind && d.format && !['epub', 'mobi', 'azw3', 'fb2'].includes(d.format)) m.kind = series.kind;
@@ -139,4 +153,4 @@ function workFromDraft(d) {
   });
 }
 
-module.exports = { cleanMeta, knownSeries, canonicalMeta, fitToCatalog, workFromDraft, fitLimits, TEXT_FIELDS, LIST_FIELDS };
+module.exports = { cleanMeta, knownSeries, canonicalMeta, catalogIndex, fitToCatalog, workFromDraft, fitLimits, TEXT_FIELDS, LIST_FIELDS };

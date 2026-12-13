@@ -1,16 +1,29 @@
-# ✨ Alexandria 0.2.0 — a biblioteca também no seu servidor
+# ✨ Alexandria 0.2.4 — importar milhares de obras sem travar
 
-### 🖥️ Novo: Alexandria no servidor (ZimaOS / Docker)
-- **A biblioteca num HD do seu servidor**, com tudo feito pelo navegador: cadastrar, ler e organizar. O acervo fica em pastas legíveis (`acervo/HQs/Série/Obra/`), com o arquivo, a capa e a ficha de cada obra.
-- **Cadastro completo**: arrastar arquivos e pastas para a página, ficha e capa montadas pelo servidor, obras repetidas e outros formatos tratados, edição em lote, lixeira de 30 dias e "Arrumar pastas".
-- **Biblioteca e leitor no navegador**: as mesmas telas do Alexandria, lendo direto do HD — HQs, PDFs e livros — com o progresso guardado no servidor.
-- **Pesquisa com o Claude** usando a sua conta: na importação, numa obra ou revisando o acervo em lotes. O login é um código gerado no seu computador, com o passo a passo na tela.
-- **Telegram opcional**: nada vai para o canal sozinho. Você envia o que quiser, vê a situação de cada obra, traz para o HD o que só está no canal e, na importação, liga uma obra que já está lá em vez de duplicar.
-- **A biblioteca fica protegida**: com o HD desligado, o app espera em vez de gravar no disco do sistema.
+### ⚡ Acervos grandes (Admin)
+- **Importar milhares de arquivos não trava mais o app.** Com um acervo de 8 mil obras, o Admin ficava com o processador preso a cada arquivo lido; a leitura de 1.500 arquivos caiu de mais de 3 minutos para cerca de 20 segundos, e a tela continua respondendo durante o envio.
+- **O catálogo não disputa mais a conexão com os arquivos.** Durante um envio grande ele é publicado no canal no máximo a cada 5 minutos (na hora, quando a fila esvazia), em vez de ser baixado e reenviado inteiro a cada obra — o que também fazia o Telegram pedir pausas.
+- **Listas leves**: o Acervo, a Importar e a Fila de envio trocam só o que mudou, em vez de redesenhar tudo; a ficha da obra não pisca mais enquanto os arquivos são lidos.
+
+## Desde a 0.2.2 (saiu na 0.2.3, sem notas)
+
+### 📥 Importação direta (Admin e servidor)
+- **O que não precisa de você vai sozinho.** Cada obra lida entra na hora, com os dados que foram encontrados: no Admin, vai para o catálogo e para a fila de envio do Telegram; no servidor, é guardada no acervo. Não é mais preciso esperar a leitura de tudo para depois enviar.
+- **Na lista fica só o que espera uma decisão sua**: obra repetida com outro arquivo (qual fica?), arquivo que não pôde ser lido e, no Admin, arquivo acima do limite do Telegram. Escolhido o que fazer, a obra segue sem outro clique.
+- **Repetidas são reconhecidas durante o envio.** Importar de novo um arquivo que já foi (ou que ainda está subindo) não cria outra obra; outro formato da mesma obra entra nela como formato extra. Dá para arrastar mais arquivos enquanto os anteriores ainda estão sendo lidos.
+- **Dados fora do limite não travam mais a importação.** Sinopse longa demais que vem de dentro do arquivo é cortada na última palavra inteira; listas grandes são encurtadas; ano ou mês impossível fica vazio.
+- No servidor, o envio ao Telegram continua sendo só quando você clica.
+
+### ✨ Revisão com o Claude (Admin e servidor)
+- **Tudo o que o Claude achar é gravado direto na ficha**, sem a janela para marcar campo a campo. Só o que você editou à mão fica como está.
+- **Você escolhe quantas obras por vez** (de 1 a 50), no campo ao lado do botão.
+- **Relatório de cada lote**: tempo, buscas e páginas lidas, tokens lidos e escritos, o preço de tabela da API para esse uso, o modelo, e o que mudou em cada obra. Durante a pesquisa aparecem as buscas feitas até ali.
 
 ### 🗂️ Alexandria Admin
-- **Dois apps podem publicar no mesmo canal.** Antes de gravar o catálogo, o Admin lê o que está no canal e junta as mudanças obra por obra, em vez de escrever por cima. Só pergunta quando o mesmo campo da mesma obra mudou dos dois lados, ou quando o canal perdeu muitas obras de uma vez. **Atualize o Admin para esta versão antes de enviar obras pelo servidor.**
-- A importação reconhece melhor **revistas em PDF** ("Ed. 02", "Edição 5", "nº 12" no nome do arquivo).
+- **Envio direto que não desiste**: se o Telegram pedir uma pausa ou a conexão cair, ele espera e continua sozinho, com o motivo na tela.
+- Um aviso só de "envios concluídos" no fim da importação, em vez de um por obra.
+- Capa que o Telegram recusa não segura as outras obras: a obra vai sem capa e aparece no filtro "Sem capa".
+- Fechar a janela agora encerra o app de verdade (depois de uma importação ele ficava aberto sem janela e não abria de novo).
 
 ### 📚 Alexandria (para ler)
-- Correções internas e código comum com o servidor; o jeito de ler continua o mesmo.
+- Sem mudanças no jeito de ler; acompanha a versão dos outros apps.

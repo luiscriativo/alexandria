@@ -6,8 +6,8 @@ import { diagnosticsView } from './shared/diagnostics.js';
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
-import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize } from './shared/catalog-view.js';
-import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
+import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
+import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
@@ -42,7 +42,7 @@ const syncText = (st) => `${(SYNC[st.state] || ['warn', ''])[1]}${st.revision ? 
 
 function rail() {
   const q = S.queueSummary || {};
-  const stats = catalogStats(S.catalog);
+  const stats = cachedFor(S.catalog, 'stats', () => catalogStats(S.catalog));
   const nDrafts = importPending(); // só o que espera uma decisão
   const item = (name, label, ic, count, err) => h(`button.r${S.view.name === name ? '.on' : ''}`, { title: label, 'aria-label': label, onclick: () => go(name) },
     icon(ic), count ? h(`span.cnt${err ? '.err' : ''}`, String(count > 99 ? '99+' : count)) : null);
@@ -136,7 +136,7 @@ function renderContent({ keepTop = false } = {}) {
   if (!scroll) { render(); return; }
   const top = scroll.scrollTop;
   const pool = coverPool(scroll);
-  codes = catalogCodes(works());
+  codes = cachedFor(S.catalog, 'codes', () => catalogCodes(works()));
   const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, settings: settingsView, diagnostics: diagView };
   current = (views[S.view.name] || libraryView)();
   clear(root.querySelector('.a-top'),
@@ -152,15 +152,32 @@ function renderContent({ keepTop = false } = {}) {
 }
 
 let panelKey = '';
+let panelSig = '';
+/** O que a ficha mostra, em texto: se não mudou, a ficha não é redesenhada (ela piscava a cada arquivo lido). */
+function panelSignature() {
+  if (S.view.name === 'import') {
+    const d = (S.imp?.drafts || []).find((x) => x.id === S.impSelected);
+    // Os outros formatos da lista que entram junto também aparecem na ficha
+    const extras = d ? (S.imp.drafts || []).filter((x) => x.duplicateOf?.draftId === d.id).map((x) => `${x.id}:${x.duplicateOf.action}`).join(',') : '';
+    return `${JSON.stringify(d || null)}|${extras}|${S.imp?.auto}`;
+  }
+  const w = workById(S.selected);
+  const j = w ? jobForWork(w.id) : null;
+  return `${JSON.stringify(w || null)}|${j ? `${j.stage}:${j.percent}:${j.error || ''}` : ''}|${S.catalog ? works().length : -1}|${S.settings?.claudeOn}`;
+}
+
 function renderPanel({ force = false } = {}) {
   const el = root.querySelector('#panel');
   if (!el) return;
   const show = hasPanel();
   root.querySelector('.a-body')?.classList.toggle('with-panel', show);
-  if (!show) { clear(el); panelKey = ''; return; }
+  if (!show) { clear(el); panelKey = ''; panelSig = ''; return; }
   const key = S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
   // Não redesenha a ficha enquanto você digita nela (o estado chega a cada obra analisada)
   if (!force && key === panelKey && el.contains(document.activeElement) && document.activeElement !== document.body) return;
+  const sig = panelSignature();
+  if (!force && key === panelKey && sig === panelSig && el.firstChild) return;
+  panelSig = sig;
   const top = key === panelKey ? el.scrollTop : 0;
   panelKey = key;
   const pool = coverPool(el);
@@ -192,10 +209,37 @@ function badgeText(w) {
   return KIND_LABEL[w.kind];
 }
 
+/**
+ * Tudo o que muda a cara de uma obra na lista do Acervo, em texto. Quando o catálogo muda
+ * (várias vezes por minuto durante um envio grande), só as obras cuja assinatura mudou são
+ * redesenhadas; as outras — milhares, depois de rolar a lista — voltam como estavam.
+ */
+function tileSig(w) {
+  const j = jobForWork(w.id);
+  return [w.updatedAt, w.file ? 1 : 0, w.cover?.messageId || 0, S.checked.has(w.id) ? 'c' : '', j ? `${j.stage}:${j.stage === 'waiting' ? '' : j.percent || 0}` : ''].join('|');
+}
+
+/** As obras que estão desenhadas agora, por código + assinatura, para o próximo desenho reaproveitar. */
+function drawnWorks() {
+  const pool = new Map();
+  root.querySelectorAll('.a-scroll [data-work][data-sig]').forEach((el) => pool.set(`${el.tagName}|${el.dataset.work}|${el.dataset.sig}`, el));
+  return pool;
+}
+
+/** Desenha a obra, ou devolve o elemento que já estava na tela se nada nela mudou. */
+function reuseOr(pool, tag, make) {
+  return (w) => {
+    const el = pool.get(`${tag}|${w.id}|${tileSig(w)}`);
+    if (!el) return make(w);
+    el.classList.toggle(tag === 'TR' ? 'selected' : 'sel', S.selected === w.id);
+    return el;
+  };
+}
+
 function workTile(w) {
   const on = S.checked.has(w.id);
   const j = jobForWork(w.id);
-  return h(`article.book.tile${S.selected === w.id ? '.sel' : ''}${on ? '.checked' : ''}${!w.file ? '.pending' : ''}`, { dataset: { work: w.id }, tabindex: 0, onclick: () => select(w.id), title: displayTitle(w) },
+  return h(`article.book.tile${S.selected === w.id ? '.sel' : ''}${on ? '.checked' : ''}${!w.file ? '.pending' : ''}`, { dataset: { work: w.id, sig: tileSig(w) }, tabindex: 0, onclick: () => select(w.id), title: displayTitle(w) },
     h('div.cover-wrap', { style: { position: 'relative' } },
       coverEl(w, imageUrl(w.cover)),
       h('span.cover-badge', badgeText(w)),
@@ -208,7 +252,7 @@ function workTile(w) {
 
 function workRow(w) {
   const on = S.checked.has(w.id);
-  return h(`tr.clickable${S.selected === w.id ? '.selected' : ''}`, { dataset: { work: w.id }, onclick: () => select(w.id) },
+  return h(`tr.clickable${S.selected === w.id ? '.selected' : ''}`, { dataset: { work: w.id, sig: tileSig(w) }, onclick: () => select(w.id) },
     h('td', h(`button.ck${on ? '.on' : ''}`, { onclick: (e) => { e.stopPropagation(); if (on) S.checked.delete(w.id); else S.checked.add(w.id); renderContent({ keepTop: true }); } }, on ? icon('check') : null)),
     h('td.thumb', coverEl(w, imageUrl(w.cover), { label: false })),
     h('td', h('div.t-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', subtitleOf(w))),
@@ -227,6 +271,34 @@ function select(id) {
 }
 
 let libraryRows = 0; // quantas obras a biblioteca já tinha desenhado
+let libraryDrawn = { total: -1, at: 0 }; // a lista do último desenho completo: quantas obras e quando
+
+/**
+ * O catálogo mudou com o Acervo aberto. Durante um envio grande isso acontece o tempo todo e
+ * quase sempre só muda a situação de uma ou outra obra (o arquivo chegou ao canal): se as obras
+ * na tela continuam as mesmas, na mesma ordem, troca só as que mudaram, sem redesenhar (e
+ * reposicionar) as centenas que já estavam lá. Devolve false quando é preciso redesenhar tudo:
+ * a lista mudou, ou faz mais de 10 s que os números do topo não são atualizados.
+ */
+function patchLibrary() {
+  if (Date.now() - libraryDrawn.at > 10000) return false;
+  const list = visibleWorks();
+  if (list.length !== libraryDrawn.total) return false;
+  const els = [...root.querySelectorAll('.a-scroll [data-work][data-sig]')];
+  if (!els.length) return false;
+  for (let i = 0; i < els.length; i++) if (els[i].dataset.work !== list[i]?.id) return false;
+  els.forEach((el, i) => {
+    const w = list[i];
+    if (el.dataset.sig === tileSig(w)) return;
+    const pool = coverPool(el);
+    const nu = el.tagName === 'TR' ? workRow(w) : workTile(w);
+    reuseCovers(nu, pool);
+    el.replaceWith(nu);
+  });
+  refreshRail();
+  renderPanel();
+  return true;
+}
 function libraryView() {
   const all = works();
   const search = h('input.input', { type: 'search', placeholder: 'Buscar no acervo…', value: S.query });
@@ -244,6 +316,7 @@ function libraryView() {
       button('Importar arquivos', { kind: 'primary', iconName: 'file-in', onClick: pickFiles }), button('Importar pasta', { iconName: 'folder-open', onClick: pickFolder })), firstSteps()) };
   }
   const list = visibleWorks();
+  libraryDrawn = { total: list.length, at: Date.now() };
   // Um catálogo novo redesenha a lista: ela volta com as obras que já estavam na tela, sem pular a rolagem
   const keepRows = { initial: libraryRows, scrollRoot: '.a-scroll', onGrow: (n) => { libraryRows = n; } };
   for (const id of [...S.checked]) if (!workById(id)) S.checked.delete(id);
@@ -256,16 +329,17 @@ function libraryView() {
     [['recent', 'Mais recentes'], ['title', 'Título'], ['series', 'Série'], ['year', 'Ano']].map(([v, l]) => h('option', { value: v, selected: (S.filters.sort || 'recent') === v }, l)));
   const viewToggle = h('div.segmented', [['grid', 'grid', 'Capas'], ['list', 'list', 'Lista']].map(([v, ic, title]) => h(`button${(S.filters.view || 'grid') === v ? '.active' : ''}`, { title, onclick: () => { S.filters.view = v; renderContent({ keepTop: true }); } }, icon(ic))));
   let results;
+  const drawn = drawnWorks();
   if (!list.length) results = h('div.empty-line', icon('search'), 'Nenhuma obra com esses filtros.');
   else if ((S.filters.view || 'grid') === 'list') {
     const body = h('tbody');
     results = h('div.card', h('table.data.works-table.fixed',
       h('colgroup', [36, 42, null, 76, 140, 56, 64, 74, 110].map((w) => h('col', w ? { style: { width: `${w}px` } } : {}))),
       h('thead', h('tr', h('th', ''), h('th', ''), h('th', 'Obra'), h('th', 'Tipo'), h('th', 'Editora'), h('th', 'Ano'), h('th', 'Formato'), h('th', 'Tamanho'), h('th', 'Situação'))), body));
-    lazyFill(body, list, workRow, { batch: 80, ...keepRows });
+    lazyFill(body, list, reuseOr(drawn, 'TR', workRow), { batch: 80, ...keepRows });
   } else {
     results = h('div.book-grid.tiles');
-    lazyFill(results, list, workTile, { batch: 60, ...keepRows });
+    lazyFill(results, list, reuseOr(drawn, 'ARTICLE', workTile), { batch: 60, ...keepRows });
   }
   const body = h('div.page.wide',
     h('div.row.wrap', { style: { gap: '6px' } },
@@ -412,7 +486,7 @@ async function suggestWork(w) {
 function workInspector() {
   const w = workById(S.selected);
   if (!w) {
-    const stats = catalogStats(S.catalog);
+    const stats = cachedFor(S.catalog, 'stats', () => catalogStats(S.catalog));
     return h('div.panel-body',
       h('div.empty-insp', icon('archive'), h('div.label', 'Nenhum registro selecionado'), h('p.small', 'Clique numa capa para ver e editar a ficha.')),
       S.catalog ? h('div.card.pad', h('dl.kv', [['Obras', stats.works], ['HQs', stats.comics + stats.manga], ['Revistas', stats.magazines], ['Livros', stats.books], ['Séries', stats.series], ['Editoras', stats.publishers], ['Sem arquivo', stats.pending], ['Volume', formatBytes(stats.bytes)]].flatMap(([k, v]) => [h('dt', k), h('dd.mono', String(v))]))) : null);
@@ -481,7 +555,7 @@ function workInspector() {
 // ── Séries ───────────────────────────────────────────────────────────────
 
 function seriesView() {
-  const list = seriesList(works());
+  const list = cachedFor(S.catalog, 'series', () => seriesList(works()));
   const info = new Map((S.catalog?.series || []).map((s) => [normalize(s.name), s]));
   const card = (s) => {
     const i = info.get(s.key) || {};
@@ -738,6 +812,7 @@ async function boot() {
       // Digitando na ficha, na busca ou na descrição de uma série: só a lista
       if (typing && S.view.name === 'library') { const scroll = root.querySelector('.a-scroll'); const top = scroll.scrollTop; const pool = coverPool(scroll); current = libraryView(); clear(scroll, current.body); reuseCovers(scroll, pool); scroll.scrollTop = top; refreshRail(); }
       else if (typing) refreshRail();
+      else if (S.view.name === 'library' && patchLibrary()) { /* só as obras que mudaram */ }
       else renderContent({ keepTop: true });
     } else refreshRail();
   });
@@ -753,6 +828,7 @@ async function boot() {
   });
   api.on('queue:job', (j) => {
     const i = S.jobs.findIndex((x) => x.id === j.id);
+    jobsChanged();
     if (i >= 0) S.jobs[i] = j; else S.jobs.push(j);
     if (S.view.name === 'queue') current?.updateJob?.(j);
     else if (S.view.name === 'library') {
@@ -761,8 +837,8 @@ async function boot() {
       if (el && w) { const pool = coverPool(el); const nu = el.tagName === 'TR' ? workRow(w) : workTile(w); reuseCovers(nu, pool); el.replaceWith(nu); }
     }
   });
-  api.on('queue:removed', (id) => { S.jobs = S.jobs.filter((j) => j.id !== id); if (S.view.name === 'queue') current?.refresh?.(); });
-  api.on('queue:reset', (jobs) => { S.jobs = jobs; if (S.view.name === 'queue') current?.refresh?.(); });
+  api.on('queue:removed', (id) => { jobsChanged(); S.jobs = S.jobs.filter((j) => j.id !== id); if (S.view.name === 'queue') current?.refresh?.(); });
+  api.on('queue:reset', (jobs) => { jobsChanged(); S.jobs = jobs; if (S.view.name === 'queue') current?.refresh?.(); });
   api.on('queue:summary', (s) => {
     const changed = s.active !== S.queueSummary.active || s.errors !== S.queueSummary.errors;
     S.queueSummary = s;

@@ -2,7 +2,7 @@
 // catálogo e para a fila de envio; na lista fica só o que espera você (repetida para escolher,
 // arquivo com erro, grande demais). A lista fica à esquerda; a ficha da obra escolhida, à direita.
 // Sem o canal aberto nada é enviado sozinho: a lista aparece inteira, com o botão de enviar.
-import { h, clear, icon, button, busyButton, toast, modal, confirmDialog } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, modal, confirmDialog, lazyFill } from './shared/ui.js';
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
@@ -168,11 +168,23 @@ async function chooseVersion(d) {
   return true;
 }
 
+// A lista é redesenhada a cada arquivo lido. Linha que não mudou volta como estava (sem piscar
+// a capa nem refazer centenas de linhas), e só as primeiras são desenhadas: o resto, ao rolar.
+let rowsShown = 0;
+const rowSig = (d) => `${JSON.stringify(d)}|${S.impChecked.has(d.id) ? 'c' : ''}|${extrasOf(d).map((x) => x.format).join(',')}`;
+function drawnRows() {
+  const pool = new Map();
+  document.querySelectorAll('.import-list .item[data-draft][data-sig]').forEach((el) => pool.set(`${el.dataset.draft}|${el.dataset.sig}`, el));
+  return pool;
+}
+/** Texto curto que muda quando a linha muda (o texto inteiro seria grande demais para guardar em cada linha). */
+function shortSig(text) { let a = 0; let b = 0; for (let i = 0; i < text.length; i++) { a = (a * 31 + text.charCodeAt(i)) | 0; b = (b * 131 + text.charCodeAt(i)) | 0; } return `${text.length}.${a}.${b}`; }
+
 function row(d) {
   const w = asWork(d);
   const check = h(`button.ck${S.impChecked.has(d.id) ? '.on' : ''}`, { title: 'Marcar', onclick: (e) => { e.stopPropagation(); if (S.impChecked.has(d.id)) S.impChecked.delete(d.id); else S.impChecked.add(d.id); repaint(); } }, S.impChecked.has(d.id) ? icon('check') : null);
   const sub = [d.meta.kind === 'book' ? (d.meta.authors || [])[0] : d.meta.publisher, d.meta.year, d.name].filter(Boolean).join(' · ');
-  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id }, onclick: () => { S.impSelected = d.id; repaint(); } },
+  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; repaint(); } },
     check,
     h('div.item-cover', coverEl(w, fileUrl(d.cover?.file), { label: false })),
     h('div.grow', { style: { minWidth: 0 } }, h('div.item-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', { title: d.path }, sub)),
@@ -316,6 +328,16 @@ export function importView() {
   const allOn = checked.length > 0 && checked.length === list.length;
   const totalSize = list.reduce((n, d) => n + (d.size || 0), 0);
   const auto = !!S.imp?.auto;
+  const drawn = drawnRows();
+  const items = h('div.items');
+  if (list.length) {
+    lazyFill(items, list, (d) => {
+      const el = drawn.get(`${d.id}|${shortSig(rowSig(d))}`);
+      if (!el) return row(d);
+      el.classList.toggle('sel', S.impSelected === d.id);
+      return el;
+    }, { batch: 60, initial: Math.max(60, Math.min(rowsShown, list.length)), scrollRoot: '.a-scroll', onGrow: (n) => { rowsShown = n; } });
+  }
   const body = dropTarget(h('div.import-list',
     scanStrip(),
     S.imp?.autoNote ? h('div.banner.warn', icon('clock'), h('div.text', auto ? `${S.imp.autoNote} ${plural(onTheWay(), 'obra espera', 'obras esperam')} para entrar na fila de envio.` : S.imp.autoNote)) : null,
@@ -329,7 +351,7 @@ export function importView() {
       checked.length > 1 ? button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkDialog(checked) }) : null,
       checked.length ? button('Tirar da lista', { size: 'small', kind: 'ghost', iconName: 'trash', onClick: () => apply(api.importer.remove(checked)) }) : null,
       h('span.spacer'), h('span.small.faint', 'Arraste mais arquivos para cá')),
-    h('div.items', list.map(row))],
+    items],
     S.imp?.skipped?.length ? skippedPanel() : null));
   return {
     chips: [h('span.chip', auto ? (list.length ? plural(list.length, 'obra espera você', 'obras esperam você') : 'nada esperando você') : plural(list.length, 'obra', 'obras'))],

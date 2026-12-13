@@ -59,8 +59,12 @@ class CatalogStore extends EventEmitter {
    * @param {string} [o.writer]             quem publica ("Alexandria Admin · NOME-DO-PC")
    * @param {number} [o.publishDelayMs]     espera depois de uma alteração
    * @param {number} [o.confirmDelayMs]     espera antes de reler o canal para confirmar
+   * @param {number} [o.saveDelayMs]        junta as gravações em disco de alterações seguidas (0: grava a cada uma).
+   *                                        Com milhares de obras o arquivo tem vários MB; gravá-lo a cada obra enviada pesa.
+   * @param {() => number} [o.minPublishGapMs] tempo mínimo entre duas publicações no canal (0: sem mínimo). Durante
+   *                                        um envio grande, publicar o catálogo inteiro a cada obra disputa a conexão com os arquivos.
    */
-  constructor({ dir, telegram, getChannelId, writer = '', publishDelayMs = PUBLISH_DELAY_MS, confirmDelayMs = CONFIRM_DELAY_MS }) {
+  constructor({ dir, telegram, getChannelId, writer = '', publishDelayMs = PUBLISH_DELAY_MS, confirmDelayMs = CONFIRM_DELAY_MS, saveDelayMs = 0, minPublishGapMs = () => 0 }) {
     super();
     this.file = path.join(dir, 'catalog-work.json');
     this.baseFile = path.join(dir, 'catalog-base.json');
@@ -71,6 +75,9 @@ class CatalogStore extends EventEmitter {
     this.writer = String(writer || '').slice(0, 120);
     this.publishDelayMs = publishDelayMs;
     this.confirmDelayMs = confirmDelayMs;
+    this.saveDelayMs = saveDelayMs;
+    this.minPublishGapMs = minPublishGapMs;
+    this.saveTimer = null;
     // { channelId, baseRevision, baseStamp, messageId, dirty, sent, catalog, publishedAt }
     //   dirty: há alterações que ainda não foram gravadas no canal
     //   sent:  { publishId, revision } da última gravação, até a releitura confirmar
@@ -108,10 +115,19 @@ class CatalogStore extends EventEmitter {
     };
   }
 
-  _save() { if (this.work) writeJsonAtomic(this.file, this.work); }
+  _save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (this.work) writeJsonAtomic(this.file, this.work);
+  }
+
+  /** Grava agora o que estava esperando (ao fechar o app). */
+  flush() { if (this.saveTimer) this._save(); }
 
   _changed() {
-    this._save();
+    if (this.saveDelayMs > 0) {
+      if (!this.saveTimer) { this.saveTimer = setTimeout(() => this._save(), this.saveDelayMs); this.saveTimer.unref?.(); }
+    } else this._save();
     this.emit('catalog', this.catalog);
     this.emit('status', this.publicStatus());
   }
@@ -406,6 +422,9 @@ class CatalogStore extends EventEmitter {
   schedulePublish(delay = this.publishDelayMs) {
     clearTimeout(this.timer);
     if (!this.work?.dirty) return;
+    // Publicou há pouco e ainda há muito por vir: espera o intervalo mínimo
+    const gap = Number(this.minPublishGapMs()) || 0;
+    if (gap > 0 && this.work.publishedAt) delay = Math.max(delay, this.work.publishedAt + gap - Date.now());
     this._setStatus({ state: 'pending', error: null });
     this.timer = setTimeout(() => this.publish().catch(() => {}), delay);
     this.timer.unref?.();
@@ -500,6 +519,8 @@ class CatalogStore extends EventEmitter {
   }
 
   reset() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     clearTimeout(this.timer);
     clearTimeout(this.verifyTimer);
     this.work = null;

@@ -37,10 +37,27 @@ export const fileUrl = (p) => (p ? `file:///${String(p).replace(/\\/g, '/').repl
 const ACTIVE = ['waiting', 'packing', 'uploading'];
 export const isActiveJob = (j) => ACTIVE.includes(j.stage);
 
+// Envios por obra. Com milhares de envios e milhares de obras, procurar na lista inteira a cada
+// capa do Acervo custava dezenas de milhões de comparações por redesenho: o índice é refeito só
+// quando a fila muda (jobsChanged) e alguém pergunta.
+let jobIndex = null;
+/** A fila mudou (um envio entrou, saiu ou mudou de etapa): o índice é refeito na próxima consulta. */
+export function jobsChanged() { jobIndex = null; }
+
 /** Último envio de uma obra (ativo, com erro ou concluído). */
 export function jobForWork(workId) {
-  const list = S.jobs.filter((j) => j.target?.workId === workId && j.stage !== 'canceled');
-  return list.filter(isActiveJob).pop() || list.filter((j) => j.stage === 'error' || j.stage === 'interrupted').pop() || null;
+  if (!jobIndex) {
+    jobIndex = new Map();
+    for (const j of S.jobs) {
+      const id = j.target?.workId;
+      if (!id || j.stage === 'canceled') continue;
+      const cur = jobIndex.get(id) || { active: null, problem: null };
+      if (isActiveJob(j)) cur.active = j; else if (j.stage === 'error' || j.stage === 'interrupted') cur.problem = j;
+      jobIndex.set(id, cur);
+    }
+  }
+  const e = jobIndex.get(workId);
+  return e ? e.active || e.problem : null;
 }
 
 export const STAGE_LABEL = { waiting: 'Na fila', packing: 'Juntando páginas', uploading: 'Enviando', done: 'Publicado', error: 'Falhou', canceled: 'Cancelado', interrupted: 'Interrompido' };
