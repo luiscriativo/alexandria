@@ -326,7 +326,7 @@ async function checkExisting(d, m) {
     if (existingChecks.size > 4000) existingChecks.clear();
     existingChecks.set(ref.messageId, r);
   }
-  d.existingCheck = { key: ref.messageId, ok: !!r.ok, reason: r.ok ? null : r.reason };
+  d.existingCheck = { key: ref.messageId, ok: !!r.ok, reason: r.ok ? null : r.reason, junk: !!r.trailingJunk };
   return true;
 }
 let comparing = false;

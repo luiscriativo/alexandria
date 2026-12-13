@@ -149,7 +149,7 @@ class Inbox extends EventEmitter {
     if (d.existingCheck?.key === key) return false;
     let r;
     try { r = await fileCheck.checkLocal(file, w.format); } catch { return false; }
-    d.existingCheck = { key, ok: !!r.ok, reason: r.ok ? null : r.reason };
+    d.existingCheck = { key, ok: !!r.ok, reason: r.ok ? null : r.reason, junk: !!r.trailingJunk };
     return true;
   }
 
