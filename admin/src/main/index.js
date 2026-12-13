@@ -833,7 +833,9 @@ async function workCoverPicks(id) {
   if (!w.file?.messageId) throw userError('O arquivo desta obra ainda não chegou ao canal e o original não está mais neste computador. Use "Procurar com o Claude" ou "Trocar capa".', 'MISSING');
   const size = w.file.size || 0;
   if (size > 400 * 1024 * 1024) throw userError(`O original não está mais neste computador e o arquivo do canal tem ${formatBytes(size)}: grande demais para baixar só para escolher a capa. Use "Procurar com o Claude" ou "Trocar capa".`, 'TOO_BIG');
-  const temp = path.join(userDir('capas-escolha'), `do-canal-${crypto.randomUUID()}.${w.format}`);
+  // Fora da pasta das escolhas de capa: ela é esvaziada na primeira escolha depois de abrir o app
+  // (o arquivo recém-baixado sumia antes de ser lido, e a resposta era "nenhuma imagem")
+  const temp = path.join(userDir('baixado-do-canal'), `${crypto.randomUUID()}.${w.format}`);
   const head = 'Baixando o arquivo do canal para escolher a capa';
   core.send('busy', { message: `${head}…` });
   try {
@@ -860,7 +862,7 @@ async function workCoverPicks(id) {
     return { ok: true, ...(await picks.fromFiles([{ file: temp, format: w.format, folder: false }])) };
   } finally {
     core.send('busy', null);
-    fs.rm(temp, { force: true }, () => {});
+    fs.rm(path.dirname(temp), { recursive: true, force: true, maxRetries: 3 }, () => {});
   }
 }
 
