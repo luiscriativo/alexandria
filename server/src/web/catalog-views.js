@@ -634,7 +634,13 @@ function askRow(d) {
   const w = asWork(d);
   const m = d.duplicateOf;
   const ex = m.existing || {};
-  const keepOld = suggestionOf(d) === 'keep';
+  const sug = suggestionOf(d);
+  const first = m.workId ? 'do acervo' : 'primeiro';
+  // O botão diz o que acontece (antes era "Aceitar", com a resposta numa etiqueta à parte)
+  const verb = sug === 'keep' ? `Ficar com o ${first}` : sug === 'replace' ? 'Ficar com o novo' : 'Manter as duas';
+  const verbTitle = sug === 'keep' ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : sug === 'replace' ? 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)' : 'Ficam as duas: o novo entra como obra separada';
+  const why = coversDiffer(d) ? 'capas diferentes' : existingBroken(d) ? `o ${first} não abre` : existingJunk(d) ? `o ${first} tem o final estragado` : '';
+  const whyTitle = coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : existingBroken(d) ? d.existingCheck.reason : existingJunk(d) ? 'O arquivo do acervo abre no leitor, mas sobrou lixo depois do fim dele (por isso o tamanho maior). O novo é o mesmo livro, já consertado.' : '';
   const on = C.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
@@ -647,33 +653,35 @@ function askRow(d) {
       h('div.small.faint.ellipsis', { title: d.rel }, `Novo: ${formatBytes(d.size)} · ${d.rel || d.name}`)),
     h('span.fmt', fmtName(d.format)),
     h('div.item-ask-actions',
-      h('span.badge.warn', { title: coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : existingBroken(d) ? d.existingCheck.reason : existingJunk(d) ? 'O arquivo do acervo abre no leitor, mas sobrou lixo depois do fim dele (por isso o tamanho maior). O novo é o mesmo livro, já consertado.' : 'As capas são parecidas; o arquivo maior costuma ser o scan de melhor qualidade' }, suggestionText(d)),
+      why ? h('span.small.imp-why', { title: whyTitle }, why) : null,
       h('div.row', { style: { gap: '6px' } },
-        button('Aceitar', { size: 'small', kind: 'primary', iconName: 'check', title: coversDiffer(d) ? 'Ficam as duas: o novo entra como obra separada' : keepOld ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)', onClick: stop(() => resolve(d.id, suggestionOf(d))) }),
-        button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes (capas diferentes): o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
-        button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande', onClick: stop(() => chooseVersion(d)) }))));
+        button(verb, { size: 'small', kind: 'primary', title: verbTitle, onClick: stop(() => resolve(d.id, sug)) }),
+        sug === 'new' ? null : button('Manter as duas', { size: 'small', kind: 'ghost', title: 'São obras diferentes: o novo entra como obra separada', onClick: stop(() => resolve(d.id, 'new')) }),
+        button('', { size: 'small', kind: 'ghost', iconName: 'layers', title: 'Comparar em tamanho grande e escolher', onClick: stop(() => chooseVersion(d)) }))));
 }
 
-/** Aceita de uma vez a sugestão de todas as repetidas (ou só das marcadas). */
-async function acceptSuggestions(list) {
-  const keep = list.filter((d) => suggestionOf(d) === 'keep').length;
-  const both = list.filter((d) => suggestionOf(d) === 'new').length;
-  const swap = list.length - keep - both;
-  const lines = [
-    keep ? `Em ${plural(keep, 'obra', 'obras')} fica o arquivo que já estava: o novo sai da entrada.` : '',
-    swap ? `Em ${plural(swap, 'obra', 'obras')} fica o arquivo novo, no lugar do que já estava.` : '',
-    both ? `Em ${plural(both, 'obra', 'obras')} as capas são bem diferentes: ficam as duas, e o novo entra como obra separada.` : '',
-  ].filter(Boolean);
-  const yes = await confirmDialog({ title: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}?`, message: h('div.col', { style: { gap: '8px' } }, lines.map((t) => h('p.muted', t)), h('p.small.faint', 'O arquivo que não ficar vai para a lixeira da biblioteca (30 dias). Antes de aceitar, use "Manter as duas" nas linhas em que as capas são de obras diferentes.')), confirmLabel: `Aceitar ${plural(list.length, 'sugestão', 'sugestões')}` });
-  if (!yes) return;
+/**
+ * A mesma escolha para todas as repetidas de um tipo (ou só para as marcadas dele). Antes um botão
+ * só "aceitava as sugestões" e juntava descartar, substituir e manter no mesmo clique.
+ * kind: 'keep' (fica o do acervo), 'replace' (fica o novo) ou 'new' (capas diferentes: ficam as duas).
+ */
+async function resolveKind(kind, list) {
+  const n = list.length;
+  const one = n === 1;
+  const spec = {
+    new: { title: one ? 'Manter as duas?' : `Manter as duas em ${n} obras?`, confirm: one ? 'Manter as duas' : `Manter as duas em ${n}`, text: `${one ? 'O arquivo novo entra' : `Os ${n} arquivos novos entram`} como obra separada, além da que já está no acervo.`, done: (k) => `${plural(k, 'obra entrou', 'obras entraram')} como obra separada.` },
+    keep: { title: one ? 'Descartar o arquivo novo?' : `Descartar ${n} arquivos novos?`, confirm: one ? 'Descartar o novo' : `Descartar os ${n} novos`, text: `Fica o arquivo que já estava. ${one ? 'O novo vai' : 'Os novos vão'} para a lixeira da biblioteca (30 dias).`, done: (k) => `${plural(k, 'arquivo novo foi', 'arquivos novos foram')} para a lixeira: ficou o que já estava.` },
+    replace: { danger: true, title: one ? 'Substituir o arquivo do acervo?' : `Substituir ${n} arquivos do acervo?`, confirm: one ? 'Substituir o do acervo' : `Substituir os ${n} do acervo`, text: `${one ? 'O arquivo novo fica' : `Os ${n} arquivos novos ficam`} no lugar ${one ? 'do que já estava, que vai' : 'dos que já estavam, que vão'} para a lixeira da biblioteca (30 dias).`, done: (k) => `${plural(k, 'arquivo novo ficou', 'arquivos novos ficaram')} no lugar do que já estava.` },
+  }[kind];
+  if (!spec || !(await confirmDialog({ title: spec.title, message: spec.text, confirmLabel: spec.confirm, danger: !!spec.danger }))) return;
   let done = 0;
   let last = null;
   let failed = '';
   for (const id of list.map((d) => d.id)) {
     const d = draftById(id);
-    // Uma escolha anterior pode ter resolvido esta (ou tirado a obra da lista)
-    if (!isVersionAsk(d)) continue;
-    const r = await api.importer.resolve(id, suggestionOf(d));
+    // Uma escolha anterior pode ter resolvido esta (ou tirado a obra da lista), ou a sugestão mudou
+    if (!isVersionAsk(d) || suggestionOf(d) !== kind) continue;
+    const r = await api.importer.resolve(id, kind);
     if (!r?.ok) { failed = r?.error || 'não foi possível aplicar'; break; }
     last = r;
     setImportState(r.state);
@@ -681,7 +689,7 @@ async function acceptSuggestions(list) {
   }
   C.impChecked.clear();
   if (last) autoToast(last.auto);
-  if (done) toast('success', `${plural(done, 'sugestão aceita', 'sugestões aceitas')}.`);
+  if (done) toast('success', spec.done(done));
   if (failed) toast('error', `Parei em uma delas: ${failed}`);
   host.repaint({ keepScroll: true });
 }
@@ -923,7 +931,13 @@ export function importView() {
           if (r?.ok) { setImportState(r.state); host.repaint({ keepScroll: true }); } else toast('error', r?.error || 'Não foi possível tirar da lista.');
         } }) : null,
         checked.length ? button('Apagar da entrada', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: busy, title: 'Os arquivos saem da pasta entrada e vão para a lixeira da biblioteca (30 dias)', onClick: () => discard(checked.map((d) => d.id)) }) : null,
-        asks.length ? busyButton(checked.length ? `Aceitar a sugestão das ${asks.length} marcadas` : `Aceitar as ${asks.length} sugestões`, { size: 'small', kind: 'primary', iconName: 'check', busyLabel: 'Aplicando…', disabled: busy, title: 'Fica o arquivo maior em cada repetida. Antes, use "Manter as duas" onde as capas forem de obras diferentes.' }, () => acceptSuggestions(asks)) : null,
+        // Um botão por tipo de decisão, com o verbo e a quantidade (valem só para as marcadas, se houver)
+        ...[['keep', (n) => (n === 1 ? 'Descartar o novo' : `Descartar os ${n} novos`), 'Fica o arquivo que já estava em cada uma; o novo vai para a lixeira (30 dias)'],
+          ['replace', (n) => (n === 1 ? 'Substituir o do acervo…' : `Substituir os ${n} do acervo…`), 'O novo fica no lugar do que já estava; o antigo vai para a lixeira (30 dias)'],
+          ['new', (n) => (n === 1 ? 'Manter as duas' : `Manter as duas em ${n}`), 'Capas diferentes: o novo entra como obra separada']].map(([kind, label, title]) => {
+          const of = asks.filter((d) => suggestionOf(d) === kind);
+          return of.length ? busyButton(`${label(of.length)}${checked.length ? ' (marcadas)' : ''}`, { size: 'small', kind: kind === 'new' ? '' : 'primary', busyLabel: 'Aplicando…', disabled: busy, title }, () => resolveKind(kind, of)) : null;
+        }),
         busyButton(saveLabel(target, checked.length > 0), { kind: asks.length ? '' : 'primary', iconName: 'archive', busyLabel: 'Guardando…', disabled: !target.length || busy }, () => commit(target.map((d) => d.id)))),
       items);
   }

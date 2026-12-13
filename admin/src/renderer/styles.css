@@ -198,7 +198,6 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 .imp-h.warn { color: var(--warn); }
 .imp-h.err { color: var(--err); }
 .imp-origin { flex: none; font-size: 11px; color: var(--text-3); border: 1px solid var(--border); border-radius: 2px; padding: 1px 6px; white-space: nowrap; }
-.imp-why { color: var(--warn); }
 .imp-err { color: var(--err); }
 .imp-ask .dup-compare { grid-template-columns: 1fr auto 1fr; gap: 10px; }
 .imp-ask .dup-card { padding: 10px; }
