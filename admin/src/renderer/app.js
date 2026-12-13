@@ -8,7 +8,7 @@ import { coverEl, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
 import { S, api, go, setNavigate, works, workById, imageUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
-import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending } from './import-view.js';
+import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending, paintScan } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
@@ -871,6 +871,8 @@ async function boot() {
   api.on('import:state', (st) => onImportState(st));
   api.on('import:progress', (p) => {
     S.impProgress = p?.stage === 'done' ? null : p;
+    // Listando a pasta: a contagem de obras achadas sobe na faixa de andamento
+    if (p?.stage === 'scanning' && S.view.name === 'import') { paintScan(); return; }
     const strip = root.querySelector('.import-list .progress > div');
     if (strip && p?.total) strip.style.width = `${Math.round((p.done / p.total) * 100)}%`;
   });

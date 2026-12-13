@@ -200,12 +200,20 @@ function scanStrip() {
   const pct = sc.total ? Math.round((sc.done / sc.total) * 100) : 0;
   const way = onTheWay();
   const reading = (sc.done || 0) < (sc.total || 0);
-  const title = sc.stage === 'scanning' ? `Procurando obras… ${plural(sc.found || 0, 'encontrada', 'encontradas')}`
+  const title = sc.stage === 'scanning' ? (sc.found ? `Procurando obras… ${plural(sc.found, 'encontrada', 'encontradas')}` : 'Abrindo a pasta…')
     : reading ? `Analisando ${Math.min((sc.done || 0) + 1, sc.total || 1)} de ${sc.total}` : `Mandando para a fila de envio… ${plural(way, 'obra', 'obras')}`;
-  return h('div.panel.pad.col', { style: { gap: '8px' } },
-    h('div.row', icon('loader', 'spin'), h('b', title), h('span.small.muted.ellipsis.grow', reading ? sc.current || '' : ''),
+  const looking = sc.stage === 'scanning' ? `Lendo a lista de arquivos da pasta${sc.scanned ? ` · ${sc.scanned.toLocaleString('pt-BR')} itens vistos` : ''}. Em pasta de rede isso pode levar alguns segundos.` : '';
+  return h('div.panel.pad.col.scan-strip', { style: { gap: '8px' } },
+    h('div.row', icon('loader', 'spin'), h('b', title), h('span.small.muted.ellipsis.grow', sc.stage === 'scanning' ? looking : reading ? sc.current || '' : ''),
       way && reading ? h('span.small.faint', `${plural(way, 'obra', 'obras')} a caminho da fila de envio`) : null),
     sc.stage === 'analyzing' ? h('div.progress', h('div', { style: { width: `${pct}%` } })) : h('div.progress.indeterminate', h('div')));
+}
+
+/** Atualiza só a faixa de andamento (a contagem sobe enquanto a pasta é listada). */
+export function paintScan() {
+  const el = document.querySelector('.scan-strip');
+  const nu = scanStrip();
+  if (el && nu) el.replaceWith(nu);
 }
 
 /** Primeiros passos (aparece com a importação vazia). */

@@ -286,6 +286,7 @@ function resolveDuplicate(id, resolution) {
 // A lista da importação muda a cada arquivo lido e a cada obra enviada: a tela recebe o estado
 // no máximo 4 vezes por segundo (sempre o mais novo), em vez de uma vez por mudança
 let stateTimer = null;
+let lastScanSent = 0;
 function sendState() {
   if (stateTimer) return;
   stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); }, 250);
@@ -322,7 +323,15 @@ async function addToImport(paths) {
   const before = s.scan || { done: 0, total: 0 };
   s.scan = { ...before, stage: 'scanning', found: 0, scanned: 0 };
   sendState();
-  const { entries, skipped } = importer.scanPaths(list, { signal: s.ac.signal, onProgress: (p) => { s.scan = { ...s.scan, ...p }; core.send('import:progress', s.scan); } });
+  // Sem prender a janela: numa pasta de rede com milhares de arquivos a listagem leva vários segundos
+  const { entries, skipped } = await importer.scanPathsAsync(list, { signal: s.ac.signal, onProgress: (p) => {
+    if (session !== s || !s.scan) return;
+    s.scan = { ...s.scan, ...p };
+    // A tela mostra a contagem subindo; avisar a cada arquivo achado seria milhares de avisos
+    const now = Date.now();
+    if (now - lastScanSent > 120) { lastScanSent = now; core.send('import:progress', s.scan); }
+  } });
+  if (session !== s) return null;
   s.skipped.push(...skipped.map((x) => ({ ...x, name: path.basename(x.path) })));
   const key = (p) => path.resolve(p).toLowerCase();
   const known = new Set([...s.drafts.map((d) => key(d.path)), ...s.todo.map((e) => key(e.path))]);

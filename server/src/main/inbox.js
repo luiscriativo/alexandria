@@ -219,7 +219,7 @@ class Inbox extends EventEmitter {
       const tally = newTally();
       try {
         this._setProgress({ stage: 'scanning', done: 0, total: 0, current: '' });
-        const { entries, skipped } = importer.scanPaths([this.dir], { signal: ac.signal });
+        const { entries, skipped } = await importer.scanPathsAsync([this.dir], { signal: ac.signal });
         // ".part" é um envio pelo navegador ainda em andamento: não é um arquivo recusado
         this.skipped = skipped.filter((x) => !/\.part$/i.test(x.path)).map((x) => ({ name: path.basename(x.path), rel: relTo(this.dir, x.path), reason: x.reason }));
         const now = Date.now();

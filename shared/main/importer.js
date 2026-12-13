@@ -87,6 +87,75 @@ function scanPaths(paths, { signal, onProgress } = {}) {
   return { entries, skipped };
 }
 
+/**
+ * O mesmo que scanPaths, sem prender o app: numa pasta de rede com milhares de arquivos, listar
+ * e perguntar o tamanho de cada um leva vários segundos, e na versão acima a janela congela até
+ * acabar. Aqui as consultas ao disco são esperadas (em grupos, para não ir uma a uma) e o app
+ * continua respondendo. Mesma ordem e mesmo resultado.
+ */
+async function scanPathsAsync(paths, { signal, onProgress } = {}) {
+  const P = fs.promises;
+  const entries = [];
+  const skipped = [];
+  const seen = new Set();
+  let scanned = 0;
+  const sizesOf = async (files) => {
+    const out = [];
+    for (let i = 0; i < files.length; i += 32) out.push(...await Promise.all(files.slice(i, i + 32).map((f) => P.stat(f).then((s) => s.size))));
+    return out;
+  };
+  const push = (p, size, folder) => {
+    const key = path.resolve(p).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ path: p, name: path.basename(p), size, folder });
+    onProgress?.({ found: entries.length, scanned });
+  };
+  const walk = async (dir, depth) => {
+    if (signal?.aborted) throw abortError();
+    let list;
+    try { list = await P.readdir(dir, { withFileTypes: true }); } catch (err) { skipped.push({ path: dir, reason: `sem acesso (${err.code || err.message})` }); return; }
+    // Pasta só com imagens (ver isImageFolder): é uma HQ solta
+    const files = list.filter((e) => e.isFile() && !IGNORE.test(e.name));
+    const images = files.filter((e) => formats.isImageName(e.name));
+    if (images.length >= 2 && !files.some((e) => formats.isSupportedName(e.name)) && images.length >= files.length - 2) {
+      const pages = archive.sortPages(images.map((e) => e.name)).map((n) => path.join(dir, n));
+      push(dir, (await sizesOf(pages)).reduce((n, x) => n + x, 0), true);
+      return;
+    }
+    list.sort((a, b) => naturalCompare(a.name, b.name));
+    // Os arquivos seguidos têm o tamanho perguntado em grupo; a ordem da lista é mantida
+    let run = [];
+    const flush = async () => {
+      if (!run.length) return;
+      const batch = run; run = [];
+      const sizes = await sizesOf(batch);
+      batch.forEach((p, i) => push(p, sizes[i], false));
+    };
+    for (const e of list) {
+      if (signal?.aborted) throw abortError();
+      const p = path.join(dir, e.name);
+      scanned++;
+      if (IGNORE.test(e.name)) continue;
+      if (e.isDirectory()) { await flush(); if (depth < MAX_DEPTH) await walk(p, depth + 1); else skipped.push({ path: p, reason: 'pasta funda demais' }); continue; }
+      if (!e.isFile()) continue;
+      if (formats.isSupportedName(e.name)) run.push(p);
+      else if (!formats.isImageName(e.name)) skipped.push({ path: p, reason: 'formato não aceito' });
+      if (scanned % 50 === 0) onProgress?.({ found: entries.length, scanned });
+    }
+    await flush();
+  };
+  for (const p of paths) {
+    let st;
+    try { st = await P.stat(p); } catch { skipped.push({ path: p, reason: 'não encontrado' }); continue; }
+    if (st.isDirectory()) await walk(p, 0);
+    else if (formats.isSupportedName(p)) push(p, st.size, false);
+    else skipped.push({ path: p, reason: formats.isImageName(p) ? 'imagem solta (escolha a pasta inteira)' : 'formato não aceito' });
+  }
+  onProgress?.({ found: entries.length, scanned });
+  return { entries, skipped };
+}
+
 // ── Impressão digital (para não enviar a mesma obra duas vezes) ───────────
 
 /** Tamanho + começo + fim do arquivo (rápido mesmo em arquivos grandes). */
@@ -362,4 +431,4 @@ function uploadName(work) {
   return formats.fileNameFor(base, work.format);
 }
 
-module.exports = { scanPaths, imagesIn, isImageFolder, fingerprint, folderFingerprint, guessKind, coverEntry, epubImages, fileImages, analyzeEntry, emptyMeta, uploadName };
+module.exports = { scanPaths, scanPathsAsync, imagesIn, isImageFolder, fingerprint, folderFingerprint, guessKind, coverEntry, epubImages, fileImages, analyzeEntry, emptyMeta, uploadName };
