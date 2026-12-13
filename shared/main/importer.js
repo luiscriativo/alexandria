@@ -14,6 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const formats = require('./formats');
 const archive = require('./archive');
+const zipRepair = require('./zip-repair');
 const md = require('./metadata');
 
 const IGNORE = /^(\.ds_store|thumbs\.db|desktop\.ini|\._.*)$/i;
@@ -375,7 +376,20 @@ async function analyzeEntry(entry, { imaging, saveCover, signal } = {}) {
         // Um EPUB é um ZIP: se ele não abre (download cortado no meio) ou não tem o índice do
         // livro, o leitor não consegue abrir. Antes isto passava sem erro — a obra entrava no
         // acervo só com o nome do arquivo, sem capa, e só se descobria ao tentar ler.
-        const inside = await archive.listEntries(entry.path, 'cbz');
+        let inside;
+        try { inside = await archive.listEntries(entry.path, 'cbz'); } catch (err) {
+          // O índice do fim não serve, mas o conteúdo pode estar inteiro (sobrou lixo depois do
+          // fim, índice apontando errado): nesse caso o arquivo é regravado com um índice novo.
+          // Cortado no meio não tem conserto: fica o erro de antes.
+          if (signal?.aborted || err?.code === 'ENOENT') throw err;
+          const fix = zipRepair.repairZipFile(entry.path, { require: ['META-INF/container.xml'] });
+          if (!fix.ok) throw err;
+          inside = await archive.listEntries(entry.path, 'cbz');
+          draft.size = fs.statSync(entry.path).size;
+          draft.fingerprint = fingerprint(entry.path);
+          draft.repaired = true;
+          draft.notes.push('O arquivo estava com o final estragado, mas o conteúdo estava inteiro: foi consertado.');
+        }
         if (!inside.some((e) => /^META-INF\/container\.xml$/i.test(String(e.name).replace(/\\/g, '/')))) throw Object.assign(new Error('Este arquivo não é um EPUB válido: falta o índice do livro (META-INF/container.xml).'), { friendly: true });
         const r = await epubDetails(entry.path);
         embedded = { ...r.meta, _source: 'file' };

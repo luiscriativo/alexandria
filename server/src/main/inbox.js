@@ -291,6 +291,8 @@ class Inbox extends EventEmitter {
           const d = await importer.analyzeEntry(e, { imaging: this.imaging, saveCover: (input) => covers.prepareImage(input, this.coverDir, this.imaging, { source: 'arquivo' }), signal: ac.signal });
           if (ac.signal.aborted) break;
           d.key = key;
+          // Arquivo consertado na leitura (ZIP com o final estragado): o tamanho mudou, a chave também
+          if (d.repaired) { const now = this._stat(e.path, false); if (now) d.key = this._key(e.path, now.size, now.mtimeMs); }
           wm.fitToCatalog(d, this.store.works);
           this.drafts.push(d);
           done++;

@@ -57,6 +57,11 @@ async function zipEntries(file) {
     zip.on('end', () => resolve(list));
     zip.on('error', reject);
     zip.readEntry();
+  }).catch(async (err) => {
+    // Índice estragado no meio da lista: sem fechar aqui o arquivo ficava aberto (e, no Windows,
+    // preso: não dava para consertar, mover nem apagar) até o programa fechar.
+    await new Promise((done) => { zip.once('close', done); try { zip.close(); } catch { done(); } setTimeout(done, 500); });
+    throw err;
   });
   return { zip, entries };
 }
