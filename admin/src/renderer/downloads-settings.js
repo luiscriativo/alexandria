@@ -76,8 +76,12 @@ export function settingsDownloads({ rerender }) {
     h('h2', 'Prowlarr (as fontes)'),
     h('div.card',
       row('Endereço', 'Onde o Prowlarr abre no navegador.', field('prowlarrUrl', { placeholder: 'http://192.168.0.250:9696', mono: true })),
-      row('Chave da API', 'No Prowlarr: Settings → General → API Key.', secret('prowlarrKey', { onSaved: rerender })),
-      tester('Testar', () => api.dl.testProwlarr(), (r) => `Prowlarr ${r.version} respondeu. Fontes com livros: ${r.sites.length ? r.sites.join(', ') : 'nenhuma (ligue Amigos Share, BJ-Share ou CapybaraBR por lá)'}.`)),
+      row('Chave da API', 'No Prowlarr: Settings → General → API Key. Com ela o Admin também usa as chaves dos sites que já estão lá, para navegar página por página no CapybaraBR e no Amigos Share.', secret('prowlarrKey', { onSaved: rerender })),
+      tester('Testar', () => api.dl.testProwlarr(), (r) => {
+        const ok = (r.pages || []).filter((p) => p.ok).map((p) => p.name);
+        const bad = (r.pages || []).filter((p) => !p.ok);
+        return `Prowlarr ${r.version} respondeu. Fontes com livros: ${r.sites.length ? r.sites.join(', ') : 'nenhuma (ligue Amigos Share, BJ-Share ou CapybaraBR por lá)'}.${ok.length ? ` Com páginas: ${ok.join(' e ')} (pela chave que está no Prowlarr).` : ''}${bad.length ? ` Sem páginas, só as novidades e a busca: ${bad.map((p) => `${p.name} (${p.error})`).join('; ')}.` : ''}`;
+      })),
 
     h('h2', 'Transmission (quem baixa)'),
     h('div.card',
@@ -87,14 +91,6 @@ export function settingsDownloads({ rerender }) {
       tester('Testar', () => api.dl.testTransmission(), (r) => `Transmission ${r.version} respondeu. Baixa em "${r.dir}"${r.free != null ? `, com ${formatBytes(r.free)} livres` : ''}.${r.local ? (r.localOk ? '' : ' A pasta deste computador (abaixo) não está acessível agora.') : ' Falta dizer onde essa pasta aparece neste computador (abaixo).'}`),
       row('A pasta de download neste computador', 'Para o Admin ler o que foi baixado: o mesmo lugar em que o Transmission salva, visto daqui (uma pasta de rede).', h('div.col', { style: { gap: '6px', alignItems: 'flex-end' } }, localField, h('div.row', { style: { gap: '6px' } }, guess, pick))),
       h('div', { style: { padding: '0 16px 12px' } }, localOut)),
-
-    h('h2', 'Páginas de verdade (direto no site)'),
-    h('p.small.muted', { style: { margin: 0 } }, 'O Prowlarr só entrega o que entrou por último em cada site. Para navegar página por página (e, no CapybaraBR, separar os e-books dos audiolivros), o Admin fala direto com o site usando a chave que você já pôs no Prowlarr. Não precisa preencher nada aqui: os campos servem só se você quiser usar outra chave. O BJ-Share não oferece isso: fica com a busca e as novidades.'),
-    h('div.card',
-      row('CapybaraBR', 'Em branco, vale a chave que está no Prowlarr.', secret('capybaraKey', { placeholder: 'outra chave (opcional)', onSaved: rerender })),
-      tester('Testar', () => api.dl.testCapybara(), (r) => `${r.from === 'prowlarr' ? 'A chave do Prowlarr vale' : 'A chave digitada aqui vale'}.${r.sample ? ` Mais recente: ${r.sample}` : ''}`),
-      row('Amigos Share', 'Em branco, vale a chave que está no Prowlarr.', secret('amigosKey', { placeholder: 'outra chave (opcional)', onSaved: rerender })),
-      tester('Testar', () => api.dl.testAmigos(), (r) => `${r.from === 'prowlarr' ? 'A chave do Prowlarr vale' : 'A chave digitada aqui vale'}.${r.sample ? ` Mais recente: ${r.sample}` : ''}`)),
 
     h('h2', 'Semeio'),
     h('p.small.muted', { style: { margin: 0 } }, 'Por quantos dias você quer semear cada livro antes de excluir do servidor. É a sua meta: serve para a contagem na tela Downloads e para o aviso antes de excluir. 0 = sem meta. Nada é excluído sozinho.'),

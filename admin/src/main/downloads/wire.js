@@ -76,12 +76,13 @@ function setupDownloads(c) {
   // Só em desenvolvimento: --dl-fake=http://127.0.0.1:8497 aponta tudo para scripts/fake-downloads.js
   const fake = dev('dl-fake');
   if (fake && !get('prowlarrUrl')) {
-    core.settings.set({ prowlarrUrl: fake, prowlarrKey: 'demo', transmissionUrl: fake, capybaraKey: 'demo', amigosKey: 'demo', dlLocalDir: path.resolve(dev('dl-fake-dir') || c.userDir('..', 'downloads')) });
+    core.settings.set({ prowlarrUrl: fake, prowlarrKey: 'demo', transmissionUrl: fake, dlLocalDir: path.resolve(dev('dl-fake-dir') || c.userDir('..', 'downloads')) });
   }
-  // A chave de cada site: a que você digitou aqui ou, sem ela, a que já está no Prowlarr
+  // A chave de cada site com API própria é a que você já pôs no Prowlarr (nada é digitado nem guardado aqui)
+  if (core.settings.hasSecret('capybaraKey') || core.settings.hasSecret('amigosKey')) core.settings.set({ capybaraKey: '', amigosKey: '' }); // de uma versão anterior, que pedia as chaves
   const fromProwlarr = { at: 0, keys: {} };
-  const capybara = new Capybara(() => get('capybaraKey') || fromProwlarr.keys.capybarabr || '', fake ? { base: `${fake}/capy` } : {});
-  const amigos = new Amigos(() => get('amigosKey') || fromProwlarr.keys.amigosshare || '', fake ? { base: `${fake}/amigos` } : {});
+  const capybara = new Capybara(() => fromProwlarr.keys.capybarabr || '', fake ? { base: `${fake}/capy` } : {});
+  const amigos = new Amigos(() => fromProwlarr.keys.amigosshare || '', fake ? { base: `${fake}/amigos` } : {});
   /** Lê do Prowlarr as chaves dos sites (a cada 10 minutos, ou quando o Prowlarr muda). */
   async function loadSiteKeys(force = false) {
     if (!prowlarr.configured() || (!force && Date.now() - fromProwlarr.at < 600000)) return;
@@ -89,10 +90,10 @@ function setupDownloads(c) {
     try {
       const before = JSON.stringify(fromProwlarr.keys);
       fromProwlarr.keys = await prowlarr.siteKeys();
-      if (JSON.stringify(fromProwlarr.keys) !== before) { if (!get('capybaraKey')) capybara.reset(); if (!get('amigosKey')) amigos.reset(); }
+      if (JSON.stringify(fromProwlarr.keys) !== before) { capybara.reset(); amigos.reset(); }
     } catch { /* sem o Prowlarr agora: fica o que já se sabia */ }
   }
-  const keyInfo = () => ({ capybara: capybara.configured(), amigos: amigos.configured(), capybaraFrom: get('capybaraKey') ? 'here' : fromProwlarr.keys.capybarabr ? 'prowlarr' : '', amigosFrom: get('amigosKey') ? 'here' : fromProwlarr.keys.amigosshare ? 'prowlarr' : '' });
+  const keyInfo = () => ({ capybara: capybara.configured(), amigos: amigos.configured() });
   const direct = { capybarabr: capybara, amigosshare: amigos };
   // Resultados que vieram direto de um site baixam pelo próprio site (nunca com a chave do Prowlarr)
   prowlarr.direct = (rel) => { const s = direct[rel.direct]; if (!s) throw Object.assign(new Error('Este resultado não pode ser baixado agora.'), { friendly: true }); return s.torrent(rel); };
@@ -473,11 +474,17 @@ function setupDownloads(c) {
     handle('dl:testProwlarr', async () => {
       const v = await prowlarr.test();
       const targets = onePerSite(bookTargets(await cachedIndexers(true)));
-      return { ok: true, ...v, sites: targets.map((t) => siteName(t.site, t.name)) };
+      await loadSiteKeys(true);
+      // Os sites com API própria: a chave que está no Prowlarr dá as páginas seguintes?
+      const pages = [];
+      for (const [k, s] of Object.entries(direct)) {
+        if (!targets.some((t) => t.site === k)) continue;
+        if (!s.configured()) { pages.push({ name: SITES[k].name, ok: false, error: 'o Prowlarr não informou a chave deste site' }); continue; }
+        try { s.reset(); await s.test(); pages.push({ name: SITES[k].name, ok: true }); } catch (err) { pages.push({ name: SITES[k].name, ok: false, error: err.message }); }
+      }
+      return { ok: true, ...v, sites: targets.map((t) => siteName(t.site, t.name)), pages };
     });
     handle('dl:testTransmission', () => testTransmission());
-    handle('dl:testCapybara', async () => { await loadSiteKeys(true); capybara.reset(); return { ok: true, ...(await capybara.test()), from: keyInfo().capybaraFrom }; });
-    handle('dl:testAmigos', async () => { await loadSiteKeys(true); amigos.reset(); return { ok: true, ...(await amigos.test()), from: keyInfo().amigosFrom }; });
     handle('dl:guessLocal', () => guessLocalDir());
     handle('dl:pickFolder', async () => {
       const r = await c.electron.dialog.showOpenDialog(core.win, { title: 'Onde a pasta de download do Transmission aparece neste computador', defaultPath: get('dlLocalDir') || undefined, properties: ['openDirectory'] });
@@ -501,8 +508,6 @@ function setupDownloads(c) {
       if (['transmissionUrl', 'transmissionUser', 'transmissionPassword'].some((k) => k in patch)) transmission.sessionId = null;
       if (Object.keys(patch).some((k) => /^(transmission|dl)/.test(k))) downloads.schedule(0);
       if ('googleBooksKey' in patch) covers.resume(); // chave nova: volta a procurar capas agora
-      if ('capybaraKey' in patch) capybara.reset();
-      if ('amigosKey' in patch) amigos.reset();
       if ('seedGoals' in patch) core.send('dl:reset', downloads.publicList());
       if ('prowlarrUrl' in patch || 'prowlarrKey' in patch) { indexerCache = null; fromProwlarr.at = 0; fromProwlarr.keys = {}; }
     });

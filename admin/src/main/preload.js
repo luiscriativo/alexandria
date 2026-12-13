@@ -134,8 +134,6 @@ contextBridge.exposeInMainWorld('api', {
     sites: () => invoke('dl:sites'),
     testProwlarr: () => invoke('dl:testProwlarr'),
     testTransmission: () => invoke('dl:testTransmission'),
-    testCapybara: () => invoke('dl:testCapybara'),
-    testAmigos: () => invoke('dl:testAmigos'),
     guessLocal: () => invoke('dl:guessLocal'),
     pickFolder: () => invoke('dl:pickFolder'),
   },
