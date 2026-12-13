@@ -413,11 +413,29 @@ function fromOpenLibrary(doc) {
   };
 }
 
+// A cota gratuita do Google acabou (HTTP 429): por meia hora os pedidos vão direto com a chave,
+// sem gastar um pedido recusado antes de cada um. Depois disso, tenta o gratuito de novo.
+let freeBlockedUntil = 0;
+const FREE_RETRY_MS = 30 * 60000;
+
+/** Google Books: primeiro de graça; a sua chave só entra se o gratuito recusar por limite. */
+async function googleJson(url, googleKey, signal, fetchImpl, now = Date.now) {
+  const withKey = () => getJson(`${url}&key=${encodeURIComponent(googleKey)}`, signal, fetchImpl);
+  if (googleKey && now() < freeBlockedUntil) return withKey();
+  try {
+    return await getJson(url, signal, fetchImpl);
+  } catch (err) {
+    if (err?.status !== 429 || !googleKey) throw err;
+    freeBlockedUntil = now() + FREE_RETRY_MS;
+    return withKey();
+  }
+}
+
 /**
  * Procura a obra nas duas bases. q: { isbn, title, authors[], language }. Devolve até `limit`
  * candidatos, os do mesmo idioma primeiro. Uma base fora do ar não impede a outra.
- * googleKey: a sua chave do Google Books (sem ela, o pedido usa a cota anônima, que é de todo mundo
- * e costuma acabar no meio do dia: "HTTP 429").
+ * googleKey: a sua chave do Google Books, usada só quando a cota gratuita (anônima, de todo mundo)
+ * acaba: "HTTP 429". Enquanto o gratuito responde, a chave não é gasta.
  */
 async function lookup(q, { signal, limit = 8, fetchImpl = fetch, googleKey = '' } = {}) {
   const isbn = cleanIsbn(q.isbn);
@@ -426,11 +444,11 @@ async function lookup(q, { signal, limit = 8, fetchImpl = fetch, googleKey = '' 
   if (!isbn && !title) return { results: [], errors: [] };
   const errors = [];
   const g = isbn ? `isbn:${isbn}` : `intitle:${title}${author ? `+inauthor:${author}` : ''}`;
-  const googleUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(g)}&maxResults=8&printType=books${googleKey ? `&key=${encodeURIComponent(googleKey)}` : ''}`;
+  const googleUrl = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(g)}&maxResults=8&printType=books`;
   const olParams = isbn ? `isbn=${isbn}` : `title=${encodeURIComponent(title)}${author ? `&author=${encodeURIComponent(author)}` : ''}`;
   const olUrl = `https://openlibrary.org/search.json?${olParams}&limit=6&fields=key,title,subtitle,author_name,publisher,first_publish_year,isbn,language,number_of_pages_median,subject,cover_i`;
   const [google, ol] = await Promise.all([
-    getJson(googleUrl, signal, fetchImpl).then((d) => (d.items || []).map(fromGoogle)).catch((err) => { errors.push(`Google Books: ${err.message}`); return []; }),
+    googleJson(googleUrl, googleKey, signal, fetchImpl).then((d) => (d.items || []).map(fromGoogle)).catch((err) => { errors.push(`Google Books: ${err.message}`); return []; }),
     getJson(olUrl, signal, fetchImpl).then((d) => (d.docs || []).map(fromOpenLibrary)).catch((err) => { errors.push(`Open Library: ${err.message}`); return []; }),
   ]);
   // Intercala as duas bases e tira repetidos (mesmo ISBN ou mesmo título + ano)
@@ -448,25 +466,22 @@ async function lookup(q, { signal, limit = 8, fetchImpl = fetch, googleKey = '' 
 }
 
 /**
- * Confere a chave do Google Books com uma consulta. { ok, usingKey, message }
- * Sem chave, diz como está a cota anônima agora.
+ * Confere o Google Books: como está o gratuito agora e, se houver chave, se ela vale. { ok, usingKey, message }
  */
 async function testGoogle(googleKey = '', { fetchImpl = fetch } = {}) {
-  const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:Dom Casmurro')}&maxResults=1${googleKey ? `&key=${encodeURIComponent(googleKey)}` : ''}`;
-  try {
-    await getJson(url, null, fetchImpl);
-    return { ok: true, usingKey: !!googleKey, message: googleKey ? 'A chave vale: o Google Books respondeu.' : 'O Google Books respondeu sem chave (a cota anônima ainda não acabou hoje).' };
-  } catch (err) {
-    const s = err?.status;
-    const message = s === 429 ? (googleKey ? 'A cota de hoje desta chave acabou. Volta amanhã.' : 'A cota anônima do Google Books acabou por hoje. Com uma chave sua, a cota é só sua.')
-      : s === 400 || s === 403 ? (googleKey ? 'O Google não aceitou esta chave. Confira se ela foi copiada inteira e se a "Books API" está ativada no projeto dela.' : 'O Google Books recusou o pedido.')
-        : s ? `O Google Books respondeu com erro ${s}.` : 'Sem conexão com o Google Books agora.';
-    return { ok: false, usingKey: !!googleKey, message };
-  }
+  const base = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('intitle:Dom Casmurro')}&maxResults=1`;
+  const ask = (url) => getJson(url, null, fetchImpl).then(() => 0, (err) => err?.status || -1);
+  const free = await ask(base);
+  const freeText = free === 0 ? 'O gratuito está respondendo agora' : free === 429 ? 'A cota gratuita acabou por hoje' : free > 0 ? `O gratuito respondeu com erro ${free}` : 'Sem conexão com o Google Books agora';
+  if (!googleKey) return { ok: free === 0, usingKey: false, message: `${freeText}${free === 429 ? '. Com uma chave sua, a busca continua quando isso acontece.' : '.'}` };
+  if (free < 0) return { ok: false, usingKey: true, message: `${freeText}.` };
+  const mine = await ask(`${base}&key=${encodeURIComponent(googleKey)}`);
+  const keyText = mine === 0 ? 'a sua chave vale' : mine === 429 ? 'a cota de hoje da sua chave também acabou' : mine === 400 || mine === 403 ? 'o Google não aceitou a sua chave (confira se foi copiada inteira e se a "Books API" está ativada no projeto dela)' : `a sua chave deu erro ${mine}`;
+  return { ok: mine === 0, usingKey: true, message: `${freeText}; ${keyText}.${mine === 0 ? (free === 0 ? ' Ela só é usada quando o gratuito acabar.' : ' Ela está sendo usada agora.') : ''}` };
 }
 
 module.exports = {
   titleCase, fixCase, plainText, decodeEntities, splitNames, cleanIsbn, yearOf,
   parseFileName, parseComicInfo, opfPathFromContainer, parseOpf, opfStructure, imageRefs, parseFb2, parseMobi, fromPdfInfo,
-  FIELDS, merge, fromGoogle, fromOpenLibrary, lookup, testGoogle,
+  FIELDS, merge, fromGoogle, fromOpenLibrary, lookup, testGoogle, googleJson,
 };

@@ -440,7 +440,7 @@ function googleCard() {
     out.replaceChildren(icon(r?.test?.ok ? 'check' : 'alert'), ` ${r?.test?.message || r?.error || 'Sem resposta.'}`);
   });
   return h('div.card.set-card', h('h2', 'Google Books'),
-    h('p', 'A busca de dados na internet (título, autor, capa) usa o Google Books. Sem chave, ele atende pela cota anônima, que é de todo mundo e costuma acabar no meio do dia. Com uma chave sua, gratuita, a cota é só sua: em console.cloud.google.com, crie um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".'),
+    h('p', 'A busca de dados na internet (título, autor, capa) usa o Google Books. O servidor usa sempre o gratuito, sem chave; essa cota é de todo mundo e costuma acabar no meio do dia. Com uma chave sua aqui, ela entra só nessa hora: em console.cloud.google.com, crie um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".'),
     h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } }, input, googleKeyHas ? button('Esquecer', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => save('') }) : null, test, out));
 }
 

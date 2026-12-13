@@ -759,7 +759,7 @@ function settingsMetadata() {
     h('h2', 'Busca nas bases de livros'),
     h('div.card',
       setting('Google Books e Open Library', 'Botão "Buscar dados na internet" na ficha. Só o título, o autor ou o ISBN da obra são enviados, sem conta.', switchSetting('onlineLookup')),
-      setting('Chave do Google Books (opcional)', 'Sem chave, o Google atende pela cota anônima, que é de todo mundo e costuma acabar no meio do dia (a busca volta vazia e as capas de Buscar livros não aparecem). Com uma chave sua, gratuita, a cota é só sua. Crie em console.cloud.google.com: um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".', secretField('googleBooksKey', { onSaved: () => renderContent({ keepTop: true }) })),
+      setting('Chave do Google Books (opcional)', 'O Admin usa sempre o Google Books de graça, sem chave. Essa cota é de todo mundo e costuma acabar no meio do dia: a busca volta vazia e as capas de Buscar livros não aparecem. Com uma chave sua aqui, ela entra só nessa hora. Crie em console.cloud.google.com: um projeto, ative a "Books API" e, em Credenciais, crie uma "Chave de API".', secretField('googleBooksKey', { onSaved: () => renderContent({ keepTop: true }) })),
       testerRow('Testar', async () => { const r = await api.meta.testGoogle(); return r?.error ? r : r.test.ok ? r.test : { error: r.test.message }; }, (t) => t.message)),
     h('h2', 'Claude'),
     h('div.card',
