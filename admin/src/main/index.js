@@ -222,6 +222,7 @@ function newSession() {
     autoFails: 0,          // tentativas seguidas que falharam
     autoUntil: 0,          // não tentar de novo antes desta hora (pausa pedida pelo Telegram, queda de conexão)
     autoNote: '',          // por que o envio direto está esperando (aparece na tela)
+    startedAt: Date.now(),
   };
   return session;
 }
@@ -386,6 +387,40 @@ function serial(fn) {
 const AUTO_GROUP = 20;
 
 /**
+ * Por que o envio direto não está andando, se não está: obras lidas e prontas esperando há mais
+ * de 90 s sem nenhum grupo entrar. Vai para a tela (aviso na Importar) e para o registro, para
+ * a causa nunca mais ficar invisível.
+ */
+function whyStalled(s) {
+  if (!s || s.autoOff || Date.now() < s.autoUntil) return null; // esses casos já têm o próprio aviso
+  const ready = planOf(s, findDups(s.drafts)).ids.length;
+  if (!ready) return null;
+  if (Date.now() - (s.lastSentAt || s.startedAt || Date.now()) < 90000) return null;
+  const st = store?.publicStatus() || {};
+  if (!core.telegram.channel) return `o canal do Telegram não está aberto (situação da conexão: ${core.telegram.status?.state || 'desconhecida'})`;
+  if (!store?.catalog) return 'o catálogo do canal não está carregado';
+  if (st.conflict) return 'o catálogo está em conflito (veja o aviso no topo da janela)';
+  if (s.step && Date.now() - s.step.at > 60000) return `ele está há ${formatWait(Math.round((Date.now() - s.step.at) / 1000))} ${s.step.what}, sem resposta`;
+  return `${plural(ready, 'obra pronta', 'obras prontas')} esperando sem motivo aparente`;
+}
+setInterval(() => {
+  const s = session;
+  if (!s) return;
+  const why = whyStalled(s);
+  if (why) {
+    const note = `O envio direto está parado: ${why}.`;
+    if (s.stallNote !== note) { s.stallNote = note; logImport(`envio direto parado: ${why} · ${s.drafts.length} na lista`); }
+    s.autoNote = note;
+    sendState();
+    autoSend(s); // se era só alguém que não chamou de novo, isto destrava
+  } else if (s.stallNote) {
+    if (s.autoNote === s.stallNote) s.autoNote = '';
+    s.stallNote = '';
+    sendState();
+  }
+}, 30000).unref?.();
+
+/**
  * Envio direto: manda para o catálogo e para a fila tudo o que não espera uma decisão. Se o
  * Telegram pedir uma pausa ou a conexão cair, espera e tenta de novo sozinho (o que já foi não
  * volta); só depois de várias falhas seguidas desiste e mostra a lista inteira, com o botão.
@@ -407,6 +442,7 @@ function autoSend(s) {
     let failure = null;
     try {
       const r = await commitImport(ids, { auto: true });
+      s.lastSentAt = Date.now();
       s.sent.works += r.works; s.sent.extras += r.extras; s.sent.replaced += r.replaced; s.sent.same += r.same; s.sent.noCover += r.noCover || 0; s.sent.resent += r.resent || 0;
       failure = r.failed || null; // parou no meio: o que já tinha capa foi; o resto fica para a próxima tentativa
     } catch (err) {
@@ -564,7 +600,9 @@ async function commitImport(ids, { auto = false } = {}) {
   // Antes de mandar as capas: sem o catálogo carregado as obras não seriam salvas (e as capas ficariam soltas no canal)
   if (!store.catalog) throw userError('O catálogo do canal ainda não foi carregado. Confira a conexão e tente de novo.', 'NO_CATALOG');
   if (store.publicStatus().conflict) throw userError('Resolva primeiro o conflito do catálogo (aviso no topo).', 'CONFLICT');
-  const limit = uploadLimit(await checkPremium({ maxAge: 60 * 1000 }));
+  step(s, 'conferindo a conta no Telegram');
+  // A conferência da conta é só para o limite por arquivo: se o Telegram não responder em 8 s, vale o que já se sabia
+  const limit = uploadLimit(await within(checkPremium({ maxAge: 60 * 1000 }), 8000).catch(() => isPremium()));
   const tooBig = ready.filter((d) => !d.pack && d.size > limit);
   const dups = findDups(s.drafts);
   const actionOf = (d) => dups.get(d.id)?.action || 'new';
@@ -612,6 +650,7 @@ async function commitImport(ids, { auto = false } = {}) {
         continue;
       }
       if (d.cover?.file && fs.existsSync(d.cover.file)) {
+        step(s, `enviando a capa de "${d.name}"`);
         try {
           const ref = await sendCover(fs.readFileSync(d.cover.file), `🖼 Capa — ${w.series && w.number ? `${w.series} ${numberLabel(w)}` : w.title}`, busy);
           w.cover = { messageId: ref.messageId, width: d.cover.width || 0, height: d.cover.height || 0 };
@@ -628,6 +667,7 @@ async function commitImport(ids, { auto = false } = {}) {
       }
       items.push({ d, w });
     }
+    step(s, 'gravando no catálogo e criando os envios');
     busy({ message: 'Salvando no catálogo…' });
     const saved = items.length ? store.saveWorks(items.map((x) => x.w)) : [];
     for (const w of saved) s.recent.add(w.id);
@@ -690,11 +730,21 @@ function safeUploadName(w) {
   try { return importer.uploadName(w); } catch (err) { logImport(`nome de envio de "${w.title}" falhou: ${rawMessage(err)}`); return `${String(w.title || 'obra').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || 'obra'}.${w.format}`; }
 }
 
+/** Espera a promessa por no máximo ms; depois disso, erro de tempo esgotado (TIMEOUT: tratado como falha passageira). */
+function within(promise, ms) {
+  let t;
+  return Promise.race([promise, new Promise((_, reject) => { t = setTimeout(() => reject(new Error('TIMEOUT: o Telegram não respondeu a tempo')), ms); })]).finally(() => clearTimeout(t));
+}
+
+/** Anota o que o envio direto está fazendo agora (para o aviso de "parado" dizer onde parou). */
+function step(s, what) { if (s) s.step = { what, at: Date.now() }; }
+
 /** Manda uma capa para o canal. Pausa curta pedida pelo Telegram (até 2 min) é esperada aqui mesmo. */
 async function sendCover(buffer, caption, busy = () => {}) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await core.telegram.sendPhoto(buffer, caption);
+      // Uma capa tem poucas centenas de KB: 90 s sem resposta é conexão presa, não envio lento
+      return await within(core.telegram.sendPhoto(buffer, caption), 90000);
     } catch (err) {
       const wait = floodWaitSeconds(err);
       if (!wait || wait > 120 || attempt >= 2) throw err;
