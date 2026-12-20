@@ -84,6 +84,19 @@ keyPassword=...
 
 **Guarde uma cópia da chave (`android/keystore/alexandria-release.jks`) e das senhas fora do PC.** Sem a mesma chave, um APK novo não instala por cima do antigo: seria preciso desinstalar (e perder a conta, o progresso e as cópias de leitura).
 
+### APK na release do GitHub
+
+O workflow **Release** (Actions → Release → Run workflow) gera o `Alexandria-<versão>-android.apk` junto com os instaladores e o anexa à release. Para isso a chave fica nos segredos do repositório (Settings → Secrets and variables → Actions → New repository secret):
+
+| Segredo | Valor |
+|---|---|
+| `ALEXANDRIA_KEYSTORE_BASE64` | o arquivo `.jks` convertido em base64 (uma linha só) |
+| `ALEXANDRIA_KEYSTORE_PASSWORD` | a senha do arquivo `.jks` |
+| `ALEXANDRIA_KEY_ALIAS` | o apelido da chave dentro dele |
+| `ALEXANDRIA_KEY_PASSWORD` | a senha da chave |
+
+Sem os quatro, a release sai sem o APK e o job avisa. Pode ser a mesma chave de outro app seu.
+
 ## Testar sem conta do Telegram (modo demonstração)
 
 O APK de teste aceita o mesmo canal de demonstração do computador:

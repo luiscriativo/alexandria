@@ -30,6 +30,12 @@
 #   ghcr.io/<dono>/alexandria-server:<versão>  e  :latest  (a que o docker-compose do ZimaOS usa;
 #   num rascunho sai só a da versão, e a "latest" continua na anterior)
 # Se só a imagem falhar, "Re-run failed jobs" refaz só ela; os apps já estão publicados.
+#
+# Android (celular e tablet): Alexandria-<versão>-android.apk, assinado com a chave guardada nos
+# secrets do repositório (ALEXANDRIA_KEYSTORE_BASE64, ALEXANDRIA_KEYSTORE_PASSWORD,
+# ALEXANDRIA_KEY_ALIAS e ALEXANDRIA_KEY_PASSWORD; veja android/README.md). Sem os secrets, o job
+# avisa e a release sai sem o APK. Não há atualização automática no Android: instala-se o APK
+# novo por cima.
 
 name: Release
 
@@ -252,9 +258,85 @@ jobs:
           done
           exit 1
 
+  android:
+    name: Build Android
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # enviar o APK para o rascunho da release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: v${{ needs.prepare.outputs.version }}
+      HAS_KEY: ${{ secrets.ALEXANDRIA_KEYSTORE_BASE64 != '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Instalar dependências
+        # A raiz traz o empacotador (esbuild); o leitor, as bibliotecas que vão dentro do app
+        timeout-minutes: 15
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          npm ci || (echo "::warning::npm ci falhou, tentando de novo" && npm ci)
+          npm ci --prefix reader || (echo "::warning::npm ci falhou, tentando de novo" && npm ci --prefix reader)
+      - name: Versão ${{ needs.prepare.outputs.version }}
+        # O Gradle lê a versão do package.json da raiz (versionName e versionCode do APK)
+        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - name: Chave de assinatura
+        # Secrets: ALEXANDRIA_KEYSTORE_BASE64 (o .jks em base64), ALEXANDRIA_KEYSTORE_PASSWORD,
+        # ALEXANDRIA_KEY_ALIAS e ALEXANDRIA_KEY_PASSWORD. Sem eles o APK sai sem assinatura (não instala).
+        if: env.HAS_KEY == 'true'
+        run: |
+          mkdir -p android/keystore
+          echo "${{ secrets.ALEXANDRIA_KEYSTORE_BASE64 }}" | base64 -d > android/keystore/alexandria-release.jks
+          echo "ALEXANDRIA_KEYSTORE=keystore/alexandria-release.jks" >> "$GITHUB_ENV"
+      - name: Gerar o APK
+        env:
+          ALEXANDRIA_KEYSTORE_PASSWORD: ${{ secrets.ALEXANDRIA_KEYSTORE_PASSWORD }}
+          ALEXANDRIA_KEY_ALIAS: ${{ secrets.ALEXANDRIA_KEY_ALIAS }}
+          ALEXANDRIA_KEY_PASSWORD: ${{ secrets.ALEXANDRIA_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          node scripts/android-build.js --release
+          ls -la android/app/build/outputs/apk/release/
+      - name: Enviar para o rascunho da release
+        if: needs.prepare.outputs.release == 'true'
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::warning::Sem a chave de assinatura nos secrets (ALEXANDRIA_KEYSTORE_BASE64...): a release sai sem o APK do Android."
+            exit 0
+          fi
+          apk="android/app/build/outputs/apk/release/Alexandria-$VERSION-android.apk"
+          test -f "$apk"
+          # Cópia com nome fixo: .../releases/latest/download/Alexandria-android.apk entrega sempre a versão mais nova
+          fixed="$RUNNER_TEMP/Alexandria-android.apk"
+          cp "$apk" "$fixed"
+          meta="$RUNNER_TEMP/meta"; mkdir -p "$meta"
+          (cd "$(dirname "$apk")" && sha256sum "$(basename "$apk")"; cd "$RUNNER_TEMP" && sha256sum Alexandria-android.apk) > "$meta/meta--android--SHA256SUMS.txt"
+          for i in 1 2 3; do
+            if gh release upload "$TAG" "$apk" "$fixed" "$meta"/* --clobber; then exit 0; fi
+            echo "::warning::O envio falhou (tentativa $i de 3)"
+            sleep 20
+          done
+          exit 1
+
   release:
     name: Release
-    needs: [prepare, build]
+    needs: [prepare, build, android]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -315,6 +397,20 @@ jobs:
             echo "| **Linux** ARM | [AppImage]($R/$B-$V-linux-arm64.AppImage) · [.deb]($R/$B-$V-linux-arm64.deb) · [.rpm]($R/$B-$V-linux-aarch64.rpm) |"
             echo
             echo "**Já usa?** Os apps avisam sozinhos sobre esta versão: no Windows (e no AppImage) ela é baixada e instalada pelo próprio app; no Mac e nos pacotes .deb/.rpm o aviso abre esta página."
+            echo
+            echo "## 📱 Alexandria para Android — celular e tablet"
+            echo
+            if grep -qx "$A-$V-android.apk" "$RUNNER_TEMP/assets.txt"; then
+              echo "| Aparelho | Arquivo |"
+              echo "|---|---|"
+              echo "| **Celular e tablet Android** (Android 8 ou mais novo) | [$A-$V-android.apk]($R/$A-$V-android.apk) |"
+              echo
+              echo "Baixe o APK no aparelho e toque nele para instalar. Para atualizar, instale o APK novo por cima: a conta, o progresso e o que foi baixado continuam."
+              echo
+              echo "Endereço que sempre entrega a versão mais nova: \`https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Alexandria-android.apk\`"
+            else
+              echo "_O APK do Android não foi gerado nesta versão._"
+            fi
             echo
             echo "## 🖥️ Alexandria no servidor — ZimaOS / Docker"
             echo
