@@ -1,4 +1,32 @@
-# ✨ Alexandria 0.2.4 — importar milhares de obras sem travar
+# ✨ Alexandria 0.4.0 — pedidos de obras
+
+### 📨 Pedidos (Alexandria, Android e servidor)
+- **Não achou o que queria ler? Peça.** O Início ganhou uma chamada para pedir um livro, uma HQ ou uma revista a quem cuida do acervo. Você procura numa busca com capas, escolhe e toca em "Pedir"; se não achar, pede pelo texto que digitou.
+- **Acompanhe em Minha estante › Pedidos.** Cada pedido aparece como "Pedido" e vira "Chegou" quando a obra entra no acervo, com um aviso para abrir.
+- **No Admin, a aba Pedidos** junta o que chega do leitor de desktop e do Android (por mensagem do Telegram) e dos usuários do visualizador do Zima. **Buscar nas fontes** abre a busca com o título já digitado; **Colocar arquivo** usa um arquivo do computador e pergunta se ele vai para o Desktop, para o Zima ou para os dois; **Excluir** avisa quem pediu.
+- Os pedidos começam desligados: quem administra liga na aba Pedidos (a conta do Telegram precisa de um @usuário).
+
+## Desde a 0.2.3 (saiu na 0.3.0, sem notas)
+
+### 📱 Alexandria para Android
+- **App de leitura para celular e tablet**, em pé ou deitado, com as mesmas telas do computador e a mesma ligação direta com o Telegram.
+- **Ler offline**: "Baixar para ler offline" na obra e "Baixar a série"; a lista fica em Minha estante › No aparelho.
+- **HQ em CBZ abre por streaming**: só as páginas pedidas são buscadas.
+- **Gestos**: a página acompanha o dedo ao deslizar, dois dedos aproximam no ponto tocado e dois toques dão zoom.
+
+### 📚 Alexandria (para ler)
+- **Minhas obras**: quem lê pode guardar as próprias HQs e livros numa estante pessoal, no computador e no Android; no computador dá para arrastar vários arquivos e pesquisar os dados com o Claude.
+- **Revistas** ganharam aba própria no menu.
+
+### 🖥️ Alexandria no servidor (ZimaOS)
+- **Visualizador para celular e tablet** no endereço do servidor com `/ler/` no fim.
+- **Usuários do visualizador**: em Gerenciar › Configurações você cadastra pessoas com nome e senha; elas só leem e cada uma tem o próprio progresso.
+
+### 🗂️ Alexandria Admin
+- **Buscar livros, revistas e HQs** nas fontes (Prowlarr, CapybaraBR, Amigos Share) e **Downloads** pelo Transmission, com destino Desktop, Zima ou os dois.
+- **Modelo do Claude** escolhido numa lista e pesquisa só nas obras marcadas.
+
+## Também desde a 0.2.3 (saiu na 0.3.0, sem notas)
 
 ### ⚡ Acervos grandes (Admin)
 - **Importar milhares de arquivos não trava mais o app.** Com um acervo de 8 mil obras, o Admin ficava com o processador preso a cada arquivo lido; a leitura de 1.500 arquivos caiu de mais de 3 minutos para cerca de 20 segundos, e a tela continua respondendo durante o envio.
