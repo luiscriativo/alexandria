@@ -137,6 +137,10 @@ Uma terceira forma de usar: o Alexandria rodando num servidor caseiro (ZimaOS, o
 
 **Ler no navegador.** No topo, o seletor **Ler | Gerenciar** troca entre o cadastro e a leitura: **Ler** abre as mesmas telas do leitor de desktop (início, HQs, livros, séries, estante e o leitor de páginas, PDF e e-books), lendo direto do HD — sem baixar nada antes. O progresso de leitura fica guardado no servidor: você continua de onde parou em qualquer navegador. **Baixar** entrega o arquivo com um nome legível; tema, tamanho das letras e o jeito de ler valem para cada navegador.
 
+**No celular e no tablet.** O endereço é o mesmo do servidor na rede, com `/ler/` no fim (por exemplo `http://IP-DO-ZIMA:8484/ler/`). As telas se arrumam sozinhas: celular em pé (uma coluna, menu embaixo), celular deitado e tablet em pé (menu embaixo, peças lado a lado) e tablet deitado (o desenho do computador). No leitor, a página acompanha o dedo ao deslizar para o lado, dois dedos aproximam e afastam no ponto tocado, dois toques seguidos no meio dão zoom e tocar nas bordas vira a página. O **Gerenciar** continua feito para o navegador do computador.
+
+**Usuários do visualizador.** Em **Gerenciar › Configurações › Usuários do visualizador** o administrador (quem tem a senha da interface) cadastra pessoas com nome e senha, troca a senha delas e as remove. Quem é cadastrado entra pelo mesmo endereço, preenchendo "Usuário" e "Senha", e só lê: não vê o Gerenciar, não envia arquivos e não vê o que está só no canal do Telegram. Cada pessoa tem o próprio progresso de leitura. O administrador entra deixando "Usuário" em branco.
+
 **Pesquisar com o Claude.** A imagem já traz o Claude Code. Ele pesquisa as obras na internet e preenche série, número, autores, editora, ano, gênero e sinopse — nas obras da importação, numa obra do acervo (você escolhe campo a campo) ou revisando o acervo em lotes de 10. Só os nomes dos arquivos e os dados já encontrados vão para ele. O login é o da **sua conta do Claude** (planos Pro, Max, Team ou Enterprise), sem chave de API:
 
 1. No seu computador (não no Zima), rode `claude setup-token` num terminal e autorize no navegador.

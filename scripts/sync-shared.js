@@ -23,7 +23,7 @@ const root = path.join(__dirname, '..');
 const shared = path.join(root, 'shared');
 const ESM_FROM_MAIN = ['format.js', 'catalog-view.js', 'gate-core.js', 'series-tools.js'];
 /** Telas do leitor copiadas para o servidor (server/src/web/ler/). */
-const READER_UI = ['app.js', 'viewer.js', 'styles.css'];
+const READER_UI = ['app.js', 'viewer.js', 'styles.css', 'touch.css', 'small.css'];
 /** Parte principal do leitor que o app de Android usa como está (android/node-src/). */
 const READER_MAIN = ['catalog-manager.js', 'library.js', 'books.js', 'progress-store.js'];
 const NOTE = 'Pasta gerada automaticamente por scripts/sync-shared.js a partir de shared/.\nNão edite aqui: as mudanças seriam apagadas. Edite em shared/ na raiz do projeto.\n';

@@ -287,7 +287,9 @@ function topbar() {
     onServer() && remoteCount() ? h('div.segmented.scope', { title: 'O que a biblioteca mostra' },
       h(`button${S.scope !== 'all' ? '.active' : ''}`, { type: 'button', onclick: () => { S.scope = 'hd'; render(); } }, 'No meu HD'),
       h(`button${S.scope === 'all' ? '.active' : ''}`, { type: 'button', title: `Inclui ${remoteCount()} que ${remoteCount() === 1 ? 'está' : 'estão'} só no canal do Telegram`, onclick: () => { S.scope = 'all'; render(); } }, 'Tudo')) : null,
-    onServer() ? h('nav.mode-switch', { 'aria-label': 'Modo' },
+    // Usuário do visualizador (cadastrado pelo administrador do servidor): sem Gerenciar, com a saída
+    onServer() && S.info.readerOnly ? busyButton('', { kind: 'ghost', iconName: 'log-out', title: `Sair (${S.info.userName})`, busyLabel: '' }, () => api.session.logout())
+    : onServer() ? h('nav.mode-switch', { 'aria-label': 'Modo' },
       h('a.on', { href: '/ler/', 'aria-current': 'page', title: 'Ler: capas, séries, o leitor e a sua estante' }, icon('book-open'), h('span', 'Ler')),
       h('a', { href: '/', title: 'Gerenciar: importar, cadastrar e cuidar do acervo' }, icon('edit'), h('span', 'Gerenciar'))) : [
       h('button.conn', { title: st.channelTitle ? `Canal: ${st.channelTitle}` : 'Conexão', onclick: () => go('diagnostics') },
@@ -1391,7 +1393,7 @@ function settingsView() {
       sub: onServer() ? 'A aparência e o jeito de ler. Valem para este navegador.' : `Aparência, leitura, a conta do Telegram e o espaço que o Alexandria usa neste ${device()}.`,
       record: [
         h('div.label', 'Ficha do leitor'),
-        h('div.reader-id', h('span.code', onServer() ? 'Biblioteca' : u?.name || 'Sem conta'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
+        h('div.reader-id', h('span.code', onServer() ? S.info.userName || 'Biblioteca' : u?.name || 'Sem conta'), u?.premium ? h('span.badge.signal', { title: 'Conta do Telegram Premium' }, icon('star'), 'Premium') : null),
         barcode(u?.id || 'alexandria', { width: 200 }),
         kvTable([
           [onServer() ? 'Onde' : 'Canal', onServer() ? 'No HD do servidor' : st.channelTitle || st.channel?.title || '—'],

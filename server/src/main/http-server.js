@@ -37,6 +37,12 @@ const CSP = "default-src 'self'; img-src 'self' data: blob: https:; font-src 'se
 // não consegue rodar scripts próprios) e o PDF.js usa decodificadores em WebAssembly
 const CSP_READER = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 
+/** O que um usuário do visualizador pode pedir: só o que as telas de leitura usam. */
+const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:all', 'reader:progress:update', 'reader:progress:finished', 'reader:book:open', 'reader:book:close', 'reader:book:assets']);
+/** Os avisos que chegam a um usuário do visualizador (o resto é do Gerenciar). */
+const READER_EVENTS = new Set(['work:saved', 'work:removed', 'catalog:reload', 'library:status', 'book:pages']);
+const ADMIN_ONLY = { ok: false, error: 'Só o administrador da biblioteca pode fazer isto.', code: 'FORBIDDEN' };
+
 function parseCookies(header) {
   const out = {};
   for (const part of String(header || '').split(';')) {
@@ -63,7 +69,7 @@ class WebServer {
     this.port = port;
     this.host = host;
     this.log = log;
-    this.clients = new Map(); // resposta aberta de /api/events → código de sessão
+    this.clients = new Map(); // resposta aberta de /api/events → { token (código de sessão), admin }
     this.server = http.createServer((req, res) => {
       this._route(req, res).catch((err) => {
         this.log(`erro em ${req.method} ${req.url}: ${err?.stack || err}`);
@@ -165,38 +171,42 @@ class WebServer {
     if (p === '/api/health') return this._json(res, 200, { ok: true });
 
     const token = this._token(req);
-    const authed = this.auth.check(token);
+    const who = this.auth.who(token);
+    const authed = !!who;
+    const admin = !!who?.admin;
     const meta = { ip: req.socket.remoteAddress || '', ua: req.headers['user-agent'] || '' };
 
     if (req.method === 'GET' && p === '/api/auth/state') {
-      return this._json(res, 200, { needsSetup: this.auth.needsSetup(), authenticated: authed, app: { name: this.core.appName, version: this.core.version } });
+      return this._json(res, 200, { needsSetup: this.auth.needsSetup(), authenticated: authed, role: who ? (admin ? 'admin' : 'user') : null, user: who?.name || null, hasUsers: this.auth.hasUsers(), app: { name: this.core.appName, version: this.core.version } });
     }
     if (req.method === 'GET' && p === '/api/events') {
       if (!authed) return this._json(res, 401, { ok: false, error: 'Entre com a senha.' });
-      return this._events(req, res, token);
+      return this._events(req, res, token, admin);
     }
     if (req.method !== 'POST' && !(req.method === 'PUT' && p === '/api/upload')) return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
     if (!this._sameSite(req)) return this._json(res, 403, { ok: false, error: 'Pedido recusado: ele não veio da interface do Alexandria.' });
     // Os dois pedidos que trazem um arquivo no corpo (não JSON)
     if (p === '/api/upload' || p === '/api/cover') {
       if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
+      if (!admin) { req.resume(); return this._json(res, 403, ADMIN_ONLY); }
       return p === '/api/upload' ? this._upload(req, res, url) : this._cover(req, res, url);
     }
 
     let body;
     try { body = await this._body(req); } catch (err) { return this._json(res, err.status || 400, { ok: false, error: err.message }); }
 
-    if (p.startsWith('/api/auth/')) return this._auth(res, p.slice('/api/auth/'.length), body, { token, authed, meta });
+    if (p.startsWith('/api/auth/')) return this._auth(res, p.slice('/api/auth/'.length), body, { token, authed, admin, meta });
     if (p.startsWith('/api/rpc/')) {
       if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
       let channel;
       try { channel = decodeURIComponent(p.slice('/api/rpc/'.length)); } catch { return this._json(res, 400, { ok: false, error: 'Pedido inválido.' }); }
-      return this._json(res, 200, await this.core.invoke(channel, body.args));
+      if (!admin && !READER_CHANNELS.has(channel)) return this._json(res, 403, ADMIN_ONLY);
+      return this._json(res, 200, await this.core.invoke(channel, body.args, { userId: admin ? null : who.userId }));
     }
     return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
   }
 
-  async _auth(res, action, body, { token, authed, meta }) {
+  async _auth(res, action, body, { token, authed, admin, meta }) {
     try {
       if (action === 'setup') {
         const t = await this.auth.setup(body.password, meta);
@@ -204,14 +214,33 @@ class WebServer {
         return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie(t) });
       }
       if (action === 'login') {
-        const t = await this.auth.login(body.password, meta);
-        return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie(t) });
+        const t = await this.auth.login(body.password, meta, body.user);
+        return this._json(res, 200, { ok: true, role: this.auth.who(t)?.admin ? 'admin' : 'user' }, { 'Set-Cookie': this._sessionCookie(t) });
       }
       if (action === 'logout') {
         this.auth.logout(token);
         return this._json(res, 200, { ok: true }, { 'Set-Cookie': this._sessionCookie('') });
       }
       if (!authed) return this._json(res, 401, { ok: false, error: 'Sessão encerrada. Entre de novo.' });
+      if (!admin) return this._json(res, 403, ADMIN_ONLY);
+      // Usuários do visualizador: só o administrador cadastra, troca a senha e remove
+      if (action === 'users') return this._json(res, 200, { ok: true, users: this.auth.users() });
+      if (action === 'user-add') {
+        const u = await this.auth.addUser(body.name, body.password);
+        this.log(`usuário do visualizador cadastrado: ${u.name}`);
+        return this._json(res, 200, { ok: true, user: u, users: this.auth.users() });
+      }
+      if (action === 'user-password') {
+        await this.auth.setUserPassword(body.id, body.password);
+        this.log('senha de um usuário do visualizador trocada');
+        return this._json(res, 200, { ok: true, users: this.auth.users() });
+      }
+      if (action === 'user-remove') {
+        this.auth.removeUser(body.id);
+        this.core.reading.forgetUser(body.id);
+        this.log('usuário do visualizador removido');
+        return this._json(res, 200, { ok: true, users: this.auth.users() });
+      }
       if (action === 'logout-all') {
         this.auth.logoutAll(token);
         return this._json(res, 200, { ok: true, sessions: this.auth.sessionCount() });
@@ -231,22 +260,23 @@ class WebServer {
 
   // ── Avisos (Server-Sent Events) ──────────────────────────────────────────
 
-  _events(req, res, token) {
+  _events(req, res, token, admin) {
     res.writeHead(200, this._headers({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' }));
     res.write('retry: 3000\n\n');
-    this.clients.set(res, token);
+    this.clients.set(res, { token, admin });
     req.on('close', () => this.clients.delete(res));
   }
 
   _broadcast(channel, data) {
     if (!this.clients.size) return;
     const line = `data: ${JSON.stringify({ channel, data: data === undefined ? null : data })}\n\n`;
-    for (const res of this.clients.keys()) { try { res.write(line); } catch { this.clients.delete(res); } }
+    const forReaders = READER_EVENTS.has(channel);
+    for (const [res, c] of this.clients) { if (!c.admin && !forReaders) continue; try { res.write(line); } catch { this.clients.delete(res); } }
   }
 
   /** Sessão encerrada (saiu, trocou a senha): fecha os avisos dessas abas. */
   _dropInvalidClients() {
-    for (const [res, token] of this.clients) {
+    for (const [res, { token }] of this.clients) {
       if (!this.auth.check(token)) { try { res.end(); } catch { /* já fechou */ } this.clients.delete(res); }
     }
   }

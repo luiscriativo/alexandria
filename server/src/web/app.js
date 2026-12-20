@@ -2,7 +2,7 @@
 // pesquisa com o Claude (claude-views.js), Telegram (telegram-views.js), painel do HD,
 // diagnóstico e configurações.
 import { api } from './api.js';
-import { h, clear, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, confirmDialog, promptDialog } from './shared/ui.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { readerMark } from './shared/logos.js';
 import { meter, kvTable } from './shared/widgets.js';
@@ -20,6 +20,7 @@ const S = {
   library: null,    // situação do HD (ver library-volume.js)
   online: true,     // a conexão de avisos com o servidor está de pé
   entered: false,
+  hasUsers: false,  // há usuários do visualizador cadastrados (a entrada mostra o campo "Usuário")
 };
 
 // ── Peças ────────────────────────────────────────────────────────────────
@@ -84,14 +85,17 @@ function renderSetup() {
 }
 
 function renderLogin(message = '') {
-  const p = passwordField('Senha', { autocomplete: 'current-password', autofocus: true });
+  const user = h('input.input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: false, maxLength: 40 });
+  user.id = 'f-login-user';
+  const userField = S.hasUsers ? h('div.field', h('label', { for: user.id }, 'Usuário'), user, h('div.hint', 'Administrador da biblioteca: deixe em branco.')) : null;
+  const p = passwordField('Senha', { autocomplete: 'current-password', autofocus: !S.hasUsers });
   const error = h('div.form-error', { role: 'alert' }, message);
   const submit = button('Entrar', { kind: 'primary', size: 'large', type: 'submit' });
   const form = h('form.form', { onsubmit: async (e) => {
     e.preventDefault();
     error.textContent = '';
     submit.disabled = true;
-    const r = await api.auth.login(p.input.value);
+    const r = await api.auth.login(p.input.value, user.value);
     submit.disabled = false;
     if (!r?.ok) {
       if (r?.code === 'NEEDS_SETUP') { renderSetup(); return; }
@@ -99,10 +103,12 @@ function renderLogin(message = '') {
       p.input.select();
       return;
     }
+    // Usuário do visualizador: vai direto para a biblioteca (o Gerenciar é só do administrador)
+    if (r.role === 'user') { toReader(); return; }
     enter();
-  } }, p.el, error, h('div.row', submit));
+  } }, userField, p.el, error, h('div.row', submit));
   clear(root, centerCard('Entre para abrir a biblioteca.', form, RESET_HELP()));
-  p.input.focus();
+  (S.hasUsers ? user : p.input).focus();
 }
 
 function renderServerDown(error) {
@@ -397,6 +403,61 @@ function passwordCard() {
   return h('div.card.set-card', h('h2', 'Senha da interface'), h('p', 'Trocar a senha encerra a sessão dos outros navegadores; este continua aberto.'), form);
 }
 
+/** Usuários do visualizador: pessoas que entram só para ler (em /ler/), cada uma com nome e senha. */
+function usersCard() {
+  const list = h('div.col', { style: { gap: '8px' } }, h('p.muted', { style: { margin: 0 } }, 'Conferindo…'));
+  const address = window.location.origin + '/ler/';
+  const paint = (users) => {
+    S.hasUsers = users.length > 0;
+    clear(list, users.length ? kvTable(users.map((u) => [
+      u.name,
+      h('div.row', { style: { flexWrap: 'wrap', gap: '8px' } },
+        h('span.small.faint', { style: { flex: '1 1 160px' } }, u.sessions ? plural(u.sessions, 'navegador com a sessão aberta', 'navegadores com a sessão aberta') : 'Sem sessão aberta'),
+        button('Trocar a senha', { size: 'small', iconName: 'key', onClick: () => changeUserPassword(u, paint) }),
+        busyButton('Remover', { size: 'small', kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, async () => {
+          if (!(await confirmDialog({ title: 'Remover ' + u.name + '?', message: u.name + ' não entra mais no visualizador e o progresso de leitura dessa pessoa é apagado. O acervo não muda.', confirmLabel: 'Remover', danger: true, iconName: 'trash' }))) return;
+          const r = await api.auth.removeUser(u.id);
+          if (!r?.ok) { toast('error', r?.error || 'Não foi possível remover o usuário.'); return; }
+          paint(r.users);
+          toast('success', u.name + ' foi removido.');
+        })),
+    ])) : h('p.muted', { style: { margin: 0 } }, 'Nenhum usuário cadastrado. Só você entra, com a senha da interface.'));
+  };
+  api.auth.users().then((r) => { if (r?.ok) paint(r.users); else clear(list, h('p.muted', { style: { margin: 0 } }, r?.error || 'Não foi possível ler os usuários.')); });
+
+  const name = h('input.input', { type: 'text', autocomplete: 'off', required: true, maxLength: 40, spellcheck: false });
+  name.id = 'f-user-name';
+  const pass = passwordField('Senha', { autocomplete: 'new-password', hint: 'Pelo menos ' + MIN_PASSWORD + ' caracteres. Passe a senha para a pessoa; você pode trocar depois.' });
+  const error = h('div.form-error', { role: 'alert' });
+  const submit = button('Cadastrar usuário', { kind: 'primary', type: 'submit', iconName: 'plus' });
+  const form = h('form.form', { onsubmit: async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    if (name.value.trim().length < 2) { error.textContent = 'O nome do usuário precisa ter pelo menos 2 letras.'; name.focus(); return; }
+    if (pass.input.value.length < MIN_PASSWORD) { error.textContent = 'A senha precisa ter pelo menos ' + MIN_PASSWORD + ' caracteres.'; pass.input.focus(); return; }
+    submit.disabled = true;
+    const r = await api.auth.addUser(name.value, pass.input.value);
+    submit.disabled = false;
+    if (!r?.ok) { error.textContent = r?.error || 'Não foi possível cadastrar o usuário.'; return; }
+    form.reset();
+    paint(r.users);
+    toast('success', r.user.name + ' já pode entrar no visualizador.');
+  } }, h('div.field', h('label', { for: name.id }, 'Nome do usuário'), name), pass.el, error, h('div.row', submit));
+
+  return h('div.card.set-card', h('h2', 'Usuários do visualizador'),
+    h('p', 'Pessoas que entram só para ler, com nome e senha, em ', h('code', address), '. Elas não veem o Gerenciar e cada uma tem o próprio progresso de leitura.'),
+    list, form);
+}
+
+async function changeUserPassword(u, paint) {
+  const next = await promptDialog({ title: 'Senha nova de ' + u.name, message: 'Os navegadores em que ' + u.name + ' entrou vão pedir a senha nova.', label: 'Senha nova (pelo menos ' + MIN_PASSWORD + ' caracteres)', type: 'password', confirmLabel: 'Trocar a senha' });
+  if (next == null) return;
+  const r = await api.auth.setUserPassword(u.id, next);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível trocar a senha.'); return; }
+  paint(r.users);
+  toast('success', 'Senha de ' + u.name + ' trocada.');
+}
+
 function sessionsCard() {
   const count = h('span', 'Conferindo…');
   const refresh = async () => { const r = await api.auth.sessions(); if (r?.ok) count.textContent = r.sessions === 1 ? 'Só este navegador está com a sessão aberta.' : `${r.sessions} navegadores estão com a sessão aberta (contando este).`; };
@@ -456,10 +517,16 @@ function aboutCard() {
 }
 
 function settingsView() {
-  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), telegramCard(), googleCard(), passwordCard(), sessionsCard(), themeCard(), aboutCard());
+  return h('div.srv-page', h('header', h('h1', 'Configurações')), claudeCard(() => { if (S.view === 'settings') renderShell(); }), telegramCard(), googleCard(), usersCard(), passwordCard(), sessionsCard(), themeCard(), aboutCard());
 }
 
 // ── Entrar, sair e avisos do servidor ────────────────────────────────────
+
+/** Para onde vai quem entrou só para ler. */
+function toReader() {
+  const back = new URLSearchParams(window.location.search).get('voltar');
+  window.location.replace(back && /^\/ler(\/|$)/.test(back) ? back : '/ler/');
+}
 
 async function logout() {
   S.entered = false;
@@ -529,8 +596,10 @@ window.addEventListener('alexandria:sessao-encerrada', () => {
 async function boot() {
   const st = await api.auth.state();
   if (!st || st.offline || typeof st.needsSetup !== 'boolean') { renderServerDown(st?.error); return; }
+  S.hasUsers = !!st.hasUsers;
   if (st.needsSetup) renderSetup();
   else if (!st.authenticated) renderLogin();
+  else if (st.role === 'user') toReader();
   else enter();
 }
 

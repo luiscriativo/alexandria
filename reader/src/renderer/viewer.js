@@ -407,7 +407,14 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     return wrap;
   }
 
-  function draw() {
+  /** A página (ou o par) na ordem em que aparece na tela. */
+  function spreadRow(list) {
+    const shown = cfg.rtl ? [...list].reverse() : list;
+    return h('div.v-spread', shown.map((i) => pageEl(i, list.length)));
+  }
+
+  /** `ready`: a página já montada que entrou acompanhando o dedo (não precisa ser desenhada de novo). */
+  function draw(ready = null) {
     renderToken++;
     scrollIO?.disconnect();
     renderIO?.disconnect();
@@ -417,8 +424,7 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     zoomLabel.textContent = `${Math.round(cfg.zoom * 100)}%`;
     if (cfg.mode === 'scroll') return drawScroll();
     const list = cfg.mode === 'double' ? spreads()[Math.max(0, spreadOf(pos))] : [pos];
-    const shown = cfg.rtl ? [...list].reverse() : list;
-    const row = h('div.v-spread', shown.map((i) => pageEl(i, list.length)));
+    const row = ready || spreadRow(list);
     clear(stage, row);
     stage.scrollTo(0, 0);
     if (cfg.fit === 'height' || cfg.zoom > 1) stage.scrollLeft = cfg.rtl ? stage.scrollWidth : 0;
@@ -542,6 +548,19 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     }
   }
 
+  /** Muda o zoom mantendo no lugar o ponto da página que está em (x, y) da tela. */
+  function zoomAt(z, x, y) {
+    const next = Math.max(0.5, Math.min(4, Math.round(z * 100) / 100));
+    if (cfg.mode === 'scroll') { zoomBy(next - cfg.zoom); return; }
+    const r = stage.getBoundingClientRect();
+    const fx = (stage.scrollLeft + x - r.left) / Math.max(1, stage.scrollWidth);
+    const fy = (stage.scrollTop + y - r.top) / Math.max(1, stage.scrollHeight);
+    cfg.zoom = next;
+    draw();
+    stage.scrollLeft = fx * stage.scrollWidth - (x - r.left);
+    stage.scrollTop = fy * stage.scrollHeight - (y - r.top);
+  }
+
   // ── Miniaturas ──
   let thumbs = null;
   function toggleThumbs() {
@@ -662,20 +681,119 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     }
   }, { passive: false });
 
-  // Tela de toque: deslizar para o lado vira a página; dois dedos aproximam e afastam
+  // Tela de toque:
+  //  - a página acompanha o dedo e a vizinha entra junto; soltando depois de um pedaço da tela
+  //    (ou num gesto rápido) ela vira, senão volta para o lugar
+  //  - dois dedos aproximam e afastam no ponto em que estão
+  //  - dois toques seguidos no meio aproximam naquele ponto; de novo, voltam ao tamanho normal
   let touch = null;
+  let settling = false; // a página está terminando de virar (ou de voltar)
+  let lastTap = null;
   const spanOf = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+  /** A página (ou o par) vizinha na leitura; null antes da primeira e depois da última. */
+  function neighbor(dir) {
+    if (cfg.mode === 'double') { const list = spreads(); const k = spreadOf(pos) + dir; return k >= 0 && k < list.length ? list[k] : null; }
+    const n = pos + dir;
+    return n >= 0 && n < count ? [n] : null;
+  }
+
+  /** A vizinha, montada ao lado da página atual (side: 1 entra pela direita, −1 pela esquerda). */
+  function ghostRow(list, side) {
+    const g = spreadRow(list);
+    g.classList.add('v-ghost');
+    Object.assign(g.style, { position: 'absolute', top: `${stage.scrollTop}px`, left: `${stage.scrollLeft + side * stage.clientWidth}px`, width: `${stage.clientWidth}px`, height: `${stage.clientHeight}px`, minHeight: '0', margin: '0', overflow: 'hidden' });
+    stage.append(g);
+    g.querySelectorAll('.v-page-wrap').forEach((w) => w._render?.());
+    return g;
+  }
+
+  function moveSlide(sl, off) {
+    const side = off < 0 ? 1 : -1;
+    if (off && side !== sl.side) {
+      sl.ghost?.remove();
+      sl.side = side;
+      sl.dir = (side === 1) === !cfg.rtl ? 1 : -1;
+      sl.list = neighbor(sl.dir);
+      sl.ghost = sl.list ? ghostRow(sl.list, side) : null;
+    }
+    // Sem página daquele lado (começo ou fim da obra) o dedo puxa, mas com resistência
+    sl.x = sl.ghost ? off : off * 0.3;
+    sl.row.style.transform = `translateX(${sl.x}px)`;
+    if (sl.ghost) sl.ghost.style.transform = `translateX(${sl.x}px)`;
+  }
+
+  /** Soltou: termina de virar (commit) ou devolve a página ao lugar. */
+  function settle(sl, commit) {
+    settling = true;
+    const go = commit && sl.ghost;
+    const ms = calm ? 0 : 190;
+    for (const el of [sl.row, sl.ghost]) {
+      if (!el) continue;
+      el.style.transition = `transform ${ms}ms cubic-bezier(.2, .7, .3, 1)`;
+      el.style.transform = `translateX(${go ? -sl.side * stage.clientWidth : 0}px)`;
+    }
+    setTimeout(() => {
+      settling = false;
+      stage.style.overflow = '';
+      if (!stage.contains(sl.row)) return; // a tela foi redesenhada no meio (girou o aparelho)
+      if (go) {
+        sl.ghost.classList.remove('v-ghost');
+        sl.ghost.removeAttribute('style');
+        pos = sl.list[0];
+        draw(sl.ghost);
+        return;
+      }
+      sl.ghost?.remove();
+      sl.row.style.transition = '';
+      sl.row.style.transform = '';
+      if (commit && sl.dir > 0) showEnd(true); // puxou além da última página
+    }, ms + 30);
+  }
+
   stage.addEventListener('touchstart', (e) => {
-    if (e.target.closest('button, .v-end')) { touch = null; return; }
-    if (e.touches.length === 2) touch = { pinch: spanOf(e.touches), ratio: 1 };
-    else if (e.touches.length === 1) touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), sl: stage.scrollLeft };
+    if (settling || e.target.closest('button, .v-end')) { touch = null; return; }
+    if (e.touches.length === 2) {
+      if (touch?.slide) { touch.slide.ghost?.remove(); touch.slide.row.style.transform = ''; stage.style.overflow = ''; }
+      const row = stage.firstElementChild;
+      const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      if (row) { const r = row.getBoundingClientRect(); row.style.transformOrigin = `${mx - r.left}px ${my - r.top}px`; }
+      touch = { pinch: spanOf(e.touches), ratio: 1, mx, my };
+    } else if (e.touches.length === 1) touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), sl: stage.scrollLeft, lastX: e.touches[0].clientX, lastT: e.timeStamp, vx: 0 };
     else touch = null;
   }, { passive: true, signal: ac.signal });
   stage.addEventListener('touchmove', (e) => {
-    if (!touch?.pinch || e.touches.length !== 2) return;
-    e.preventDefault();
-    touch.ratio = Math.max(0.5 / cfg.zoom, Math.min(4 / cfg.zoom, spanOf(e.touches) / touch.pinch));
-    if (stage.firstElementChild) stage.firstElementChild.style.transform = `scale(${touch.ratio})`;
+    if (!touch) return;
+    if (touch.pinch) {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      touch.ratio = Math.max(0.5 / cfg.zoom, Math.min(4 / cfg.zoom, spanOf(e.touches) / touch.pinch));
+      if (stage.firstElementChild) stage.firstElementChild.style.transform = `scale(${touch.ratio})`;
+      return;
+    }
+    if (cfg.mode === 'scroll' || e.touches.length !== 1 || touch.free) return;
+    const p = e.touches[0];
+    const dx = p.clientX - touch.x;
+    const dy = p.clientY - touch.y;
+    if (!touch.slide) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      // Gesto para cima ou para baixo: rola a página, como sempre
+      if (Math.abs(dx) < Math.abs(dy) * 1.3) { touch.free = true; return; }
+      // Página maior que a tela (zoom): o dedo move a página; só vira se ela já estava encostada na borda
+      const maxX = stage.scrollWidth - stage.clientWidth;
+      if (maxX > 4 && ((dx < 0 && touch.sl < maxX - 4) || (dx > 0 && touch.sl > 4))) { touch.free = true; return; }
+      const row = stage.firstElementChild;
+      if (!row || stage.querySelector('.v-end')) { touch.free = true; return; }
+      stage.style.overflow = 'hidden';
+      touch.slide = { row, x0: dx, x: 0, side: 0, dir: 0, list: null, ghost: null };
+    }
+    if (e.cancelable) e.preventDefault();
+    touch.vx = (p.clientX - touch.lastX) / Math.max(1, e.timeStamp - touch.lastT);
+    touch.lastX = p.clientX;
+    touch.lastT = e.timeStamp;
+    moveSlide(touch.slide, dx - touch.slide.x0);
   }, { passive: false, signal: ac.signal });
   const touchEnd = (e) => {
     const t = touch;
@@ -683,22 +801,32 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     if (t.pinch) {
       if (e.touches.length) return; // ainda há um dedo na tela
       touch = null;
-      if (stage.firstElementChild) stage.firstElementChild.style.transform = '';
+      const row = stage.firstElementChild;
+      if (row) { row.style.transform = ''; row.style.transformOrigin = ''; }
       // Perto do tamanho normal, volta para ele (difícil acertar 100% com os dedos)
       const z = Math.abs(cfg.zoom * t.ratio - 1) < 0.08 ? 1 : cfg.zoom * t.ratio;
-      if (Math.abs(z - cfg.zoom) > 0.02) zoomBy(z - cfg.zoom);
+      if (Math.abs(z - cfg.zoom) > 0.02) zoomAt(z, t.mx, t.my);
       return;
     }
     touch = null;
-    if (cfg.mode === 'scroll' || e.type === 'touchcancel') return;
+    if (t.slide) {
+      const sl = t.slide;
+      const far = Math.abs(sl.x) > stage.clientWidth * (sl.ghost ? 0.22 : 0.07);
+      const fast = Math.abs(t.vx) > 0.4 && Math.sign(t.vx) === Math.sign(sl.x) && Math.abs(sl.x) > 20;
+      settle(sl, e.type !== 'touchcancel' && (far || fast));
+      return;
+    }
+    if (e.type === 'touchcancel' || t.free) return;
+    // Dois toques seguidos no mesmo lugar (as bordas ficam para virar a página depressa)
     const end = e.changedTouches[0];
-    const dx = end.clientX - t.x;
-    const dy = end.clientY - t.y;
-    if (Date.now() - t.t > 700 || Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
-    // Página maior que a tela (zoom): o gesto só vira se ela já estava encostada na borda
-    const maxX = stage.scrollWidth - stage.clientWidth;
-    if (maxX > 4 && ((dx < 0 && t.sl < maxX - 4) || (dx > 0 && t.sl > 4))) return;
-    turn((dx < 0) === !cfg.rtl ? 1 : -1);
+    if (Date.now() - t.t > 300 || Math.hypot(end.clientX - t.x, end.clientY - t.y) > 12) { lastTap = null; return; }
+    const rx = end.clientX / window.innerWidth;
+    if (cfg.mode !== 'scroll' && (rx < 0.3 || rx > 0.7)) { lastTap = null; return; }
+    if (lastTap && Date.now() - lastTap.t < 340 && Math.hypot(end.clientX - lastTap.x, end.clientY - lastTap.y) < 40) {
+      lastTap = null;
+      zoomAt(cfg.zoom > 1.01 ? 1 : 2, end.clientX, end.clientY);
+      zoomLabel.textContent = `${Math.round(cfg.zoom * 100)}%`;
+    } else lastTap = { t: Date.now(), x: end.clientX, y: end.clientY };
   };
   stage.addEventListener('touchend', touchEnd, { signal: ac.signal });
   stage.addEventListener('touchcancel', touchEnd, { signal: ac.signal });

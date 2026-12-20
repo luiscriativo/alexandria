@@ -29,7 +29,7 @@ O que existe no computador e **não** existe no Android: baixar obras para uma p
 
 ## Telas pequenas
 
-`android/web/android.css` só rearruma as peças que já existem (nenhuma cor, letra ou peça nova):
+`small.css` só rearruma as peças que já existem (nenhuma cor, letra ou peça nova):
 
 | Largura da tela | Aparelho | Arrumação |
 |---|---|---|
@@ -37,7 +37,9 @@ O que existe no computador e **não** existe no Android: baixar obras para uma p
 | 641 a 1059 | celular deitado, tablet em pé | menu embaixo, peças lado a lado quando cabem |
 | 1060 ou mais | tablet deitado | o mesmo desenho do computador |
 
-No leitor: deslizar para o lado vira a página, dois dedos aproximam e afastam, tocar no meio mostra ou esconde as barras, e o botão voltar do Android fecha a obra.
+No leitor: a página acompanha o dedo ao deslizar para o lado (soltando depois de um pedaço da tela, ou num gesto rápido, ela vira; senão volta), dois dedos aproximam e afastam no ponto tocado, dois toques seguidos no meio dão zoom e voltam ao normal, tocar nas bordas vira a página, tocar no meio mostra ou esconde as barras, e o botão voltar do Android fecha a obra.
+
+Os tamanhos de toque (`touch.css`) e a arrumação em telas pequenas (`small.css`) ficam em `reader/src/renderer` e são os mesmos do visualizador do servidor (`/ler/`); `android.css` guarda só o que é do app.
 
 ## Desenvolver as telas no computador
 

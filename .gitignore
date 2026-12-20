@@ -64,6 +64,8 @@ server/src/web/shared/
 server/src/web/ler/app.js
 server/src/web/ler/viewer.js
 server/src/web/ler/styles.css
+server/src/web/ler/touch.css
+server/src/web/ler/small.css
 admin/src/renderer/leitor-viewer.js
 admin/src/renderer/leitor.css
 android/node-src/shared/
@@ -76,6 +78,8 @@ android/web/shared/
 android/web/app.js
 android/web/viewer.js
 android/web/styles.css
+android/web/touch.css
+android/web/small.css
 android/web/theme.js
 reader/build/
 admin/build/

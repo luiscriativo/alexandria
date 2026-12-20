@@ -170,7 +170,12 @@ window.api = {
   auth: {
     state: () => get('/api/auth/state'),
     setup: (password) => post('/api/auth/setup', { password }),
-    login: (password) => post('/api/auth/login', { password }),
+    login: (password, user = '') => post('/api/auth/login', { password, user }),
+    // Usuários do visualizador (só o administrador)
+    users: () => post('/api/auth/users'),
+    addUser: (name, password) => post('/api/auth/user-add', { name, password }),
+    setUserPassword: (id, password) => post('/api/auth/user-password', { id, password }),
+    removeUser: (id) => post('/api/auth/user-remove', { id }),
     logout: () => post('/api/auth/logout'),
     logoutAll: () => post('/api/auth/logout-all'),
     sessions: () => post('/api/auth/sessions'),

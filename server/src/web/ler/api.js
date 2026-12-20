@@ -8,6 +8,9 @@
 // As preferências de leitura (modo de página, fonte dos livros…) ficam neste navegador; o
 // progresso de leitura fica no servidor e vale para todos os navegadores.
 
+// Navegador que não põe a página em tela cheia (iPhone): as telas escondem o botão (ler.css)
+if (!document.fullscreenEnabled) document.documentElement.classList.add('no-fullscreen');
+
 const listeners = new Map();
 let source = null;
 let remoteSeen = -1; // quantas obras só do canal a biblioteca já conhece
@@ -20,10 +23,12 @@ function emit(channel, data) {
 const toLogin = () => { window.location.replace(`/?voltar=${encodeURIComponent('/ler/')}`); return new Promise(() => {}); };
 
 // Só fala com o servidor depois de confirmar a sessão (evita uma chuva de erros ao abrir sem ter entrado)
+let session = null; // { role: 'admin' | 'user', user: nome do usuário }
 const ready = (async () => {
   let st = null;
   try { st = await (await fetch('/api/auth/state', { credentials: 'same-origin', cache: 'no-store' })).json(); } catch { st = null; }
   if (st && st.authenticated === false) await toLogin();
+  session = st;
 })();
 
 async function invoke(channel, ...args) {
@@ -41,10 +46,13 @@ async function invoke(channel, ...args) {
 // ── Preferências de leitura (deste navegador) ────────────────────────────
 
 const PREFS_KEY = 'alexandria-leitor';
-/** Os mesmos padrões do leitor de desktop (reader/src/main/index.js). */
+/** Celular ou tablet (tela de toque, sem mouse). */
+const TOUCH = !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
+/** Os mesmos padrões do leitor de desktop (reader/src/main/index.js); em tela de toque a página da HQ
+    começa inteira na tela, como no app de Android (em pé, ajustada à altura ela ficaria cortada dos lados). */
 const DEFAULTS = {
   textSize: 'normal',
-  comicMode: 'single', comicFit: 'height', comicDirection: 'auto', comicGap: true,
+  comicMode: 'single', comicFit: TOUCH ? 'page' : 'height', comicDirection: 'auto', comicGap: true,
   pdfMode: 'scroll', pdfFit: 'width',
   bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
   libraryView: 'grid', librarySort: 'recent',
@@ -120,7 +128,14 @@ window.api = {
     listeners.get(channel).add(fn);
     return () => listeners.get(channel)?.delete(fn);
   },
-  info: async () => { const i = await invoke('app:info'); return { ...i, dev: false, demo: false, theme: resolvedTheme(), server: true }; },
+  // readerOnly: entrou um usuário do visualizador (sem Gerenciar); userName é o nome dele
+  info: async () => { const i = await invoke('app:info'); return { ...i, dev: false, demo: false, theme: resolvedTheme(), server: true, readerOnly: session?.role === 'user', userName: session?.user || '' }; },
+  session: {
+    logout: async () => {
+      try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Alexandria': '1' }, body: '{}' }); } catch { /* sem resposta: a tela de entrada aparece assim mesmo */ }
+      return toLogin();
+    },
+  },
   openExternal: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); return Promise.resolve({ ok: true }); },
   settings: { get: async () => readPrefs(), set: async (patch) => savePrefs(patch || {}) },
   // Aqui não há Telegram: para as telas, a "conexão" é a biblioteca do HD, sempre pronta

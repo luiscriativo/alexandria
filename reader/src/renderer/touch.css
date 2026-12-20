@@ -1,0 +1,36 @@
+/* Telas de toque (celular e tablet): tamanhos de toque e o que não faz sentido sem mouse.
+   Usado pelo app de Android (sempre) e pelo visualizador do servidor (só em aparelhos de toque).
+   O desenho vem de base.css, archive.css e styles.css; nenhuma cor, letra ou peça nova. */
+
+/* ── Toque (todas as telas) ─────────────────────────────────────────────── */
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
+body { overscroll-behavior: none; }
+.content { overscroll-behavior: contain; }
+::-webkit-scrollbar { width: 0; height: 0; }
+
+/* Alvos de toque: nada menor que 36 px */
+.btn { height: 40px; padding: 0 16px; }
+.btn.small { height: 36px; padding: 0 12px; }
+.btn.large { height: 46px; }
+.btn.icon-only { width: 40px; padding: 0; }
+.btn.small.icon-only { width: 36px; }
+.input, select.input { height: 40px; font-size: 15px; }
+.top .search .input { height: 40px; }
+select.facet { height: 36px; font-size: 11px; }
+.segmented button { padding: 8px 12px; }
+.chip { height: 30px; padding: 0 10px; }
+.conn { height: 36px; }
+.link-btn { padding: 8px 0; }
+.room-nav button { height: 36px; }
+.toc-item { padding: 11px 10px; }
+.channel-option { padding: 12px; }
+.toast .close { padding: 6px; margin: -6px; }
+.v-slider { height: 24px; }
+
+/* Sem mouse: o que só aparecia ao passar o ponteiro some, e nada "levanta" ao toque */
+.cover-read { display: none; }
+.book:hover .cover, .book:focus-visible .cover { transform: none; }
+.v-shell.chrome-hidden { cursor: auto; }
+/* Os gestos de dois dedos são do leitor (aproximar a página), não do navegador */
+.v-stage { touch-action: pan-x pan-y; }
+.v-spread, .v-column { transform-origin: center top; }

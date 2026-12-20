@@ -1,0 +1,210 @@
+/* Telas pequenas: a arrumação das peças do leitor em celular e tablet.
+   Usado pelo app de Android e pelo visualizador do servidor (/ler/). Só muda a arrumação das
+   peças que já existem; nenhuma cor, letra ou peça nova.
+
+   Larguras (em pontos da tela):
+     até 640    celular em pé                   uma coluna, menu embaixo
+     641–1059   celular deitado, tablet em pé   menu embaixo, peças lado a lado quando cabem
+     1060+      tablet deitado, computador      o mesmo desenho do desktop */
+
+/* ── Menu embaixo (celular e tablet em pé) ──────────────────────────────── */
+@media (max-width: 1059px) {
+  .top { height: 56px; gap: 8px; padding: 0 12px; }
+  .brand-name, .brand-sub { display: none; }
+  .top .spacer { display: none; }
+  .top .search { flex: 1; width: auto; min-width: 0; }
+  .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; height: 60px; align-self: auto; background: var(--bg); border-top: 1px solid var(--border-strong); }
+  .tabs button { flex: 1; min-width: 0; height: 100%; padding: 0 2px; flex-direction: column; justify-content: center; gap: 4px; border-bottom: 0; border-top: 2px solid transparent; font-size: 9.5px; letter-spacing: .05em; line-height: 1.1; white-space: normal; text-align: center; }
+  .tabs button .icon { display: block; width: 20px; height: 20px; }
+  .tabs button.active { border-top-color: var(--text); border-bottom-color: transparent; }
+  /* Com o teclado aberto o menu sai da frente do que se está digitando */
+  .top:has(input:focus) .tabs { display: none; }
+  .content { padding: 20px 20px 84px; }
+  .banners { padding: 0 20px; }
+  .banner { flex-wrap: wrap; }
+  #toasts { left: 12px; right: 12px; bottom: 72px; align-items: stretch; }
+  .toast { min-width: 0; max-width: none; }
+  .room-nav { top: -20px; margin: -18px -20px -4px; padding: 26px 20px 10px; overflow-x: auto; }
+  .room-nav button { flex: none; }
+  .segmented { max-width: 100%; }
+  .page-head .segmented { overflow-x: auto; }
+  .page-head .segmented button { flex: none; white-space: nowrap; }
+  .v-side { position: absolute; top: 0; right: 0; bottom: 0; width: min(320px, 86vw); box-shadow: -18px 0 40px rgba(0, 0, 0, .45); }
+  .v-title { max-width: none; flex: 1; }
+}
+
+/* Celular deitado: o menu de baixo fica baixo, com o ícone ao lado do nome */
+@media (max-width: 1059px) and (max-height: 480px) {
+  .tabs { height: 46px; }
+  .tabs button { flex-direction: row; gap: 7px; }
+  .tabs button .icon { width: 17px; height: 17px; }
+  .content { padding-bottom: 66px; }
+  #toasts { bottom: 56px; }
+}
+
+/* ── Tablet em pé e celular deitado ─────────────────────────────────────── */
+@media (min-width: 641px) and (max-width: 1059px) {
+  .hero { padding: 22px 24px; gap: 24px; }
+  .hero-title { font-size: 38px; }
+  .hero.room .hero-title { font-size: 34px; }
+  .series-head { padding: 22px 24px; gap: 28px; }
+  .fan { width: 240px; height: 186px; }
+  .fan .cover { width: 110px; }
+  .fan .cover:nth-child(2) { left: 66px; }
+  .fan .cover:nth-child(3) { left: 130px; }
+  .work-wrap { grid-template-columns: 200px 1fr; gap: 28px; }
+  .work-wrap .cover { width: 200px; }
+  .work-title { font-size: 40px; }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .book-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 16px; }
+  .shelf { grid-auto-columns: 136px; gap: 16px; }
+  .swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .keys dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ── Celular em pé ──────────────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  .content { padding: 16px 14px 82px; }
+  .banners { padding: 0 14px; }
+  .page { gap: 18px; }
+  .page-head h1 { font-size: 19px; }
+  .conn { width: 36px; padding: 0; justify-content: center; gap: 0; font-size: 0; flex: none; }
+  .top .btn.icon-only { width: 36px; flex: none; }
+  .sec-head { gap: 10px; }
+  .sec-head h2 { font-size: 11px; letter-spacing: .1em; gap: 10px; white-space: normal; line-height: 1.35; }
+  .sec-head h2::after { min-width: 12px; }
+  .sec-head .link-btn { flex: none; white-space: nowrap; }
+
+  /* Capas: três por linha */
+  .book-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 18px 12px; padding: 2px 2px 6px; }
+  .shelf { grid-auto-columns: 112px; gap: 12px; }
+  .shelf.small { grid-auto-columns: 100px; gap: 12px; }
+  .book-title { font-size: 10px; }
+  .book-sub { font-size: 11px; }
+  .cover-badge { left: 6px; top: 6px; height: 18px; padding: 0 5px; font-size: 9px; }
+  .minis { grid-auto-columns: min(300px, 84vw); }
+  .series-grid { grid-template-columns: 1fr; }
+
+  /* Destaque do Início e cabeçalho das salas: uma coluna */
+  .hero { flex-direction: column; align-items: stretch; gap: 16px; padding: 18px 16px; }
+  .hero-cover { width: 128px; }
+  .hero-title { font-size: 30px; line-height: 1.06; }
+  .hero-sub { font-size: 14px; }
+  .hero.room { padding: 18px 16px; }
+  .hero.room .hero-title { font-size: 28px; }
+  .hero-progress { flex-wrap: wrap; gap: 8px 14px; }
+  .hero-progress .progress { width: auto; flex: 1 1 140px; }
+  .hero .row.wrap > .btn { flex: 1 1 auto; }
+
+  /* Série */
+  .series-head { flex-direction: column; align-items: stretch; gap: 18px; padding: 18px 16px; }
+  .fan { width: 214px; height: 164px; align-self: center; }
+  .fan .cover { width: 98px; }
+  .fan .cover:nth-child(2) { left: 58px; bottom: 10px; }
+  .fan .cover:nth-child(3) { left: 116px; }
+  .series-head .hero-progress { margin: 0 !important; flex: 1 1 100%; }
+  .series-head .hero-progress .progress { width: auto !important; }
+
+  /* Página da obra */
+  .work-wrap { grid-template-columns: 1fr; gap: 18px; padding: 0; }
+  .work-wrap .cover { width: 168px; }
+  .work-title { font-size: 34px; line-height: 1.04; }
+  .work-wrap .row.wrap > .btn.large { flex: 1 1 auto; }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 18px; }
+  .facts dd { overflow-wrap: anywhere; }
+
+  /* Filtros do acervo: uma fileira que rola para o lado */
+  .filterbar { padding: 8px; gap: 8px; }
+  .facets { flex-wrap: nowrap; overflow-x: auto; flex: 1 1 100%; }
+  .facets select.facet { flex: none; }
+  .filterbar .spacer { display: none; }
+  .filterbar > select.facet { flex: 1; max-width: none; }
+  .tag-row { flex-wrap: nowrap; overflow-x: auto; }
+  .tag-row > * { flex: none; }
+  /* Lista: ficam a capa, o título, o ano e a situação */
+  .works-table th:nth-child(3), .works-table td:nth-child(3),
+  .works-table th:nth-child(4), .works-table td:nth-child(4),
+  .works-table th:nth-child(5), .works-table td:nth-child(5),
+  .works-table th:nth-child(7), .works-table td:nth-child(7),
+  .works-table th:nth-child(9), .works-table td:nth-child(9) { display: none; }
+  .works-table td { max-width: 150px; }
+
+  /* Configurações */
+  .room-nav { top: -16px; margin: -14px -14px -4px; padding: 22px 14px 8px; }
+  .swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .swatch { padding: 8px 8px 10px; }
+  .swatch .small { display: none; }
+  .sw-prev { height: 70px; padding: 10px 8px 0 38px; gap: 6px; }
+  .sw-prev b { left: 8px; top: 10px; width: 22px; height: 36px; }
+  .sw-label { font-size: 10.5px; letter-spacing: .06em; }
+  .read-cards { grid-template-columns: 1fr; }
+  .setting-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .setting-row .segmented { flex-wrap: wrap; align-self: flex-start; }
+  .setting-row > .btn { align-self: flex-start; }
+  .ledger.pad .row { flex-wrap: wrap; }
+  .ledger.pad .row > .field { flex: 1 1 100%; width: auto !important; }
+  .colophon { flex-direction: column; gap: 14px; }
+  .colophon-mark { width: 64px; height: 64px; }
+  .colophon-name { font-size: 18px; }
+  .tally b { font-size: 28px; }
+
+  /* Diagnóstico */
+  .flow { flex-wrap: wrap; }
+  .flow-link { display: none; }
+  .flow-node { width: calc(50% - 4px); }
+  .diag-item { flex-wrap: wrap; gap: 8px 12px; padding: 12px 4px; }
+  .stamp { font-size: 18px; }
+
+  /* Boas-vindas */
+  .welcome { padding: 14px 12px 24px; place-items: start center; }
+  .wl-head { padding: 18px 16px; gap: 12px; }
+  .wl-head .app-mark { width: 46px; height: 46px; }
+  .wl-name { font-size: 17px; }
+  .wl-sub { font-size: 14px; }
+  .wl-head .chip { display: none; }
+  .wl-steps { padding: 0 16px; }
+  .wl-step { padding-right: 14px; }
+  .wl-step:not(.on) { font-size: 0; gap: 0; }
+  .wl-step:not(.on) b { font-size: 10px; }
+  .wl-body { padding: 18px 16px 20px; }
+  .wl-body .row { flex-wrap: wrap; }
+  .wl-body .row > .field { flex: 1 1 100%; width: auto !important; }
+  .wl-option { flex-wrap: wrap; padding: 14px; gap: 12px; }
+  .wl-option .grow { flex: 1 1 60%; }
+  .wl-option .btn { flex: 1 1 100%; }
+  .qr-box { margin: 0 auto; }
+
+  /* Estante pessoal: a capa pequena em cima e a ficha embaixo, com o botão de enviar à vista */
+  .shelf-add { grid-template-columns: 1fr; gap: 12px; }
+  .shelf-add > .cover { width: 76px; }
+  .shelf-fields { gap: 10px 12px; }
+  /* Várias obras de uma vez: no celular ficam o título e o tipo (o resto se acerta em "Editar ficha") */
+  .shelf-bulk th:nth-child(n+4), .shelf-bulk td:nth-child(n+4) { display: none; }
+  .shelf-bulk td:nth-child(2) { width: auto; }
+  .shelf-bulk .input { height: 38px; font-size: 14px; }
+  /* Minha estante: as quatro listas à vista (duas por linha), sem rolar para o lado */
+  .page-head .segmented { overflow: visible; flex-wrap: wrap; width: 100%; }
+  .page-head .segmented button { flex: 1 1 40%; justify-content: center; }
+  .shelf-bar .btn { flex: 1 1 100%; }
+  .modal .body { padding: 14px; }
+
+  /* Avisos e janelas */
+  .modal, .modal.wide { width: calc(100vw - 24px); max-height: calc(100vh - 32px); }
+  .modal footer { flex-wrap: wrap; }
+  .modal footer .btn { flex: 1 1 auto; }
+  .empty { padding: 40px 12px; }
+
+  /* Leitor: título numa linha, ferramentas na de baixo (rolam para o lado) */
+  .v-top { height: auto; min-height: 52px; flex-wrap: wrap; padding: 6px 8px; gap: 4px 8px; }
+  .v-top .spacer { display: none; }
+  .v-center { order: 3; }
+  .v-tools { order: 4; flex: 1 1 100%; overflow-x: auto; padding-bottom: 2px; }
+  .v-tools > * { flex: none; }
+  .v-bottom { width: calc(100% - 16px); bottom: 10px; height: 52px; gap: 6px; padding: 0 6px; }
+  .v-page { min-width: 62px; font-size: 11px; }
+  .v-thumbs { width: calc(100% - 16px); bottom: 70px; height: 118px; }
+  .v-thumb { width: 66px; height: 94px; }
+  .v-column { padding: 104px 0 72px; }
+  .load-title { font-size: 22px; }
+  .end-card { padding: 0 20px; }
+}

@@ -175,10 +175,11 @@ class ServerCore extends EventEmitter {
   handle(channel, fn) { this.handlers.set(channel, fn); }
 
   /** Chama uma função pelo nome. Nunca lança: erro vira { ok: false, error } com texto para a pessoa. */
-  async invoke(channel, args = []) {
+  /** `who.userId`: o usuário do visualizador que pediu (null = o administrador). */
+  async invoke(channel, args = [], who = null) {
     const fn = this.handlers.get(channel);
     if (!fn) return { ok: false, error: 'Esta função não existe nesta versão do servidor.', code: 'UNKNOWN_CHANNEL' };
-    try { return await fn(...(Array.isArray(args) ? args : [])); } catch (err) {
+    try { return await fn.apply({ userId: who?.userId || null }, Array.isArray(args) ? args : []); } catch (err) {
       if (isCancel(err)) return { ok: false, canceled: true };
       return { ok: false, error: friendlyError(err), code: err?.code };
     }
@@ -301,10 +302,12 @@ class ServerCore extends EventEmitter {
 
     // Ler no navegador (as telas do leitor de desktop, servidas pelo acervo do HD)
     const reading = this.reading;
-    this.handle('reader:catalog', () => reading.catalogState());
-    this.handle('reader:progress:all', () => reading.progressAll());
-    this.handle('reader:progress:update', (id, pos) => reading.progressUpdate(id, pos));
-    this.handle('reader:progress:finished', (id, finished) => reading.progressFinished(id, finished));
+    // Um usuário do visualizador vê só o que está no HD (trazer do canal é do administrador) e tem
+    // o próprio progresso de leitura
+    this.handle('reader:catalog', function () { return reading.catalogState({ remote: !this.userId }); });
+    this.handle('reader:progress:all', function () { return reading.progressAll(this.userId); });
+    this.handle('reader:progress:update', function (id, pos) { return reading.progressUpdate(id, pos, this.userId); });
+    this.handle('reader:progress:finished', function (id, finished) { return reading.progressFinished(id, finished, this.userId); });
     this.handle('reader:book:open', async (id) => ({ ok: true, book: await reading.open(id) }));
     this.handle('reader:book:close', (key) => { reading.close(key); return { ok: true }; });
     this.handle('reader:book:assets', () => reading.assets());

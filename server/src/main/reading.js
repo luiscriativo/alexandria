@@ -75,7 +75,7 @@ class Reading extends EventEmitter {
       if (e) e.pages = p;
       this.emit('pages', p);
     });
-    this.progress = null;
+    this.progressStores = new Map(); // de quem ('' = administrador, ou o id do usuário) → ProgressStore
     this.progressFor = null;
     this.remoteWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
   }
@@ -104,10 +104,10 @@ class Reading extends EventEmitter {
   }
 
   /** O estado do acervo como o leitor recebe do catálogo do canal. */
-  catalogState() {
+  catalogState({ remote: withRemote = true } = {}) {
     if (!this.store.loaded) return { status: 'error', catalog: null, warnings: [], error: 'A biblioteca não está ligada. Abra o Painel para conferir o HD.', checkedAt: Date.now(), fromCache: false };
     const c = this.store.publicCatalog();
-    const remote = this.remoteWorks() || [];
+    const remote = withRemote ? this.remoteWorks() || [] : [];
     if (!c.works.length && !remote.length) return { status: 'no-catalog', catalog: null, warnings: [], error: null, checkedAt: Date.now(), fromCache: false };
     // A descrição de uma série que só existe no canal também vem de lá
     const series = [...c.series, ...(this.remoteSeries?.() || []).filter((s) => !c.series.some((x) => x.name.trim().toLowerCase() === s.name.trim().toLowerCase()))];
@@ -207,21 +207,38 @@ class Reading extends EventEmitter {
 
   // ── Progresso de leitura ─────────────────────────────────────────────────
 
-  /** O progresso é de cada biblioteca (HD): trocar de HD não mistura as leituras. */
-  _progress() {
+  /**
+   * O progresso é de cada biblioteca (HD) — trocar de HD não mistura as leituras — e de cada
+   * pessoa: o administrador e cada usuário do visualizador têm o seu.
+   */
+  _progress(userId = null) {
     const id = this.store.libraryId;
     if (!id) return null;
     if (this.progressFor !== id) {
-      this.progress?.flush();
-      this.progress = new ProgressStore(this.configDir, `leitura-${id.slice(0, 8)}.json`);
+      this.flush();
+      this.progressStores.clear();
       this.progressFor = id;
     }
-    return this.progress;
+    const who = /^[0-9a-f]{1,32}$/.test(String(userId || '')) ? String(userId) : '';
+    if (!this.progressStores.has(who)) this.progressStores.set(who, new ProgressStore(this.configDir, `leitura-${id.slice(0, 8)}${who ? `-${who}` : ''}.json`));
+    return this.progressStores.get(who);
   }
 
-  progressAll() { return this._progress()?.all() || {}; }
-  progressUpdate(id, pos) { return this._progress()?.update(id, pos) || null; }
-  progressFinished(id, finished) { return this._progress()?.setFinished(id, finished) || null; }
+  progressAll(userId) { return this._progress(userId)?.all() || {}; }
+  progressUpdate(id, pos, userId) { return this._progress(userId)?.update(id, pos) || null; }
+  progressFinished(id, finished, userId) { return this._progress(userId)?.setFinished(id, finished) || null; }
+
+  /** O usuário foi removido: o progresso de leitura dele sai junto. */
+  forgetUser(userId) {
+    const who = String(userId || '');
+    if (!/^[0-9a-f]{1,32}$/.test(who)) return;
+    const store = this.progressStores.get(who);
+    if (store?.saveTimer) clearTimeout(store.saveTimer);
+    this.progressStores.delete(who);
+    let names = [];
+    try { names = fs.readdirSync(this.configDir); } catch { names = []; }
+    for (const n of names) if (n.startsWith('leitura-') && n.endsWith(`-${who}.json`)) fs.rmSync(path.join(this.configDir, n), { force: true });
+  }
 
   // ── Baixar pelo navegador ────────────────────────────────────────────────
 
@@ -233,7 +250,7 @@ class Reading extends EventEmitter {
     return { file, name: downloadName({ ...w, format: fmt }), size: fs.statSync(file).size, mimeType: MIME[fmt] || 'application/octet-stream' };
   }
 
-  flush() { if (this.progress?.saveTimer) this.progress.flush(); }
+  flush() { for (const s of this.progressStores.values()) if (s.saveTimer) s.flush(); }
 
   shutdown() {
     this.opened.clear();
