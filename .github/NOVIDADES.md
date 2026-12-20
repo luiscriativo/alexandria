@@ -1,4 +1,10 @@
-# ✨ Alexandria 0.5.0 — Fontes do Telegram no Admin
+# 🔧 Alexandria 0.5.1 — correção na escolha do canal
+
+### 📚 Alexandria e Android
+- **O acervo aparece na lista de canais mesmo para quem já tem "Minhas obras".** Quem tinha adicionado uma obra própria e instalava o app em outro aparelho via só os canais que criou e não achava o acervo para o qual foi convidado. Agora a lista mostra os canais criados e os canais privados de que a pessoa participa.
+- **O canal da estante pessoal não aparece mais** em "Canal do acervo": o app cuida dele sozinho.
+
+## Na 0.5.0 — Fontes do Telegram no Admin
 
 ### ✈️ Fontes do Telegram (Admin)
 - **Uma pasta do seu Telegram vira fonte de arquivos.** Escolha uma pasta de canais e grupos e o Admin lê o que há neles (HQs, livros e revistas), em um menu próprio, separado da busca nos sites.
