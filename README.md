@@ -186,6 +186,16 @@ O servidor é aberto pela rede de casa em `http://`; não o exponha direto à in
 | "O login não foi aceito" (Claude) | O código do `claude setup-token` venceu, foi revogado ou veio cortado. Gere outro no seu computador e troque em **Configurações › Claude**. |
 | Datas e horas erradas (lixeira, cópias do catálogo) | O servidor adota o fuso do seu navegador na primeira vez que você entra. Para fixar outro, adicione a variável `TZ` (por exemplo `America/Sao_Paulo`) nas configurações do app. |
 
+## 📱 Alexandria no Android
+
+O app de ler também roda em **celular e tablet** (Android 8 ou mais novo), em pé ou deitado: as mesmas telas do computador, com o menu embaixo nas telas estreitas, e a mesma ligação direta com o Telegram (sem servidor no meio). No leitor, deslizar vira a página, dois dedos aproximam e o botão voltar fecha a obra. Baixar para uma pasta, enviar ao Kindle e a atualização automática ficam só no computador.
+
+```bash
+npm run android:apk      # gera android/app/build/outputs/apk/debug/Alexandria-<versão>-android-teste.apk
+```
+
+Como funciona por dentro, como testar sem conta do Telegram e como gerar o APK assinado: [android/README.md](android/README.md).
+
 ## 🔄 Atualizações
 
 | Instalação | Como atualiza |
@@ -246,7 +256,8 @@ alexandria/
 ├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), Claude (login por código, pesquisa e revisão em lotes), Telegram (conta e canal, envio pelo botão, situação de cada obra, trazer do canal), diagnóstico
 ├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, Telegram, painel do HD, diagnóstico, configurações)
 ├── server/src/web/ler/   biblioteca e leitor no navegador: a ponte com o servidor; as telas são as de reader/src/renderer, copiadas pelo sync
-├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release
+├── android/              app de Android: node-src/ (o núcleo sem Electron, no Node embutido no APK), web/ (a ponte e os ajustes de celular e tablet; as telas são as de reader/src/renderer) e app/ (o projeto Android)
+├── scripts/              ícones, prévia do link, dados de demonstração, checagem, release, build do Android
 └── .github/workflows/    CI, Release (apps + imagem do servidor) e imagem de teste do servidor
 ```
 

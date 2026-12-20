@@ -1,0 +1,95 @@
+# Alexandria para Android
+
+O Alexandria de quem lê, para **celular e tablet** (Android 8 ou mais novo). O Alexandria Admin continua só no computador.
+
+O app conecta **direto ao Telegram**, com a conta de quem lê, e busca as obras no canal privado — igual ao Alexandria do computador. Não existe servidor no meio e nenhum PC precisa ficar ligado.
+
+## Como funciona por dentro
+
+| Peça | O que é | Onde está |
+|---|---|---|
+| Parte principal | Telegram, catálogo, progresso, cópias de leitura, abertura das obras e o servidor local em `127.0.0.1`, rodando no Node embutido ([nodejs-mobile](https://github.com/nodejs-mobile/nodejs-mobile) 18) | `android/node-src/` (com `shared/main` e a parte principal do leitor, copiadas pelo `sync-shared.js`) |
+| Telas | As mesmas do computador, num WebView, com os ajustes de toque, celular e tablet | `reader/src/renderer/` + `android/web/` (`api.js`, `android.css`) |
+| App | Abre o Node, mostra as telas, cuida das barras do sistema, da tela cheia e do botão voltar | `android/app/src/main/java/.../MainActivity.kt`, `NodeRuntime.kt` |
+
+- O Node serve as telas em `/<código>/src/web/`, as chamadas em `/<código>/api/rpc/<nome>` e os avisos em `/<código>/api/events` (Server-Sent Events). `android/web/api.js` recria o `window.api` do `preload.js` por cima disso.
+- O código das URLs muda a cada abertura e só o app conhece. A chave que cifra a sessão do Telegram fica no Keystore do Android (`SecretKey.kt`).
+- As HQs e os e-books abertos ficam guardados no aparelho (com limite, em **Configurações › Armazenamento**) e abrem sem internet; os PDFs abrem por trechos, direto do canal.
+- O progresso de leitura fica só no aparelho.
+- Não há atualização automática: para atualizar, instala-se o APK novo por cima (a conta, o progresso e as cópias de leitura continuam).
+
+O que existe no computador e **não** existe no Android: baixar obras para uma pasta, enviar ao Kindle e a atualização automática.
+
+## Telas pequenas
+
+`android/web/android.css` só rearruma as peças que já existem (nenhuma cor, letra ou peça nova):
+
+| Largura da tela | Aparelho | Arrumação |
+|---|---|---|
+| até 640 | celular em pé | uma coluna, menu embaixo, três capas por linha |
+| 641 a 1059 | celular deitado, tablet em pé | menu embaixo, peças lado a lado quando cabem |
+| 1060 ou mais | tablet deitado | o mesmo desenho do computador |
+
+No leitor: deslizar para o lado vira a página, dois dedos aproximam e afastam, tocar no meio mostra ou esconde as barras, e o botão voltar do Android fecha a obra.
+
+## Desenvolver as telas no computador
+
+```bash
+npm run android
+```
+
+Abre a mesma parte principal com o Node do computador e o canal de demonstração (`demo-data/`, gerado por `npm run demo:data`). As telas ficam em `http://localhost:8490/dev/src/web/index.html`: use o modo de celular ou tablet do navegador.
+
+Os testes do núcleo rodam com `npm test` (ou só eles: `node --test "android/test/*.test.js"`).
+
+## Gerar o APK
+
+Precisa de: Node 22, Android Studio (com o SDK, o NDK e o CMake) e as dependências do projeto (`npm run setup` na raiz).
+
+```bash
+npm run android:apk
+```
+
+Isso baixa o nodejs-mobile (uma vez, ~170 MB, em `android/app/libnode/`), empacota a parte principal e as telas em `android/app/src/main/assets/nodejs-project/` e roda o Gradle. O APK de teste sai em `android/app/build/outputs/apk/debug/Alexandria-<versão>-android-teste.apk` e instala **ao lado** do Alexandria de verdade (nome "Alexandria (teste)").
+
+Também dá para abrir a pasta `android/` no Android Studio depois de rodar `node scripts/android-build.js` (sem `--apk`) uma vez.
+
+> **Neste PC (Windows):** o Java só consegue abrir as conexões internas do Gradle com a variável
+> `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:\gtmp` (crie a pasta `C:\gtmp`). Sem ela, o Gradle pode falhar com
+> "Unable to establish loopback connection".
+
+### APK assinado (para instalar de verdade)
+
+```bash
+npm run android:release
+```
+
+Usa a chave de `android/keystore.properties` (fora do git):
+
+```properties
+storeFile=keystore/alexandria-release.jks
+storePassword=...
+keyAlias=alexandria
+keyPassword=...
+```
+
+**Guarde uma cópia da chave (`android/keystore/alexandria-release.jks`) e das senhas fora do PC.** Sem a mesma chave, um APK novo não instala por cima do antigo: seria preciso desinstalar (e perder a conta, o progresso e as cópias de leitura).
+
+## Testar sem conta do Telegram (modo demonstração)
+
+O APK de teste aceita o mesmo canal de demonstração do computador:
+
+```bash
+adb push demo-data/channel /data/local/tmp/alx-demo/channel
+adb shell "chmod -R a+rX /data/local/tmp/alx-demo; run-as io.github.luiscriativo.alexandria.teste sh -c 'mkdir -p files/demo-data && cp -r /data/local/tmp/alx-demo/channel files/demo-data/'; rm -rf /data/local/tmp/alx-demo"
+adb shell am start -n io.github.luiscriativo.alexandria.teste/io.github.luiscriativo.alexandria.MainActivity --es demo /data/data/io.github.luiscriativo.alexandria.teste/files/demo-data
+```
+
+(O canal vai para a pasta interna do app: no Android atual, o app não lê o que o `adb` grava em `/sdcard/Android/data`.) No login de demonstração, o código do telefone é `12345`.
+
+Logs: `adb logcat -s Alexandria AlexandriaNode AlexandriaWeb`.
+
+## Limitações conhecidas
+
+- **WebView antigo:** as telas usam CSS e JavaScript modernos (`color-mix`, `:has`, o PDF.js 6). Aparelhos com o WebView muito desatualizado podem mostrar as telas erradas ou não abrir PDFs: atualize o "Android System WebView" pela loja.
+- **Entrar pelo QR code** exige um segundo aparelho com o Telegram para ler o código; no celular, o app abre direto em "Número de telefone".

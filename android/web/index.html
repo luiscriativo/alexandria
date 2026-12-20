@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light" class="mobile">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- Livros EPUB podem trazer scripts: nada de scripts além dos do próprio app (os capítulos
+       abrem em iframes blob: que herdam esta política). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:*; media-src blob: http://127.0.0.1:*; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data: http://127.0.0.1:*; style-src 'self' 'unsafe-inline' blob:; script-src 'self'; worker-src 'self' blob:" />
+  <title>Alexandria</title>
+  <!-- O tema antes de a página aparecer (sem piscar) -->
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="shared/base.css" />
+  <link rel="stylesheet" href="shared/archive.css" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="android.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toasts"></div>
+  <!-- A ponte primeiro (cria o window.api); depois as telas do leitor, as mesmas do app de desktop -->
+  <script type="module" src="api.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

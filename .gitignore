@@ -66,5 +66,29 @@ server/src/web/ler/viewer.js
 server/src/web/ler/styles.css
 admin/src/renderer/leitor-viewer.js
 admin/src/renderer/leitor.css
+android/node-src/shared/
+android/node-src/catalog-manager.js
+android/node-src/library.js
+android/node-src/books.js
+android/node-src/progress-store.js
+android/node-src/secret-box.js
+android/web/shared/
+android/web/app.js
+android/web/viewer.js
+android/web/styles.css
+android/web/theme.js
 reader/build/
 admin/build/
+
+# ── Android ──────────────────────────────────────────────────────────────────
+# Gerados no build (scripts/android-build.js e Gradle)
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/app/libnode/
+android/app/src/main/assets/nodejs-project/
+android/local.properties
+android/keystore.properties
+android/keystore/

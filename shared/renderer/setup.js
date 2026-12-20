@@ -44,7 +44,7 @@ export function credentialsForm({ settings, onSaved, showImport = false, compact
       h('div.field.grow', h('label', 'api_hash'), h('div.input-wrap', hashInput, reveal))),
     err,
     h('div.row', save, showImport ? importButton(onSaved) : null, h('span.spacer'),
-      h('span.faint.small.row', { style: { gap: '6px' } }, icon('key'), 'Guardado criptografado neste computador')),
+      h('span.faint.small.row', { style: { gap: '6px' } }, icon('key'), `Guardado criptografado neste ${document.documentElement.classList.contains('mobile') ? 'aparelho' : 'computador'}`)),
     compact ? howto : null);
 }
 
@@ -64,14 +64,15 @@ export function importButton(onDone) {
  * Painel de login. Chama onLoggedIn(user) no fim. Cancela o QR ao sair da tela
  * (o retorno tem .dispose()).
  */
-export function loginPanel({ onLoggedIn, accountHint = '' }) {
-  let mode = 'qr';
+export function loginPanel({ onLoggedIn, accountHint = '', preferPhone = false }) {
+  // No celular o QR code não serve (seria preciso outro aparelho para ler): começa pelo número
+  let mode = preferPhone ? 'phone' : 'qr';
   let disposed = false;
   let unsubQr = null;
   const host = h('div.col', { style: { gap: '16px' } });
   const tabs = h('div.segmented',
-    h('button', { class: 'active', onclick: () => setMode('qr') }, icon('qr'), 'QR code'),
-    h('button', { onclick: () => setMode('phone') }, icon('phone'), 'Número de telefone'));
+    h('button', { class: preferPhone ? '' : 'active', onclick: () => setMode('qr') }, icon('qr'), 'QR code'),
+    h('button', { class: preferPhone ? 'active' : '', onclick: () => setMode('phone') }, icon('phone'), 'Número de telefone'));
   const body = h('div');
   host.append(accountHint ? h('p.muted', accountHint) : null, tabs, body);
 
@@ -157,7 +158,7 @@ export function loginPanel({ onLoggedIn, accountHint = '' }) {
     setTimeout(() => phone.focus(), 30);
   }
 
-  renderQr();
+  if (preferPhone) renderPhone(); else renderQr();
   return {
     el: host,
     dispose() { disposed = true; unsubQr?.(); api.tg.cancelLogin(); },

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tema claro ("papel"). As cores são as mesmas das telas (shared/renderer/base.css). -->
+<resources>
+    <color name="alexandria_bg">#E8E2D2</color>
+    <color name="alexandria_text">#1B1A16</color>
+    <color name="alexandria_text_2">#4A463C</color>
+    <color name="alexandria_accent">#B0522B</color>
+
+    <style name="Theme.Alexandria" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/alexandria_bg</item>
+        <item name="android:colorAccent">@color/alexandria_accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

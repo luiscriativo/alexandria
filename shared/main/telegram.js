@@ -55,13 +55,15 @@ class TelegramService extends EventEmitter {
    * @param {(session: string) => void} o.saveSession
    * @param {string} o.appName       ex.: "Alexandria"
    * @param {string} o.appVersion
+   * @param {string} [o.deviceModel] como o app aparece em Dispositivos no Telegram (padrão: nome e sistema)
    */
-  constructor({ getConfig, saveSession, appName, appVersion }) {
+  constructor({ getConfig, saveSession, appName, appVersion, deviceModel }) {
     super();
     this.getConfig = getConfig;
     this.saveSession = saveSession;
     this.appName = appName;
     this.appVersion = appVersion;
+    this.deviceModel = deviceModel || '';
     this.client = null;
     this.status = { state: 'idle', user: null, error: null };
     this.channel = null;      // entidade Api.Channel
@@ -105,7 +107,7 @@ class TelegramService extends EventEmitter {
           retryDelay: 1500,
           autoReconnect: true,
           floodSleepThreshold: 30,
-          deviceModel: `${this.appName} (${process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'})`,
+          deviceModel: this.deviceModel || `${this.appName} (${process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux'})`,
           systemVersion: process.platform,
           appVersion: this.appVersion,
           langCode: 'pt',

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tema escuro ("tinta"), quando o sistema está no modo escuro. -->
+<resources>
+    <color name="alexandria_bg">#151512</color>
+    <color name="alexandria_text">#EDE6D6</color>
+    <color name="alexandria_text_2">#B3AB98</color>
+    <color name="alexandria_accent">#D9774B</color>
+
+    <style name="Theme.Alexandria" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/alexandria_bg</item>
+        <item name="android:colorAccent">@color/alexandria_accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

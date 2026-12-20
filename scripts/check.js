@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const DIRS = ['shared', 'scripts', 'reader/src', 'reader/test', 'admin/src', 'admin/test', 'server/src', 'server/test'];
+const DIRS = ['shared', 'scripts', 'reader/src', 'reader/test', 'admin/src', 'admin/test', 'server/src', 'server/test', 'android/node-src', 'android/web'];
 const SKIP = /node_modules|[\\/]dist[\\/]|[\\/]out[\\/]|\.git/;
 let failed = 0;
 

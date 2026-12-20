@@ -124,16 +124,33 @@ function viewerShell({ work, ctx, close }) {
   const side = h('aside.v-side.hidden');
   const el = h('div.v-shell', top, h('div.v-middle', stage, side), bottom);
   let hideTimer = null;
+  // Tela de toque: cada toque chega também como um movimento de mouse. Sem separar os dois, as
+  // barras apareceriam a cada página virada e o toque no meio as mostraria e esconderia de uma vez
+  let lastTouch = 0;
+  let hiddenAtTouch = false;
+  const fromTouch = () => Date.now() - lastTouch < 800;
+  // Enquanto o dedo mexe nas barras (arrastar a página, apertar os botões), elas ficam à vista
+  const onTouch = (e) => {
+    lastTouch = Date.now();
+    if (e.type === 'touchstart') hiddenAtTouch = el.classList.contains('chrome-hidden');
+    if (e.target.closest?.('.v-top, .v-bottom, .v-thumbs, .v-side')) showChrome();
+  };
+  for (const type of ['touchstart', 'touchmove', 'touchend']) el.addEventListener(type, onTouch, { passive: true, capture: true });
   const showChrome = () => {
     el.classList.remove('chrome-hidden');
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => { if (!el.matches(':hover .v-top:hover, :hover .v-bottom:hover') && !side.matches(':not(.hidden)')) el.classList.add('chrome-hidden'); }, 2600);
   };
-  el.addEventListener('mousemove', showChrome);
+  el.addEventListener('mousemove', () => { if (!fromTouch()) showChrome(); });
   return {
     el, top, bottom, stage, side, center, tools,
     mount() { showChrome(); },
     showChrome,
+    /** Toque (ou clique) no meio da página: mostra as barras se estavam escondidas, esconde se estavam à vista. */
+    toggleChrome() {
+      if (!fromTouch()) { el.classList.toggle('chrome-hidden'); return; }
+      if (hiddenAtTouch) showChrome(); else { clearTimeout(hideTimer); el.classList.add('chrome-hidden'); }
+    },
     toggleSide(content) {
       if (!side.classList.contains('hidden') && (!content || side.firstChild === content)) { side.classList.add('hidden'); return false; }
       clear(side, content);
@@ -281,7 +298,7 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     modeSeg, fitSeg, dirBtn,
     h('div.row.zoom', { style: { gap: '2px' } }, button('', { kind: 'ghost', size: 'small', iconName: 'zoom-out', title: 'Diminuir (−)', onClick: () => zoomBy(-0.25) }), zoomLabel, button('', { kind: 'ghost', size: 'small', iconName: 'zoom-in', title: 'Aumentar (+)', onClick: () => zoomBy(0.25) })),
     thumbsBtn,
-    button('', { kind: 'ghost', size: 'small', iconName: 'download', title: 'Baixar para o computador', onClick: () => ctx.download(work) }),
+    ctx.download ? button('', { kind: 'ghost', size: 'small', iconName: 'download', title: 'Baixar para o computador', onClick: () => ctx.download(work) }) : null,
     button('', { kind: 'ghost', size: 'small', iconName: 'maximize', title: 'Tela cheia (F)', onClick: () => toggleFullscreen(shell.el.closest('.viewer')) }));
   clear(shell.bottom,
     button('', { kind: 'ghost', size: 'small', iconName: 'chevron-left', title: 'Anterior', onClick: () => turn(cfg.rtl ? 1 : -1) }),
@@ -611,7 +628,7 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     const x = e.clientX / window.innerWidth;
     if (x < 0.3) turn(cfg.rtl ? 1 : -1);
     else if (x > 0.7) turn(cfg.rtl ? -1 : 1);
-    else shell.el.classList.toggle('chrome-hidden');
+    else shell.toggleChrome();
   }, { signal: ac.signal });
   stage.addEventListener('wheel', (e) => {
     if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 0.1 : -0.1); return; }
@@ -625,6 +642,47 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
       turn(e.deltaY > 0 ? 1 : -1);
     }
   }, { passive: false });
+
+  // Tela de toque: deslizar para o lado vira a página; dois dedos aproximam e afastam
+  let touch = null;
+  const spanOf = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  stage.addEventListener('touchstart', (e) => {
+    if (e.target.closest('button, .v-end')) { touch = null; return; }
+    if (e.touches.length === 2) touch = { pinch: spanOf(e.touches), ratio: 1 };
+    else if (e.touches.length === 1) touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), sl: stage.scrollLeft };
+    else touch = null;
+  }, { passive: true, signal: ac.signal });
+  stage.addEventListener('touchmove', (e) => {
+    if (!touch?.pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    touch.ratio = Math.max(0.5 / cfg.zoom, Math.min(4 / cfg.zoom, spanOf(e.touches) / touch.pinch));
+    if (stage.firstElementChild) stage.firstElementChild.style.transform = `scale(${touch.ratio})`;
+  }, { passive: false, signal: ac.signal });
+  const touchEnd = (e) => {
+    const t = touch;
+    if (!t) return;
+    if (t.pinch) {
+      if (e.touches.length) return; // ainda há um dedo na tela
+      touch = null;
+      if (stage.firstElementChild) stage.firstElementChild.style.transform = '';
+      // Perto do tamanho normal, volta para ele (difícil acertar 100% com os dedos)
+      const z = Math.abs(cfg.zoom * t.ratio - 1) < 0.08 ? 1 : cfg.zoom * t.ratio;
+      if (Math.abs(z - cfg.zoom) > 0.02) zoomBy(z - cfg.zoom);
+      return;
+    }
+    touch = null;
+    if (cfg.mode === 'scroll' || e.type === 'touchcancel') return;
+    const end = e.changedTouches[0];
+    const dx = end.clientX - t.x;
+    const dy = end.clientY - t.y;
+    if (Date.now() - t.t > 700 || Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    // Página maior que a tela (zoom): o gesto só vira se ela já estava encostada na borda
+    const maxX = stage.scrollWidth - stage.clientWidth;
+    if (maxX > 4 && ((dx < 0 && t.sl < maxX - 4) || (dx > 0 && t.sl > 4))) return;
+    turn((dx < 0) === !cfg.rtl ? 1 : -1);
+  };
+  stage.addEventListener('touchend', touchEnd, { signal: ac.signal });
+  stage.addEventListener('touchcancel', touchEnd, { signal: ac.signal });
 
   let resizeT = null;
   const ro = new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (cfg.mode === 'scroll') { const keep = pos; draw(); stage.querySelector(`[data-page="${keep}"]`)?.scrollIntoView({ block: 'start' }); } else draw(); }, 140); });
@@ -655,7 +713,7 @@ function bookCss({ bookFont, bookSize, bookTheme, bookSpacing }) {
     @namespace epub "http://www.idpf.org/2007/ops";
     html { color-scheme: ${bookTheme === 'night' ? 'dark' : 'light'}; }
     html, body { background: ${t.bg} !important; color: ${t.fg} !important; }
-    body { font-size: ${bookSize}px !important; ${font ? `font-family: ${font} !important;` : ''} }
+    body { font-size: ${bookSize / (window.alexandriaTextZoom || 1)}px !important; ${font ? `font-family: ${font} !important;` : ''} }
     ${font ? `p, li, blockquote, dd, div, span { font-family: inherit !important; }` : ''}
     p, li, blockquote, dd { line-height: ${bookSpacing} !important; text-align: justify; hyphens: auto; -webkit-hyphens: auto; widows: 2; orphans: 2; }
     a:link, a:visited { color: ${t.link} !important; }
@@ -703,7 +761,7 @@ async function ebookEngine({ work, book, ctx, shell, resume, saveProgress, close
   const typeBtn = button('', { kind: 'ghost', size: 'small', iconName: 'type', title: 'Texto e fundo', onClick: () => toggleType() });
   clear(shell.tools,
     tocBtn, typeBtn,
-    button('', { kind: 'ghost', size: 'small', iconName: 'download', title: 'Baixar para o computador', onClick: () => ctx.download(work) }),
+    ctx.download ? button('', { kind: 'ghost', size: 'small', iconName: 'download', title: 'Baixar para o computador', onClick: () => ctx.download(work) }) : null,
     button('', { kind: 'ghost', size: 'small', iconName: 'maximize', title: 'Tela cheia (F)', onClick: () => toggleFullscreen(shell.el.closest('.viewer')) }));
   const slider = h('input.v-slider', { type: 'range', min: 0, max: 1, step: 0.0005, value: 0, 'aria-label': 'Posição no livro' });
   slider.addEventListener('change', () => view.goToFraction(Number(slider.value)));

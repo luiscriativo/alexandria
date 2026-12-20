@@ -17,16 +17,20 @@
     "setup": "npm ci && npm ci --prefix reader && npm ci --prefix admin && npm ci --prefix server",
     "sync": "node scripts/sync-shared.js",
     "check": "node scripts/check.js",
-    "test": "node scripts/sync-shared.js && node --test \"shared/test/*.test.js\" && npm test --prefix reader && npm test --prefix admin && npm test --prefix server",
+    "test": "node scripts/sync-shared.js && node --test \"shared/test/*.test.js\" && npm test --prefix reader && npm test --prefix admin && npm test --prefix server && node --test \"android/test/*.test.js\"",
     "reader": "npm start --prefix reader",
     "admin": "npm start --prefix admin",
     "server": "npm run dev --prefix server",
+    "android": "node scripts/sync-shared.js android && node android/node-src/main.js --data=demo-data/android-profile --demo=demo-data --port=8490 --token=dev --modules=reader/node_modules",
+    "android:apk": "node scripts/android-build.js --apk",
+    "android:release": "node scripts/android-build.js --release",
     "demo:data": "node scripts/make-demo-data.js",
     "demo:reader": "npm run demo --prefix reader",
     "demo:admin": "npm run demo --prefix admin",
     "icons": "node scripts/make-icons.js"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "sharp": "^0.35.5",
     "yauzl": "^3.4.0",
     "zod": "^4.6.7"
