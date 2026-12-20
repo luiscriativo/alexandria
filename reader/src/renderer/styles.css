@@ -16,6 +16,13 @@
 .tabs .count { font-size: 10px; color: var(--text-3); }
 .top .search { width: min(320px, 22vw); }
 @media (max-width: 1500px) { .brand-sub { display: none; } .tabs button .icon { display: none; } }
+/* Janela estreita: com seis abas, o nome do app e o texto da conexão cedem lugar à busca
+   (ficam a marca e a luz; o nome do canal continua na dica do botão) */
+@media (max-width: 1320px) {
+  .brand-name { display: none; }
+  .tabs button { padding: 0 9px; letter-spacing: .07em; }
+  .top .conn { width: 34px; padding: 0; gap: 0; font-size: 0; justify-content: center; flex: none; }
+}
 .top .search .input { height: 34px; background: var(--surface); font-family: var(--font); letter-spacing: 0; }
 .conn { height: 30px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 3px; display: flex; align-items: center; gap: 7px; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-2); background: none; cursor: pointer; }
 .top-btn { position: relative; }

@@ -30,7 +30,7 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 
 **📚 Ler (Alexandria)**
 - **Início** com a leitura mais recente em destaque (com a ficha de registro: código, série, edição, formato), o que mais está em andamento, as **próximas da série**, os adicionados recentemente e as séries.
-- **HQs** e **Livros** em capas ou lista, com busca por título, série, autor, editora, ano ou ISBN (sem ligar para acentos) e filtros por gênero, editora, autor/artista, década, idioma, situação e tags.
+- **HQs**, **Livros** e **Revistas** (cada tipo com a sua aba no menu) em capas ou lista, com busca por título, série, autor, editora, ano ou ISBN (sem ligar para acentos) e filtros por gênero, editora, autor/artista, década, idioma, situação e tags.
 - **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler o nº X" para seguir de onde parou. "Baixar a série" leva todas de uma vez.
 - **Página da obra** com capa grande, sinopse, autores e editora clicáveis (viram filtro) e o progresso.
 - **Minha estante**: lendo agora, lidas e próximas da série.

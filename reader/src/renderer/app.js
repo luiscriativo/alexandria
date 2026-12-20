@@ -220,15 +220,18 @@ function viewAll(label, fn) { return h('button.link-btn', { onclick: fn }, label
 
 // ── Estrutura da janela ──────────────────────────────────────────────────
 
-const TABS = [['home', 'Início', 'home'], ['library:comic', 'HQs', 'comic'], ['library:book', 'Livros', 'book'], ['series', 'Séries', 'layers'], ['reading', 'Minha estante', 'bookmark']];
+// Um lugar no menu para cada tipo de obra (HQs inclui os mangás). O acervo inteiro abre pela
+// busca e por "Ver o acervo", no Início.
+const TABS = [['home', 'Início', 'home'], ['library:comic', 'HQs', 'comic'], ['library:book', 'Livros', 'book'], ['library:magazine', 'Revistas', 'newspaper'], ['series', 'Séries', 'layers'], ['reading', 'Minha estante', 'bookmark']];
+const KIND_TAB = { comic: 'library:comic', manga: 'library:comic', book: 'library:book', magazine: 'library:magazine' };
 
 function currentTab() {
   const v = S.view.name;
-  if (v === 'library') return S.view.params.kind === 'comic' ? 'library:comic' : S.view.params.kind === 'book' ? 'library:book' : 'library';
+  if (v === 'library') return KIND_TAB[S.view.params.kind] || 'library';
   if (v === 'seriesDetail') return 'series';
   if (v === 'work') {
     const w = workById(S.view.params.id);
-    return w ? (w.kind === 'book' ? 'library:book' : 'library:comic') : '';
+    return w ? KIND_TAB[w.kind] || '' : '';
   }
   return v;
 }
@@ -402,7 +405,6 @@ function libraryView() {
   const kind = S.view.params.kind ?? '';
   const scope = filterWorks(all, { kind });
   const title = kind ? KIND_PLURAL[kind] : 'Acervo';
-  const kinds = h('div.segmented', [['', 'Tudo'], ['comic', 'HQs'], ['book', 'Livros'], ['magazine', 'Revistas']].map(([k, label]) => h(`button${kind === k ? '.active' : ''}`, { onclick: () => { S.filters.kind = k; go('library', { kind: k }, { push: false }); } }, label)));
   const statusOpts = [['reading', 'Lendo'], ['finished', 'Lidas'], ['unread', 'Não lidas']].map(([value, label]) => ({ value, label, count: filterWorks(scope, { status: value }, S.progress).length }));
   const facets = h('div.facets',
     facetSelect('Gênero', 'category', categories(scope)),
@@ -416,7 +418,7 @@ function libraryView() {
     [['recent', 'Mais recentes'], ['title', 'Título (A–Z)'], ['series', 'Série e número'], ['year', 'Ano de publicação']].map(([v, l]) => h('option', { value: v, selected: S.settings.librarySort === v }, l)));
   const viewToggle = h('div.segmented', [['grid', 'grid'], ['list', 'list']].map(([v, ic]) => h(`button${S.settings.libraryView === v ? '.active' : ''}`, { title: v === 'grid' ? 'Capas' : 'Lista', onclick: async () => { await api.settings.set({ libraryView: v }); S.settings.libraryView = v; renderContent({ keepTop: true }); } }, icon(ic))));
   return h('div.page.library',
-    h('div.page-head', h('h1', title), h('span.count-label', { id: 'lib-count' }), h('span.spacer'), kinds),
+    h('div.page-head', h('h1', title), h('span.count-label', { id: 'lib-count' })),
     h('div.filterbar', facets, h('span.spacer'), sort, viewToggle),
     tags.length ? h('div.tag-row', h('span.label', 'Tags'), tags.map((t) => h(`button.chip${S.filters.tags.some((x) => normalize(x) === normalize(t.name)) ? '.active' : ''}`, {
       onclick: () => {
@@ -435,13 +437,16 @@ function renderLibraryResults() {
   const count = document.getElementById('lib-count');
   if (count) count.textContent = `${list.length.toLocaleString('pt-BR')} ${list.length === 1 ? 'obra' : 'obras'}`;
   const active = Object.entries(S.filters).filter(([k, v]) => k !== 'kind' && (Array.isArray(v) ? v.length : v)).length;
+  // Buscando dentro de HQs, Livros ou Revistas: a mesma busca no acervo inteiro fica a um toque
+  const kind = S.view.params.kind ?? S.filters.kind;
+  const everywhere = S.query && kind ? button('Buscar no acervo inteiro', { size: 'small', iconName: 'search', onClick: () => { S.filters.kind = ''; go('library', { kind: '' }); } }) : null;
   if (!list.length) {
-    clear(host, emptyState('search', 'Nada encontrado', S.query ? `Nenhuma obra com "${S.query}"${active ? ' nesses filtros' : ''}.` : 'Nenhuma obra com esses filtros.',
+    clear(host, emptyState('search', 'Nada encontrado', S.query ? `Nenhuma obra com "${S.query}"${kind ? ` em ${KIND_PLURAL[kind]}` : ''}${active ? ' nesses filtros' : ''}.` : 'Nenhuma obra com esses filtros.', everywhere,
       button('Limpar busca e filtros', { onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })));
     return;
   }
   clear(host,
-    active || S.query ? h('div.row.small.muted', { style: { marginBottom: '10px' } }, icon('filter'), `${S.query ? `"${S.query}" · ` : ''}${active} filtro(s)`, button('Limpar', { kind: 'ghost', size: 'small', onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })) : null,
+    active || S.query ? h('div.row.small.muted', { style: { marginBottom: '10px' } }, icon('filter'), `${S.query ? `"${S.query}" · ` : ''}${active} filtro(s)`, everywhere, button('Limpar', { kind: 'ghost', size: 'small', onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })) : null,
     S.settings.libraryView === 'list' ? workTable(list) : bookGrid(list));
 }
 
