@@ -52,6 +52,14 @@ function searchSources(r) {
   go('search');
 }
 
+/** Leva o pedido para as Fontes do Telegram (os canais e grupos da sua pasta) com o título já digitado. */
+function searchTelegram(r) {
+  Object.assign(S.tgs, { q: r.title, format: '', source: '', results: [], total: 0 });
+  S.tgs.checked?.clear();
+  S.tgs.loaded = false; // a tela relê o estado e faz a busca ao abrir
+  go('tgsources');
+}
+
 /** Colocar um arquivo à mão: escolhe para onde ele vai e depois o arquivo. */
 async function addFile(r) {
   let target = !R.zima.configured ? 'desktop' : defaultTarget(r);
@@ -92,7 +100,8 @@ function row(r) {
       h('div.small.faint.ellipsis', [r.author, REQUEST_KIND_LABEL[r.kind], r.year].filter(Boolean).join(' · ') || 'Sem autor informado'),
       h('div.small.muted.ellipsis', { title: who(r) }, `${r.count > 1 ? `${plural(r.requesters.length, 'pessoa', 'pessoas')}: ` : ''}${who(r)} · ${relativeTime(r.lastAt)}`)),
     h('div.row', { style: { gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' } },
-      pending ? button('Buscar nas fontes', { size: 'small', kind: 'primary', iconName: 'search', title: 'Procura esta obra no Prowlarr, no CapybaraBR e no Amigos Share', onClick: () => searchSources(r) }) : null,
+      pending ? button('Buscar nos sites', { size: 'small', kind: 'primary', iconName: 'search', title: 'Procura esta obra no Prowlarr, no CapybaraBR e no Amigos Share', onClick: () => searchSources(r) }) : null,
+      pending ? button('Buscar no Telegram', { size: 'small', iconName: 'send', title: 'Procura esta obra nos canais e grupos da sua pasta do Telegram', onClick: () => searchTelegram(r) }) : null,
       pending ? button('Colocar arquivo…', { size: 'small', iconName: 'file-in', title: 'Escolhe um arquivo do computador para atender o pedido', onClick: () => addFile(r) }) : null,
       button('', { size: 'small', kind: 'ghost danger', iconName: 'trash', title: 'Excluir o pedido', onClick: () => remove(r) })));
 }
@@ -132,7 +141,7 @@ export function requestsView() {
       s.zimaError ? banner('warn', 'A pasta do Zima não respondeu', `Os pedidos dos usuários do Zima podem estar desatualizados. ${s.zimaError}`) : null,
       h('div.page-head', tabs, h('span.spacer'),
         h('span.count-label', `chegam para @${R.account.username || '—'}${R.zima.configured ? ' e pela biblioteca do Zima' : ''}`)),
-      h('p.small.muted', 'Buscar nas fontes procura a obra no Prowlarr, no CapybaraBR e no Amigos Share; Colocar arquivo usa um arquivo do computador. O pedido fica atendido sozinho quando a obra entra no acervo, e quem pediu é avisado no próprio app.'),
+      h('p.small.muted', 'Buscar nos sites procura a obra no Prowlarr, no CapybaraBR e no Amigos Share; Buscar no Telegram, nos canais e grupos da sua pasta; Colocar arquivo usa um arquivo do computador. O pedido fica atendido sozinho quando a obra entra no acervo, e quem pediu é avisado no próprio app.'),
       h('div.panel.pad', shown.length ? h('div.dl-list', shown.map(row))
         : R.filter === 'done' ? h('div.empty-line', icon('check'), 'Nenhum pedido atendido ainda.') : h('div.empty-line', icon('inbox'), 'Nenhum pedido esperando.'))),
   };

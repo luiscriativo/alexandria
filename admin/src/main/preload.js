@@ -13,6 +13,7 @@ const ALLOWED_EVENTS = new Set([
   'check:state', // varredura do acervo
   'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', 'dl:zima', // Buscar livros e Downloads
   'requests:summary', 'requests:show', // Pedidos de quem lê
+  'tgs:state', // Fontes do Telegram
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -114,6 +115,23 @@ contextBridge.exposeInMainWorld('api', {
     retryAll: () => invoke('queue:retryAll'),
     remove: (id) => invoke('queue:remove', id),
     clearFinished: () => invoke('queue:clearFinished'),
+  },
+  // Fontes do Telegram: arquivos de outros canais e grupos da conta
+  tgs: {
+    state: () => invoke('tgs:state'),
+    folders: () => invoke('tgs:folders'),
+    setFolder: (id) => invoke('tgs:setFolder', id),
+    refresh: () => invoke('tgs:refresh'),
+    stop: () => invoke('tgs:stop'),
+    setEnabled: (key, on) => invoke('tgs:setEnabled', key, on),
+    forget: (key) => invoke('tgs:forget', key),
+    search: (opts) => invoke('tgs:search', opts),
+    cover: (ref) => invoke('tgs:cover', ref),
+    coversDrop: () => invoke('tgs:coversDrop'),
+    verify: (refs) => invoke('tgs:verify', refs),
+    download: (items, target) => invoke('tgs:download', items, target),
+    cancel: (ref) => invoke('tgs:cancel', ref),
+    clear: () => invoke('tgs:clear'),
   },
   // Pedidos de obras de quem lê (Telegram e Zima)
   requests: {

@@ -1,0 +1,319 @@
+// Fontes do Telegram: as conversas de uma pasta viram fonte de arquivos. Índice só dos arquivos
+// que o Alexandria abre, busca local, fonte fora do ar, arquivo apagado, download e limpeza.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
+const { FakeTelegramService } = require('../src/main/shared/fake-telegram');
+const { TelegramSources } = require('../src/main/tg-sources');
+
+const DAY = 24 * 3600 * 1000;
+
+/** Uma conta de mentira com uma pasta "Livros e HQs" e quatro conversas. */
+async function setup({ docs = 230 } = {}) {
+  const root = tmpDir('alexandria-fontes-');
+  fs.mkdirSync(path.join(root, 'conta', 'channel'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'conta', 'channel', 'messages.json'), '[]');
+  const conta = path.join(root, 'conta');
+  const chats = {
+    c100: { title: 'Gibis Clássicos', kind: 'channel' },
+    c200: { title: 'Grupo GibisHQs', kind: 'group' },
+    c300: { title: 'Canal Protegido', kind: 'channel', protected: true },
+    c400: { title: 'Canal que saiu do ar', kind: 'channel', gone: true },
+  };
+  const write = (key, msgs) => {
+    const dir = path.join(conta, 'fontes', key);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const m of msgs) if (m.file) fs.writeFileSync(path.join(dir, m.file), m.body || Buffer.alloc(m.bytes || 1200, 7));
+    fs.writeFileSync(path.join(dir, 'messages.json'), JSON.stringify(msgs.map(({ body, bytes, ...m }) => m)));
+  };
+  const big = [];
+  for (let i = 1; i <= docs; i++) big.push({ id: i, name: `Tex ${String(i).padStart(3, '0')} - Edição ${i}.cbz`, size: 1000 + i, date: 1000 + i, caption: i === 7 ? 'Edição especial de faroeste' : '' });
+  big.push({ id: docs + 1, name: 'foto-do-grupo.jpg', size: 10, date: 9000 }, { id: docs + 2, name: 'aplicativo.apk', size: 10, date: 9001 });
+  big.push({ id: docs + 3, name: 'Os Incríveis nº 2 - Editora Abril.cbz', date: 9002, file: 'incriveis.cbz', bytes: 700 * 1024 });
+  write('c100', big);
+  write('c200', [
+    { id: 5, name: 'Dom Casmurro - Machado de Assis.epub', date: 500, file: 'dom.epub', bytes: 3000 },
+    { id: 9, name: 'Superinteressante 2025-05.pdf', date: 900, caption: 'Revista do mês', file: 'super.pdf', bytes: 2000 },
+    { id: 12, name: 'figurinha.webp', date: 901 },
+  ]);
+  write('c300', [{ id: 1, name: 'Livro protegido.pdf', date: 1 }]);
+  const saveSources = (patch = {}) => fs.writeFileSync(path.join(conta, 'fontes.json'), JSON.stringify({ folders: [{ id: 7, title: 'Livros e HQs', chats: patch.chats || Object.keys(chats) }, { id: 8, title: 'Trabalho', chats: [] }], chats: { ...chats, ...(patch.override || {}) } }));
+  saveSources();
+  const tg = new FakeTelegramService({ dir: conta, getConfig: () => ({ apiId: 1, apiHash: 'x', session: 's' }), saveSession: () => {}, latencyMs: 0 });
+  await tg.connect();
+  let now = Date.UTC(2026, 11, 20);
+  const delivered = [];
+  const used = new Set();
+  let folder = 7;
+  const src = new TelegramSources({
+    dir: root, telegram: tg, getFolderId: () => folder, pauseMs: 0, graceMs: 0, now: () => now,
+    ownedOf: (name) => (/Dom Casmurro/.test(name) ? { id: 'w1', title: 'Dom Casmurro' } : null),
+    onDownloaded: async (x) => { delivered.push(x); used.add(path.resolve(x.file).toLowerCase()); }, // a importação passa a usar o arquivo
+    inUse: () => used,
+  });
+  return { root, conta, tg, src, write, saveSources, chats, delivered, used, tick: (ms) => { now += ms; }, setFolder: (v) => { folder = v; } };
+}
+
+const until = async (fn, ms = 6000) => { const end = Date.now() + ms; for (;;) { if (await fn()) return; if (Date.now() > end) throw new Error('não aconteceu a tempo'); await new Promise((r) => setTimeout(r, 20)); } };
+
+test('lê só os arquivos que o Alexandria abre, de todas as fontes no ar; protegida e fora do ar ficam de fora', async () => {
+  const s = await setup();
+  assert.deepEqual((await s.src.folders()).map((f) => [f.id, f.title, f.chats]), [[7, 'Livros e HQs', 4], [8, 'Trabalho', 0]]);
+  const st = await s.src.refresh();
+  const by = Object.fromEntries(st.sources.map((x) => [x.key, x]));
+  assert.deepEqual([by.c100.count, by.c100.complete, by.c100.state], [231, true, 'ok'], '230 edições + 1; a foto e o .apk não entram');
+  assert.deepEqual([by.c200.count, by.c200.kind], [2, 'group'], 'do grupo de conversa só os dois arquivos');
+  assert.deepEqual([by.c300.protected, by.c300.count], [true, 0], 'conteúdo protegido não é lido');
+  assert.deepEqual([by.c400.state, by.c400.count], ['gone', 0]);
+  assert.equal(st.total, 233);
+  assert.equal(st.folderTitle, 'Livros e HQs');
+
+  // Busca: todas as palavras, sem acento, no nome ou na legenda
+  assert.equal(s.src.search({ q: 'tex' }).total, 230);
+  assert.deepEqual(s.src.search({ q: 'incriveis abril' }).results.map((r) => r.name), ['Os Incríveis nº 2 - Editora Abril.cbz']);
+  assert.deepEqual(s.src.search({ q: 'faroeste especial' }).results.map((r) => r.id), [7], 'acha pela legenda');
+  assert.deepEqual(s.src.search({ q: 'revista do mes' }).results.map((r) => [r.name, r.source, r.ext]), [['Superinteressante 2025-05.pdf', 'Grupo GibisHQs', 'pdf']]);
+  assert.equal(s.src.search({ q: 'livro protegido' }).total, 0);
+  // Número é número inteiro: "tex 5" acha a edição 005, não a 15, a 50 nem a 105
+  assert.deepEqual(s.src.search({ q: 'tex 5', sort: 'name' }).results.map((r) => r.id), [5]);
+  assert.deepEqual(s.src.search({ q: 'Tex nº 012', sort: 'name' }).results.map((r) => r.id), [12]);
+  assert.equal(s.src.search({ q: 'edica' }).total, 230, 'pedaço de palavra continua valendo');
+  // Filtros e ordem
+  assert.equal(s.src.search({ format: 'cbz' }).total, 231);
+  assert.deepEqual(s.src.search({ format: 'epub' }).results.map((r) => r.owned), [{ id: 'w1', title: 'Dom Casmurro' }]);
+  assert.equal(s.src.search({ source: 'c200' }).total, 2);
+  assert.equal(s.src.search({ source: 'c200', hideOwned: true }).total, 1, 'esconde o que já está no acervo');
+  const page = s.src.search({ q: 'tex', sort: 'name', offset: 100, limit: 50 });
+  assert.deepEqual([page.results.length, page.results[0].name], [50, 'Tex 101 - Edição 101.cbz']);
+  assert.equal(s.src.search({ sort: 'date' }).results[0].name, 'Os Incríveis nº 2 - Editora Abril.cbz', 'as mais recentes primeiro');
+
+  // Guardado no disco: outro início do Admin já tem o índice, sem ir ao Telegram
+  const again = new TelegramSources({ dir: s.root, telegram: { }, getFolderId: () => 7 });
+  assert.equal(again.search({ q: 'tex' }).total, 230);
+});
+
+test('depois da primeira leitura só entra o que chegou de novo; leitura interrompida continua de onde parou', async () => {
+  const s = await setup({ docs: 450 });
+  // Interrompe no meio da primeira leitura
+  const calls = [];
+  const real = s.tg.chatDocuments.bind(s.tg);
+  s.tg.chatDocuments = async (key, o) => { calls.push(`${key}:${o.offsetId || 0}:${o.minId || 0}`); if (key === 'c100' && calls.filter((c) => c.startsWith('c100')).length === 2) s.src.stop(); return real(key, o); };
+  await s.src.refresh();
+  s.tg.chatDocuments = async (key, o) => { calls.push(`${key}:${o.offsetId || 0}:${o.minId || 0}`); return real(key, o); };
+  let c100 = s.src.state().sources.find((x) => x.key === 'c100');
+  assert.equal(c100.complete, false);
+  assert.ok(c100.count > 0 && c100.count < 451, `parou com ${c100.count}`);
+  calls.length = 0;
+  await s.src.refresh();
+  c100 = s.src.state().sources.find((x) => x.key === 'c100');
+  assert.deepEqual([c100.complete, c100.count], [true, 451], 'sem repetir nem perder nenhum');
+
+  // Chegaram dois arquivos novos: só eles são buscados
+  const dir = path.join(s.conta, 'fontes', 'c100', 'messages.json');
+  const msgs = JSON.parse(fs.readFileSync(dir, 'utf8'));
+  msgs.push({ id: 900, name: 'Tex Gigante 01.cbr', date: 99990 }, { id: 901, name: 'recado.txt', date: 99991 });
+  fs.writeFileSync(dir, JSON.stringify(msgs));
+  calls.length = 0;
+  await s.src.refresh();
+  assert.deepEqual(calls.filter((c) => c.startsWith('c100')), ['c100:0:453'], 'um pedido só, a partir da última mensagem vista');
+  assert.equal(s.src.search({ q: 'gigante' }).total, 1);
+  assert.equal(s.src.state().sources.find((x) => x.key === 'c100').count, 452);
+});
+
+test('fonte fora do ar: some da busca na hora, o índice espera uns dias e depois é apagado; se voltar, volta', async () => {
+  const s = await setup();
+  await s.src.refresh();
+  const file = path.join(s.root, 'tg-fontes', 'indice', 'c100.json');
+  assert.ok(fs.existsSync(file));
+
+  // O canal saiu do ar
+  s.saveSources({ override: { c100: { ...s.chats.c100, gone: true } } });
+  await s.src.refresh();
+  let c100 = s.src.state().sources.find((x) => x.key === 'c100');
+  assert.deepEqual([c100.state, c100.reason], ['gone', 'sem acesso']);
+  assert.equal(s.src.search({ q: 'tex' }).total, 0, 'nada dele na busca');
+  assert.equal(s.src.state().total, 2);
+  assert.ok(fs.existsSync(file), 'o índice fica guardado, caso volte');
+
+  // Voltou dentro do prazo: tudo de novo, sem reler do começo
+  s.tick(3 * DAY);
+  s.saveSources();
+  await s.src.refresh();
+  assert.equal(s.src.search({ q: 'tex' }).total, 230);
+
+  // Tirado da pasta pelo Telegram: fora do ar; passado o prazo, some de vez
+  s.saveSources({ chats: ['c200', 'c300', 'c400'] });
+  await s.src.refresh();
+  assert.equal(s.src.state().sources.find((x) => x.key === 'c100').reason, 'saiu da pasta');
+  s.tick(8 * DAY);
+  await s.src.refresh();
+  assert.equal(s.src.state().sources.some((x) => x.key === 'c100'), false);
+  assert.equal(fs.existsSync(file), false, 'sem sujeira no disco');
+  assert.equal(s.src.state().sources.some((x) => x.key === 'c400'), false, 'a que já estava fora do ar também saiu');
+
+  // Esquecer na hora, sem esperar o prazo
+  s.saveSources({ chats: ['c300'] });
+  await s.src.refresh();
+  s.src.forget('c200');
+  assert.equal(s.src.state().sources.some((x) => x.key === 'c200'), false);
+
+  // Desligar uma fonte tira os arquivos dela da busca; a pasta apagada vira um aviso
+  const t = await setup();
+  await t.src.refresh();
+  t.src.setEnabled('c200', false);
+  assert.equal(t.src.search({ q: 'dom casmurro' }).total, 0);
+  t.setFolder(99);
+  await t.src.refresh();
+  assert.match(t.src.state().error, /não existe mais/);
+  assert.equal(t.src.search({}).total, 0);
+});
+
+test('baixar: o arquivo chega inteiro, vai para quem pediu com os dados corrigidos, e a pasta de trabalho é limpa', async () => {
+  const s = await setup();
+  await s.src.refresh();
+  const r = s.src.search({ q: 'incriveis' }).results[0];
+  const states = [];
+  s.src.on('state', (st) => states.push(...st.downloads.map((d) => `${d.state}:${d.done}`)));
+  const out = s.src.download([{ ref: r.ref, meta: { title: 'Os Incríveis', number: '2', kind: 'comic' } }], 'both');
+  assert.equal(out.queued, 1);
+  assert.equal(s.src.download([{ ref: r.ref }]).queued, 0, 'o que já está na fila não entra de novo');
+  await until(() => s.delivered.length === 1);
+  const d = s.delivered[0];
+  assert.deepEqual([d.target, d.meta, path.basename(d.file)], ['both', { title: 'Os Incríveis', number: '2', kind: 'comic' }, 'Os Incríveis nº 2 - Editora Abril.cbz']);
+  assert.equal(fs.statSync(d.file).size, 700 * 1024);
+  assert.ok(states.some((x) => /^downloading:\d+/.test(x)) && states.includes('importing:716800'), 'a tela recebe o andamento');
+  await until(() => s.src.state().downloads[0].state === 'done');
+
+  // Enquanto a importação ou a fila usam o arquivo, ele fica; depois, sai
+  s.src.sweep();
+  assert.ok(fs.existsSync(d.file));
+  s.used.clear();
+  s.src.sweep();
+  assert.equal(fs.existsSync(d.file), false);
+  assert.deepEqual(fs.readdirSync(path.join(s.root, 'tg-fontes', 'baixados')), []);
+
+  // A mensagem foi apagada na fonte: o download falha com a explicação e o resultado sai do índice
+  const e = s.src.search({ q: 'superinteressante' }).results[0];
+  s.write('c200', [{ id: 5, name: 'Dom Casmurro - Machado de Assis.epub', date: 500, file: 'dom.epub', bytes: 3000 }]);
+  s.src.download([{ ref: e.ref }]);
+  await until(() => s.src.state().downloads.some((x) => x.ref === e.ref && x.state === 'error'));
+  assert.match(s.src.state().downloads.find((x) => x.ref === e.ref).error, /não está mais na fonte/);
+  assert.equal(s.src.search({ q: 'superinteressante' }).total, 0);
+  assert.equal(s.delivered.length, 1);
+  assert.equal(s.src.clearFinished().downloads.length, 0);
+
+  // Conferir sem baixar: o que sumiu sai do índice; erro de rede não tira nada
+  const tex = s.src.search({ q: 'tex 005' }).results[0];
+  const msgs = JSON.parse(fs.readFileSync(path.join(s.conta, 'fontes', 'c100', 'messages.json'), 'utf8'));
+  fs.writeFileSync(path.join(s.conta, 'fontes', 'c100', 'messages.json'), JSON.stringify(msgs.filter((m) => m.id !== 5)));
+  const real = s.tg.chatMessagesExist.bind(s.tg);
+  s.tg.chatMessagesExist = async () => { throw new Error('sem rede'); };
+  assert.deepEqual(await s.src.verify([tex.ref]), []);
+  s.tg.chatMessagesExist = real;
+  assert.deepEqual(await s.src.verify([tex.ref, s.src.search({ q: 'tex 006' }).results[0].ref]), [tex.ref]);
+  assert.equal(s.src.search({ q: 'tex 005' }).total, 0);
+
+  // Fonte protegida não baixa
+  const p = await setup();
+  await p.src.refresh();
+  p.src.sources.c300.count = 1;
+  p.src.index.set('c300', [{ id: 1, n: 'Livro protegido.pdf', s: 1, c: '', d: 1 }]);
+  assert.throws(() => p.src.download([{ ref: 'c300:1' }]), /protegido/);
+});
+
+test('trocar de pasta apaga o índice da anterior; cancelar um download não deixa pedaço para trás', async () => {
+  const s = await setup();
+  await s.src.refresh();
+  // Um download lento, cancelado no meio
+  const r = s.src.search({ q: 'incriveis' }).results[0];
+  const real = s.tg.chatFileSource.bind(s.tg);
+  s.tg.chatFileSource = async (k, id) => { const f = await real(k, id); return { ...f, fetchChunk: async (o, l) => { await new Promise((x) => setTimeout(x, 60)); return f.fetchChunk(o, Math.min(l, 64 * 1024)); } }; };
+  s.src.download([{ ref: r.ref }]);
+  await until(() => s.src.state().downloads[0]?.done > 0);
+  s.src.cancel(r.ref);
+  await until(() => s.src.state().downloads[0].state === 'canceled');
+  assert.deepEqual(fs.readdirSync(path.join(s.root, 'tg-fontes', 'baixados')), []);
+  assert.equal(s.delivered.length, 0);
+
+  s.src.folderChanged();
+  assert.deepEqual(s.src.state().sources, []);
+  assert.deepEqual(fs.readdirSync(path.join(s.root, 'tg-fontes', 'indice')), []);
+  assert.equal(s.src.search({}).total, 0);
+});
+
+test('capas: a miniatura do arquivo ou a foto postada logo antes dele, pedida uma vez e guardada no disco', async () => {
+  const s = await setup({ docs: 3 });
+  const img = (n) => Buffer.alloc(900, n);
+  // Canal no costume "capa e depois o arquivo"; grupo com conversa no meio; PDF com miniatura própria
+  s.write('c200', [
+    { id: 10, photo: 'capa-a.jpg', date: 1000, from: 'ana', file: 'capa-a.jpg', body: img(1) },
+    { id: 11, name: 'Livro A.epub', date: 1010, from: 'ana' },
+    { id: 12, photo: 'meme.jpg', date: 2000, from: 'beto', file: 'meme.jpg', body: img(2) },
+    { id: 13, name: 'Livro B.epub', date: 2010, from: 'ana' },
+    { id: 14, name: 'Revista C.pdf', date: 3000, from: 'ana', thumb: 'mini-c.jpg', file: 'mini-c.jpg', body: img(3) },
+    { id: 15, photo: 'capa-velha.jpg', date: 100, from: 'ana', file: 'capa-velha.jpg', body: img(4) },
+    { id: 16, name: 'Livro D.epub', date: 9000, from: 'ana' },
+  ]);
+  await s.src.refresh();
+  const ref = (name) => s.src.search({ limit: 500 }).results.find((r) => r.name.startsWith(name)).ref;
+  let calls = 0;
+  const real = s.tg.chatCover.bind(s.tg);
+  s.tg.chatCover = async (...a) => { calls++; return real(...a); };
+
+  const a = await s.src.cover(ref('Livro A'));
+  assert.deepEqual(fs.readFileSync(a), img(1), 'a foto postada logo antes');
+  assert.equal(await s.src.cover(ref('Livro B')), null, 'foto de outra pessoa (conversa do grupo) não é capa');
+  assert.deepEqual(fs.readFileSync(await s.src.cover(ref('Revista C'))), img(3), 'a miniatura do próprio arquivo');
+  assert.equal(await s.src.cover(ref('Livro D')), null, 'foto de muito tempo antes não é capa');
+  assert.equal(calls, 4);
+  // De novo: sai do disco, sem ir ao Telegram (inclusive o "não tem")
+  assert.equal(await s.src.cover(ref('Livro A')), a);
+  assert.equal(await s.src.cover(ref('Livro B')), null);
+  assert.equal(calls, 4);
+  assert.equal(await s.src.cover('c300:1'), null, 'fonte protegida não é consultada');
+
+  // Sem resposta do Telegram: nada é anotado, tenta de novo depois
+  s.tg.chatCover = async () => { throw new Error('sem rede'); };
+  const tex = ref('Tex 001');
+  assert.equal(await s.src.cover(tex), null);
+  s.tg.chatCover = real;
+  assert.equal(await s.src.cover(tex), null); // este não tem capa mesmo; agora fica anotado
+  assert.ok(fs.existsSync(path.join(s.root, 'tg-fontes', 'capas', 'c100', '1.jpg.no')));
+
+  // A fonte saiu de vez: as capas dela saem junto
+  s.src.folderChanged();
+  assert.equal(fs.existsSync(path.join(s.root, 'tg-fontes', 'capas', 'c200')), false);
+});
+
+test('andamento da leitura: em qual fonte está, quanto já foi de quanto e a fração guardada para retomar', async () => {
+  const s = await setup({ docs: 450 });
+  const seen = [];
+  s.src.on('state', (st) => { if (st.syncing?.key === 'c100') seen.push({ ...st.syncing }); });
+  // Para no meio da primeira leitura do canal grande
+  const real = s.tg.chatDocuments.bind(s.tg);
+  let n = 0;
+  s.tg.chatDocuments = async (key, o) => { if (key === 'c100' && ++n === 3) s.src.stop(); return real(key, o); };
+  await s.src.refresh();
+  s.tg.chatDocuments = real;
+  const mid = seen[seen.length - 1];
+  assert.deepEqual([mid.index, mid.of, mid.phase, mid.total], [1, 2, 'first', 453], 'fonte 1 de 2 (a protegida e a fora do ar não contam); 453 mensagens com arquivo');
+  assert.equal(mid.scanned, 300, 'três páginas de 100');
+  assert.ok(mid.fraction > 0.6 && mid.fraction < 0.7, `fração ${mid.fraction}`);
+  const c100 = s.src.state().sources.find((x) => x.key === 'c100');
+  assert.ok(c100.fraction > 0.6 && c100.fraction < 0.7 && !c100.complete);
+
+  // Continua de onde parou: a fração começa dali e chega ao fim
+  seen.length = 0;
+  await s.src.refresh();
+  assert.ok(seen[0].fraction > 0.6, 'retoma mostrando o que já tinha sido lido');
+  assert.equal(s.src.state().sources.find((x) => x.key === 'c100').fraction, 1);
+  assert.equal(s.src.state().sources.find((x) => x.key === 'c100').count, 451);
+
+  // Fonte lida antes de existir a contagem (sem "scanned"): a fração sai da posição na conversa
+  const old = { complete: false, topId: 1000, lowId: 250 };
+  assert.equal(s.src._fraction(old), 0.75);
+  assert.equal(s.src._fraction({ complete: true }), 1);
+  assert.equal(s.src._fraction({}), 0);
+});

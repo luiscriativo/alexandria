@@ -204,3 +204,19 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 .imp-ask .dup-cover { width: 100%; max-width: 112px; }
 .imp-ask .dup-size { font-size: 15px; }
 .imp-ask-acts .btn { justify-content: center; }
+
+/* Fontes do Telegram: as faixas (leitura, downloads, marcados) não ocupam espaço quando estão vazias */
+.tgs-sync:empty, .tgs-downloads:empty, .tgs-bulk:empty { display: none; }
+/* A capa de cada arquivo (a miniatura do Telegram ou a foto postada antes dele) */
+.tgs-cover { width: 46px; height: 64px; flex: none; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 2px; background: var(--surface-2); color: var(--text-3); overflow: hidden; }
+.tgs-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tgs-cover .icon { width: 18px; height: 18px; }
+/* Fontes do Telegram: abrir a ficha pela capa ou pelo nome; a capa na grade; a ficha */
+.tgs-open { padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
+.tgs-name { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; min-width: 0; }
+.tgs-name:hover { text-decoration: underline; }
+.tgs-tile-cover .cover { width: 100%; }
+.tgs-detail { display: grid; grid-template-columns: 220px 1fr; gap: 24px; align-items: start; }
+.tgs-detail-cover .cover { width: 220px; }
+.tgs-caption { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); line-height: 1.5; max-height: 180px; overflow: auto; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-s); }
+@media (max-width: 900px) { .tgs-detail { grid-template-columns: 1fr; } .tgs-detail-cover .cover { width: 160px; } }

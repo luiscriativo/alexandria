@@ -1,0 +1,441 @@
+// Fontes do Telegram: os canais e grupos de uma pasta da sua conta como fonte de HQs, livros e
+// revistas. O Admin guarda um índice só dos arquivos (a conversa nunca entra) e a busca é feita
+// nele. O que você baixa entra na importação de sempre; dá para corrigir os dados antes.
+import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, countdown } from './shared/ui.js';
+import { formatBytes, plural } from './shared/format.js';
+import { relativeTime, coverEl, kvTable } from './shared/widgets.js';
+import { S, api, go, fileUrl } from './state.js';
+
+const TARGETS = [['desktop', 'Desktop', 'Entra na importação deste Admin e vai para o canal'], ['zima', 'Zima', 'É copiado para a biblioteca do Zima (o HD de lá)'], ['both', 'Os dois', 'Importa aqui e também copia para o Zima']];
+const FORMATS = [['', 'Todos'], ['cbz', 'CBZ'], ['cbr', 'CBR'], ['pdf', 'PDF'], ['epub', 'EPUB'], ['mobi', 'MOBI'], ['other', 'Outros']];
+const SORTS = [['date', 'Mais recentes'], ['name', 'Nome (A–Z)'], ['size', 'Maiores']];
+const KINDS = [['', 'Deixar o Alexandria reconhecer'], ['comic', 'HQ'], ['manga', 'Mangá'], ['book', 'Livro'], ['magazine', 'Revista']];
+const DL_STATE = { waiting: 'Na fila', downloading: 'Baixando', importing: 'Entrando na importação', done: 'Pronto', error: 'Falhou', canceled: 'Cancelado' };
+const PAGE = 100;
+/** "em 1 dia", "em 5 dias": quanto falta para o índice de uma fonte fora do ar ser apagado. */
+const daysLeft = (t) => { const n = Math.max(1, Math.ceil((t - Date.now()) / 86400000)); return n === 1 ? 'em 1 dia' : `em ${n} dias`; };
+
+const T = S.tgs = S.tgs || {
+  st: null,           // estado vindo do processo principal (fontes, leitura em andamento, downloads)
+  folders: null,      // pastas do Telegram (para escolher)
+  q: '', format: '', source: '', sort: 'date', hideOwned: false,
+  results: [], total: 0, loading: false, seq: 0,
+  checked: new Set(),
+  loaded: false,
+  // Como ver os arquivos: grade de capas ou lista (fica guardado neste computador)
+  mode: (() => { try { return localStorage.getItem('alexandria-admin-fontes-modo') === 'list' ? 'list' : 'grid'; } catch { return 'grid'; } })(),
+};
+let repaintImpl = () => {};
+let typing = null;
+const covers = new Map(); // ref → endereço da capa ('' = a fonte não tem capa para este arquivo)
+let coverWatch = null;
+const COMIC = ['cbz', 'cbr', 'cb7', 'cbt'];
+const kindOf = (r) => (COMIC.includes(r.ext) ? 'comic' : 'book');
+/** O nome do arquivo sem a extensão e sem os pontos e sublinhados no lugar dos espaços. */
+const cleanName = (name) => String(name).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+/** A peça de capa do Acervo: a imagem ou, enquanto ela não vem, o título no lugar. */
+const coverOf = (r, url) => coverEl({ kind: kindOf(r), title: cleanName(r.name) }, url || null);
+
+/** A capa de um resultado (pedida ao Telegram uma vez; depois sai do disco). → endereço ou '' */
+async function loadCover(ref) {
+  if (covers.has(ref)) return covers.get(ref);
+  const r = await api.tgs.cover(ref);
+  if (!r?.ok) return '';
+  covers.set(ref, r.file ? fileUrl(r.file) : '');
+  return covers.get(ref);
+}
+
+/** A capa pequena de uma linha da lista: a que já veio ou, até ela chegar, um ícone do tipo. */
+function coverBox(r) {
+  const box = h('div.tgs-cover', { dataset: { cover: r.ref } }, icon(COMIC.includes(r.ext) ? 'comic' : r.ext === 'pdf' ? 'file-text' : 'book'));
+  box._put = (url) => { if (url) clear(box, h('img', { src: url, alt: '' })); };
+  box._put(covers.get(r.ref));
+  return box;
+}
+
+/** A capa de um cartão da grade. */
+function coverTile(r) {
+  const box = h('div.tgs-tile-cover', { dataset: { cover: r.ref } }, coverOf(r, covers.get(r.ref)));
+  box._put = (url) => { if (url) clear(box, coverOf(r, url)); };
+  return box;
+}
+
+/** Pede a capa de cada item quando ele entra na tela (e só uma vez). */
+function watchCovers(listEl) {
+  coverWatch?.disconnect();
+  coverWatch = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const box = e.target;
+      coverWatch.unobserve(box);
+      loadCover(box.dataset.cover).then((url) => { if (url && box.isConnected) box._put(url); });
+    }
+  }, { root: document.querySelector('.a-scroll'), rootMargin: '300px' });
+  listEl.querySelectorAll('[data-cover]').forEach((b) => { if (!covers.has(b.dataset.cover)) coverWatch.observe(b); });
+}
+
+export function setTgsRepaint(fn) { repaintImpl = fn; }
+/** Quantos downloads das fontes estão em andamento (o número no menu). */
+export const tgsCount = () => (T.st?.downloads || []).filter((d) => ['waiting', 'downloading', 'importing'].includes(d.state)).length;
+
+const target = () => (['desktop', 'zima', 'both'].includes(S.settings?.dlTarget) ? S.settings.dlTarget : 'desktop');
+const zimaReady = () => !!S.settings?.zimaInbox;
+const liveSources = () => (T.st?.sources || []).filter((s) => s.state === 'ok' && s.enabled && !s.protected);
+
+/** O processo principal avisou que algo mudou (leitura andando, download, fonte fora do ar). */
+export function onTgsState(st) {
+  const before = T.st;
+  T.st = st;
+  if (S.view.name !== 'tgsources') return;
+  const shape = (x) => `${x?.folderId}|${(x?.sources || []).map((s) => `${s.key}${s.state}${s.enabled}${s.count}`).join(',')}|${!!x?.syncing}|${x?.error || ''}`;
+  if (shape(before) !== shape(st)) { search({ keep: true }); return; }
+  // Só o andamento mudou: troca a faixa de leitura e a dos downloads, sem mexer na lista
+  document.querySelector('.tgs-sync')?.replaceWith(syncStrip());
+  document.querySelector('.tgs-downloads')?.replaceWith(downloadsStrip());
+}
+
+async function loadState() {
+  const st = await api.tgs.state();
+  if (st?.ok) T.st = st;
+  T.loaded = true;
+}
+
+async function search({ keep = false, more = false } = {}) {
+  if (!T.st || T.st.folderId == null) { repaintImpl({ keepTop: keep }); return; }
+  const seq = ++T.seq;
+  T.loading = true;
+  if (!keep && !more) { api.tgs.coversDrop(); repaintImpl({}); }
+  const offset = more ? T.results.length : 0;
+  const r = await api.tgs.search({ q: T.q, format: T.format, source: T.source, sort: T.sort, hideOwned: T.hideOwned, offset, limit: more || !keep ? PAGE : Math.max(PAGE, T.results.length) });
+  if (seq !== T.seq) return;
+  T.loading = false;
+  if (r?.ok) { T.results = more ? [...T.results, ...r.results] : r.results; T.total = r.total; }
+  const alive = new Set(T.results.map((x) => x.ref));
+  for (const ref of [...T.checked]) if (!alive.has(ref)) T.checked.delete(ref);
+  repaintImpl({ keepTop: keep || more });
+}
+
+const setQuery = (v) => { const q = String(v || '').trim(); if (q === T.q) return; T.q = q; search(); };
+
+// ── Escolher a pasta ─────────────────────────────────────────────────────
+
+function folderPicker() {
+  const list = h('div.col', { style: { gap: '8px', alignItems: 'center' } }, h('div.empty-line', icon('loader'), 'Lendo as pastas do seu Telegram…'));
+  const paint = (folders, error) => clear(list, error ? h('div.empty-line', icon('alert'), error)
+    : !folders.length ? h('div.empty-line', icon('folder'), 'A sua conta ainda não tem pastas de conversas. Crie uma no Telegram (Configurações → Pastas) e ponha nela os canais e grupos.')
+      : folders.map((f) => busyButton(`${f.title} · ${plural(f.chats, 'conversa', 'conversas')}`, { iconName: 'folder', busyLabel: 'Lendo as fontes…' }, async () => {
+        const st = await api.tgs.setFolder(f.id);
+        if (st?.error) { toast('error', st.error); return; }
+        T.st = st; T.results = []; T.total = 0; T.checked.clear();
+        repaintImpl({});
+      })));
+  if (T.folders) paint(T.folders); else api.tgs.folders().then((r) => { if (r?.ok) { T.folders = r.folders; paint(r.folders); } else paint([], r?.error || 'Não foi possível ler as pastas. Confira a conexão com o Telegram.'); });
+  return emptyState('send', 'Escolha a pasta do Telegram',
+    'Os canais e grupos da pasta viram fontes de HQs, livros e revistas. O Admin só lê: guarda um índice dos arquivos (a conversa nunca entra), não posta nada e não marca nada como lido. Para acrescentar ou tirar uma fonte depois, mexa na pasta pelo Telegram.',
+    list);
+}
+
+// ── Fontes (janela) ──────────────────────────────────────────────────────
+
+function sourcesDialog() {
+  const body = h('div.col', { style: { gap: '0' } });
+  const paint = () => {
+    const list = T.st?.sources || [];
+    clear(body, h('p.muted', { style: { margin: '0 0 10px' } }, `Pasta "${T.st?.folderTitle || '—'}" do seu Telegram. Para acrescentar ou tirar uma fonte, mexa na pasta pelo Telegram e atualize aqui.`),
+      list.length ? h('div.dl-list', list.map((s) => {
+        const gone = s.state === 'gone';
+        const note = gone ? `Fora do ar (${s.reason || 'sem acesso'}). Os arquivos dela saíram da busca; o índice é apagado ${s.removeAt ? daysLeft(s.removeAt) : 'em alguns dias'} se ela não voltar.`
+          : s.protected ? 'Conteúdo protegido: o Telegram não deixa salvar os arquivos desta fonte. Ela não é lida.'
+            : s.error ? s.error
+              : `${plural(s.count, 'arquivo', 'arquivos')}${s.complete ? '' : ' até agora (a primeira leitura continua)'}${s.syncedAt ? ` · lida ${relativeTime(s.syncedAt)}` : ''}`;
+        return h('div.dl-row',
+          h('div.dl-cover', icon(s.kind === 'group' ? 'user' : 'send')),
+          h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
+            h('div.row', { style: { gap: '8px' } }, h('div.dl-title.ellipsis', s.title),
+              h('span.badge.outline', s.kind === 'group' ? 'Grupo' : 'Canal'),
+              gone ? h('span.badge.err', 'Fora do ar') : s.protected ? h('span.badge.warn', 'Protegida') : !s.enabled ? h('span.badge.outline', 'Desligada') : null),
+            h('div.small.faint', { style: { whiteSpace: 'normal' } }, note)),
+          gone ? busyButton('Esquecer', { size: 'small', kind: 'ghost', title: 'Apaga agora o índice desta fonte' }, async () => { const st = await api.tgs.forget(s.key); if (st?.ok) { T.st = st; paint(); } })
+            : s.protected ? null
+              : h('label.row.small', { style: { gap: '6px', cursor: 'pointer' }, title: 'Ligada: os arquivos desta fonte aparecem na busca' },
+                h('input.check', { type: 'checkbox', checked: s.enabled, onchange: async (e) => { const st = await api.tgs.setEnabled(s.key, e.target.checked); if (st?.ok) { T.st = st; paint(); search({ keep: true }); } } }), 'Usar'));
+      })) : h('div.empty-line', icon('folder'), 'A pasta não tem canais nem grupos.'));
+  };
+  paint();
+  return modal({
+    title: 'Fontes do Telegram', iconName: 'send', wide: true, body,
+    actions: [
+      { label: 'Trocar de pasta…', value: 'change' },
+      { label: 'Fechar', kind: 'primary', value: null, autofocus: true },
+    ],
+  }).then(async (v) => {
+    if (v !== 'change') return;
+    if (!(await confirmDialog({ title: 'Trocar de pasta?', message: 'O índice das fontes da pasta atual é apagado e as da pasta nova são lidas do começo. Nada muda no seu Telegram nem no acervo.', confirmLabel: 'Trocar' }))) return;
+    const st = await api.tgs.setFolder(null);
+    if (st?.ok) { T.st = st; T.folders = null; T.results = []; T.total = 0; T.checked.clear(); repaintImpl({}); }
+  });
+}
+
+// ── Faixas: leitura das fontes e downloads ───────────────────────────────
+
+/** "cerca de 4 min", "menos de 1 min", "cerca de 2 h": o tempo que falta, sem falsa precisão. */
+const about = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? 'menos de 1 min' : m < 90 ? `cerca de ${m} min` : `cerca de ${Math.round(m / 60)} h`; };
+const num = (n) => Number(n || 0).toLocaleString('pt-BR');
+
+/** A faixa da leitura das fontes: em qual está, a barra, quanto já foi de quanto e o tempo que falta. */
+function syncStrip() {
+  const s = T.st?.syncing;
+  const el = h('div.tgs-sync');
+  if (!s) return el;
+  const paused = s.pauseUntil && s.pauseUntil > Date.now();
+  const stop = button('Parar', { size: 'small', kind: 'ghost', title: 'Para a leitura; ela continua de onde parou na próxima atualização', onClick: async () => { const st = await api.tgs.stop(); if (st?.ok) T.st = st; } });
+  if (s.phase === 'folder') {
+    el.append(h('div.banner.info', icon('loader'), h('div.grow', h('div.title', 'Conferindo as fontes da pasta…'), h('div.text', 'Vendo quais canais e grupos estão no ar.'), h('div.progress.signal.indeterminate', { style: { marginTop: '8px' } }, h('div'))), stop));
+    return el;
+  }
+  const where = s.of > 1 ? `Fonte ${s.index} de ${s.of}` : 'Fonte';
+  const first = s.phase === 'first';
+  const pct = Math.max(0, Math.min(100, Math.round((s.fraction || 0) * 100)));
+  // A barra de cima é a da fonte que está sendo lida; a de baixo, a de todas as fontes juntas
+  const overall = s.of > 0 ? Math.round(((s.index - 1 + (first ? s.fraction || 0 : 1)) / s.of) * 100) : 0;
+  const counted = first && s.total ? `${num(Math.min(s.scanned ?? Math.round((s.fraction || 0) * s.total), s.total))} de ${num(s.total)} mensagens com arquivo` : '';
+  const detail = paused ? h('span', 'O Telegram pediu uma pausa. A leitura continua em ', countdown(s.pauseUntil), '.')
+    : first ? [`${pct}%`, counted, `${num(s.found)} de HQ, livro ou revista no índice`, s.etaMs ? `falta ${about(s.etaMs)} nesta fonte` : ''].filter(Boolean).join(' · ')
+      : `Vendo o que chegou de novo · ${num(s.found)} no índice desta fonte`;
+  el.append(h('div.banner.info', icon('loader'),
+    h('div.grow.col', { style: { gap: '6px', minWidth: 0 } },
+      h('div.row', { style: { gap: '10px' } }, h('div.title.ellipsis.grow', `${where} · ${s.title}`), h('span.count-label', first ? 'primeira leitura' : 'atualização')),
+      h(`div.progress.signal${first ? '' : '.indeterminate'}`, { title: 'Esta fonte' }, h('div', { style: { width: `${pct}%` } })),
+      h('div.text', detail),
+      s.of > 1 ? h('div.row', { style: { gap: '10px', alignItems: 'center' } }, h('span.count-label', { style: { flex: 'none' } }, `todas as fontes · ${overall}%`), h('div.progress', { style: { flex: 1 }, title: 'Todas as fontes' }, h('div', { style: { width: `${overall}%` } }))) : null,
+      h('div.small.faint', 'Dá para buscar e baixar enquanto isso. A leitura é guardada: fechar o Admin não perde o que já foi lido.')),
+    stop));
+  return el;
+}
+
+function downloadsStrip() {
+  const list = T.st?.downloads || [];
+  const el = h('div.tgs-downloads');
+  if (!list.length) return el;
+  const active = list.some((d) => ['waiting', 'downloading', 'importing'].includes(d.state));
+  el.append(h('div.panel.pad',
+    h('div.row', { style: { marginBottom: '6px' } }, h('span.count-label', active ? 'baixando das fontes' : 'downloads das fontes'), h('span.spacer'),
+      list.some((d) => ['done', 'error', 'canceled'].includes(d.state)) ? button('Limpar concluídos', { size: 'small', kind: 'ghost', iconName: 'check', onClick: async () => { const st = await api.tgs.clear(); if (st?.ok) { T.st = st; onTgsState(st); } } }) : null,
+      button('Ver a importação', { size: 'small', kind: 'ghost', iconName: 'file-in', onClick: () => go('import') })),
+    h('div.dl-list', list.map((d) => {
+      const pct = d.size ? Math.round((d.done / d.size) * 100) : 0;
+      return h('div.dl-row',
+        h('div.grow.col', { style: { gap: '4px', minWidth: 0 } },
+          h('div.row', { style: { gap: '8px' } }, h('div.ellipsis.grow', { title: d.name }, d.name), h(`span.badge.${d.state === 'error' ? 'err' : d.state === 'done' ? 'ok' : d.state === 'canceled' ? 'outline' : 'signal'}`, DL_STATE[d.state] || d.state)),
+          d.state === 'downloading' ? h('div.progress.signal', h('div', { style: { width: `${pct}%` } })) : null,
+          h('div.small.faint.ellipsis', d.state === 'error' ? d.error : d.state === 'downloading' ? `${pct}% de ${formatBytes(d.size)} · ${d.source}` : `${formatBytes(d.size)} · ${d.source}`)),
+        ['waiting', 'downloading'].includes(d.state) ? button('', { size: 'small', kind: 'ghost', iconName: 'x', title: 'Cancelar', onClick: async () => { const st = await api.tgs.cancel(d.ref); if (st?.ok) { T.st = st; onTgsState(st); } } }) : null);
+    }))));
+  return el;
+}
+
+// ── Baixar e identificar ─────────────────────────────────────────────────
+
+async function download(items) {
+  const r = await api.tgs.download(items, target());
+  if (!r || r.error) { toast('error', r?.error || 'Não foi possível baixar.'); return false; }
+  T.st = r.state;
+  for (const it of items) T.checked.delete(it.ref);
+  if (!r.queued) toast('info', 'Isso já está na fila de download.');
+  else toast('success', `${plural(r.queued, 'arquivo entrou', 'arquivos entraram')} na fila. ${target() === 'zima' ? 'Vão para a biblioteca do Zima.' : 'Depois de baixar, entram na importação.'}`);
+  repaintImpl({ keepTop: true });
+  return true;
+}
+
+/** Corrigir os dados antes de baixar: o que for preenchido aqui vale na ficha da importação. */
+async function identify(r) {
+  const guess = r.name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const field = (label, input, hint) => { input.id = `tgs-${Math.random().toString(36).slice(2, 8)}`; return h('div.field', h('label', { for: input.id }, label), input, hint ? h('div.hint', hint) : null); };
+  const title = h('input.input', { type: 'text', value: guess, maxLength: 300, spellcheck: false });
+  const authors = h('input.input', { type: 'text', placeholder: 'Separe por vírgula', maxLength: 300, spellcheck: false });
+  const series = h('input.input', { type: 'text', maxLength: 200, spellcheck: false });
+  const number = h('input.input', { type: 'text', maxLength: 24, style: { width: '110px' } });
+  const year = h('input.input', { type: 'number', min: 1450, max: 2100, style: { width: '110px' } });
+  const kind = h('select.input', KINDS.map(([v, label]) => h('option', { value: v }, label)));
+  const ok = await modal({
+    title: 'Identificar antes de baixar', iconName: 'edit', wide: true,
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.muted', { style: { margin: 0 } }, 'O que você preencher vale na ficha da obra. O que ficar vazio o Alexandria reconhece pelo arquivo, como sempre.'),
+      h('div.small.faint', { style: { whiteSpace: 'normal', overflowWrap: 'anywhere' } }, h('b', 'Arquivo: '), r.name, r.caption ? h('span', h('br'), h('b', 'Legenda: '), r.caption.slice(0, 300)) : null),
+      field('Título', title),
+      field('Autor(es)', authors),
+      h('div.row', { style: { gap: '12px', alignItems: 'flex-start', flexWrap: 'wrap' } }, h('div.grow', field('Série', series)), field('Número', number), field('Ano', year)),
+      field('Tipo', kind)),
+    actions: [{ label: 'Cancelar', value: null }, { label: 'Baixar com estes dados', kind: 'primary', iconName: 'download', value: true }],
+    onOpen: () => setTimeout(() => title.select(), 40),
+  });
+  if (!ok) return;
+  const meta = {};
+  if (title.value.trim() && title.value.trim() !== guess) meta.title = title.value.trim();
+  else if (title.value.trim() && (authors.value.trim() || series.value.trim() || kind.value)) meta.title = title.value.trim();
+  if (authors.value.trim()) meta.authors = authors.value;
+  if (series.value.trim()) meta.series = series.value.trim();
+  if (number.value.trim()) meta.number = number.value.trim();
+  if (year.value) meta.year = Number(year.value);
+  if (kind.value) meta.kind = kind.value;
+  await download([{ ref: r.ref, meta }]);
+}
+
+// ── Lista ────────────────────────────────────────────────────────────────
+
+const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['waiting', 'downloading', 'importing'].includes(d.state));
+
+function setChecked(r, on) {
+  if (on) T.checked.add(r.ref); else T.checked.delete(r.ref);
+  document.querySelector('.tgs-bulk')?.replaceWith(bulkBar());
+}
+
+/**
+ * A ficha de um arquivo, para ver antes de baixar: a capa grande, o nome, a legenda inteira, de
+ * onde veio e se já está no acervo. Ao abrir, confere se o arquivo ainda está na fonte.
+ */
+async function openDetails(r) {
+  const coverHost = h('div.tgs-detail-cover', coverOf(r, covers.get(r.ref)));
+  loadCover(r.ref).then((url) => { if (url && coverHost.isConnected) clear(coverHost, coverOf(r, url)); });
+  const status = h('div.small.faint', 'Conferindo se o arquivo ainda está na fonte…');
+  let gone = false;
+  api.tgs.verify([r.ref]).then((v) => {
+    gone = !!v?.gone?.includes(r.ref);
+    if (status.isConnected) clear(status, gone ? h('span.badge.err', 'Apagado na fonte') : h('span.badge.ok', icon('check'), 'Está na fonte'));
+    if (gone) { toast('info', 'Este arquivo foi apagado na fonte e saiu da busca.'); search({ keep: true }); }
+  });
+  const busy = busyOf(r);
+  const v = await modal({
+    title: cleanName(r.name), iconName: COMIC.includes(r.ext) ? 'comic' : 'book', wide: true,
+    body: h('div.tgs-detail',
+      coverHost,
+      h('div.col', { style: { gap: '12px', minWidth: 0 } },
+        h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } },
+          h('span.badge.outline', (r.ext || '?').toUpperCase()),
+          r.owned ? h('span.badge.ok', icon('check'), 'No acervo') : null,
+          busy ? h('span.badge.signal', DL_STATE[busy.state]) : null),
+        kvTable([
+          ['Arquivo', h('span', { style: { overflowWrap: 'anywhere' } }, r.name)],
+          ['Fonte', r.source],
+          ['Tamanho', formatBytes(r.size)],
+          ['Publicado', r.date ? `${new Date(r.date).toLocaleDateString('pt-BR')} · ${relativeTime(r.date)}` : ''],
+          ['No acervo', r.owned ? `Parece ser "${r.owned.title}"` : ''],
+        ]),
+        r.caption ? h('div.col', { style: { gap: '4px' } }, h('div.label', 'Legenda da mensagem'), h('div.tgs-caption', r.caption)) : null,
+        status)),
+    actions: [
+      { label: 'Fechar', value: null },
+      busy ? null : { label: 'Identificar…', iconName: 'edit', value: 'identify' },
+      busy ? null : { label: 'Baixar', kind: 'primary', iconName: 'download', value: 'download', autofocus: true },
+    ].filter(Boolean),
+  });
+  if (gone || !v) return;
+  if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
+}
+
+/** O cartão da grade: clicar na capa marca para baixar; clicar no título abre a ficha. */
+function tile(r) {
+  const busy = busyOf(r);
+  const on = T.checked.has(r.ref);
+  const toggle = (e) => {
+    if (busy) { openDetails(r); return; }
+    const now = !T.checked.has(r.ref);
+    setChecked(r, now);
+    const el = e.currentTarget;
+    el.classList.toggle('checked', now);
+    const ck = el.querySelector('.tile-ck');
+    if (ck) { ck.classList.toggle('on', now); clear(ck, now ? icon('check') : null); }
+  };
+  return h(`article.book.tile.dl-tile.tgs-tile${on ? '.checked' : ''}${r.owned ? '.owned' : ''}${busy ? '.live' : ''}`, {
+    dataset: { ref: r.ref }, tabindex: 0,
+    title: busy ? 'Já está baixando: clique para ver' : 'Clique na capa para marcar; no título, para ver antes de baixar',
+    onclick: toggle,
+    onkeydown: (e) => { if (e.key === ' ') { e.preventDefault(); toggle(e); } else if (e.key === 'Enter') { e.preventDefault(); openDetails(r); } },
+  },
+  h('div.cover-wrap', { style: { position: 'relative' } },
+    coverTile(r),
+    h('span.cover-badge', (r.ext || '?').toUpperCase()),
+    busy ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
+    h('div.dl-status', busy ? h('span.badge.signal', DL_STATE[busy.state]) : r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}"` }, icon('check'), 'No acervo') : null)),
+  h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: (e) => { e.stopPropagation(); openDetails(r); } }, cleanName(r.name)),
+  h('div.book-sub.ellipsis', r.source),
+  h('div.dl-meta', h('span.mono', formatBytes(r.size)), r.date ? h('span', relativeTime(r.date)) : null));
+}
+
+function row(r) {
+  const busy = busyOf(r);
+  return h('div.dl-row', { dataset: { ref: r.ref } },
+    h('input.check', { type: 'checkbox', checked: T.checked.has(r.ref), 'aria-label': `Marcar ${r.name}`, onchange: (e) => setChecked(r, e.target.checked) }),
+    h('button.tgs-open', { type: 'button', title: 'Ver antes de baixar', onclick: () => openDetails(r) }, coverBox(r)),
+    h('span.badge.outline', { style: { flex: 'none', minWidth: '44px', justifyContent: 'center' } }, (r.ext || '?').toUpperCase()),
+    h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
+      h('div.row', { style: { gap: '8px' } }, h('button.tgs-name.ellipsis', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: () => openDetails(r) }, r.name),
+        r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}", que já está no acervo` }, icon('check'), 'No acervo') : null),
+      h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · '))),
+    busy ? h('span.badge.signal', DL_STATE[busy.state])
+      : h('div.row', { style: { gap: '6px', flex: 'none' } },
+        button('Identificar…', { size: 'small', iconName: 'edit', title: 'Corrigir título, autor, série, número e tipo antes de baixar', onClick: () => identify(r) }),
+        busyButton('Baixar', { size: 'small', kind: 'primary', iconName: 'download', busyLabel: '' }, () => download([{ ref: r.ref }]))));
+}
+
+function bulkBar() {
+  const el = h('div.tgs-bulk');
+  if (!T.checked.size) return el;
+  el.append(h('div.row', { style: { gap: '10px', padding: '8px 2px' } },
+    h('span.count-label', `${plural(T.checked.size, 'marcado', 'marcados')}`),
+    busyButton(`Baixar ${T.checked.size}`, { size: 'small', kind: 'primary', iconName: 'download', busyLabel: 'Pondo na fila…' }, () => download([...T.checked].map((ref) => ({ ref })))),
+    button('Desmarcar', { size: 'small', kind: 'ghost', onClick: () => { T.checked.clear(); repaintImpl({ keepTop: true }); } })));
+  return el;
+}
+
+export function tgSourcesView() {
+  if (!T.loaded) { loadState().then(() => search()); return { body: h('div.page', h('div.empty-line', icon('loader'), 'Abrindo as fontes…')) }; }
+  const st = T.st || {};
+  if (S.tg?.state !== 'ready' && st.folderId == null) return { body: h('div.page', emptyState('wifi-off', 'Sem conexão com o Telegram', 'As fontes são canais e grupos da sua conta. Conecte o Admin ao Telegram para escolher a pasta.', button('Abrir o Diagnóstico', { iconName: 'stethoscope', onClick: () => go('diagnostics') }))) };
+  if (st.folderId == null) return { body: h('div.page', folderPicker()) };
+
+  const input = h('input.input', { type: 'search', placeholder: 'Buscar nos arquivos das fontes', value: T.q, 'aria-label': 'Buscar nas fontes do Telegram' });
+  input.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => setQuery(input.value), 350); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); setQuery(input.value); } else if (e.key === 'Escape' && input.value) { input.value = ''; clearTimeout(typing); setQuery(''); } });
+  const sources = st.sources || [];
+  const off = sources.filter((s) => s.state === 'gone').length;
+  const actions = [
+    h('div.input-wrap.search.dl-search.tgs-search', icon('search'), input),
+    busyButton('', { size: 'small', kind: 'ghost', iconName: 'refresh', title: 'Ler o que chegou de novo nas fontes', disabled: !!st.syncing }, async () => { const r = await api.tgs.refresh(); if (r?.error) toast('error', r.error); else if (r?.ok) T.st = r; }),
+    button(`Fontes (${liveSources().length})`, { size: 'small', iconName: 'send', title: off ? `${plural(off, 'fonte está', 'fontes estão')} fora do ar` : 'Ver as fontes, ligar e desligar', onClick: sourcesDialog }),
+  ];
+
+  const live = liveSources();
+  const srcSelect = h('select.input', { 'aria-label': 'Fonte', style: { width: 'auto', maxWidth: '260px' }, onchange: (e) => { T.source = e.target.value; search(); } },
+    h('option', { value: '' }, `Todas as fontes (${live.length})`), live.map((s) => h('option', { value: s.key, selected: T.source === s.key }, `${s.title} (${s.count})`)));
+  const sortSelect = h('select.input', { 'aria-label': 'Ordem', style: { width: 'auto' }, onchange: (e) => { T.sort = e.target.value; search(); } }, SORTS.map(([v, label]) => h('option', { value: v, selected: T.sort === v }, label)));
+  const hide = h('label.row.small.dl-hide', { title: 'Esconde o que já está no acervo' },
+    h('input.check', { type: 'checkbox', checked: T.hideOwned, onchange: (e) => { T.hideOwned = e.target.checked; search(); } }), 'Ocultar os que já tenho');
+  const targetSeg = h('div.segmented', { title: 'Para onde vai o que você baixar' }, TARGETS.map(([k, label, tip]) => h(`button${target() === k ? '.active' : ''}`, { type: 'button', title: tip, disabled: k !== 'desktop' && !zimaReady(), onclick: async () => { const r = await api.settings.set({ dlTarget: k }); if (!r?.error) { S.settings = r.settings; repaintImpl({ keepTop: true }); } } }, label)));
+
+  const setMode = (m) => { T.mode = m; try { localStorage.setItem('alexandria-admin-fontes-modo', m); } catch { /* sem armazenamento: vale só agora */ } repaintImpl({ keepTop: true }); };
+  const modeSeg = h('div.segmented', { title: 'Como ver os arquivos' },
+    h(`button${T.mode === 'grid' ? '.active' : ''}`, { type: 'button', title: 'Grade de capas', 'aria-label': 'Grade de capas', onclick: () => setMode('grid') }, icon('grid')),
+    h(`button${T.mode === 'list' ? '.active' : ''}`, { type: 'button', title: 'Lista', 'aria-label': 'Lista', onclick: () => setMode('list') }, icon('list')));
+  const list = T.results;
+  const body = h('div.page',
+    st.error ? banner('warn', 'As fontes não puderam ser lidas', st.error) : null,
+    off ? banner('info', `${plural(off, 'fonte fora do ar', 'fontes fora do ar')}`, 'Os arquivos delas saíram da busca. Veja em Fontes.', button('Ver as fontes', { size: 'small', onClick: sourcesDialog })) : null,
+    syncStrip(),
+    downloadsStrip(),
+    h('div.page-head', { style: { flexWrap: 'wrap', gap: '10px' } },
+      h('div.segmented', FORMATS.map(([v, label]) => h(`button${T.format === v ? '.active' : ''}`, { type: 'button', onclick: () => { T.format = v; search(); } }, label))),
+      srcSelect, sortSelect, modeSeg, hide, h('span.spacer'), h('span.count-label', 'baixar para'), targetSeg),
+    bulkBar(),
+    h('div.panel.pad',
+      !live.length ? h('div.empty-line', icon('send'), sources.length ? 'Nenhuma fonte ligada e no ar. Veja em Fontes.' : 'A pasta não tem canais nem grupos. Ponha as fontes nela pelo Telegram e atualize.')
+        : T.loading && !list.length ? h('div.empty-line', icon('loader'), 'Procurando…')
+          : !list.length ? h('div.empty-line', icon('search'), T.q || T.format || T.source || T.hideOwned ? 'Nada encontrado com essa busca e esses filtros.' : st.syncing ? 'As fontes ainda estão sendo lidas. Os arquivos aparecem aqui conforme entram no índice.' : 'Nenhum arquivo de HQ, livro ou revista nas fontes.')
+            : (() => { const el = T.mode === 'grid' ? h('div.book-grid.tiles.dl-grid', list.map(tile)) : h('div.dl-list', list.map(row)); setTimeout(() => { if (el.isConnected) watchCovers(el); }, 0); return el; })()),
+    list.length < T.total ? h('div.row', { style: { justifyContent: 'center' } }, busyButton(`Mostrar mais (${(T.total - list.length).toLocaleString('pt-BR')} restantes)`, { busyLabel: 'Carregando…' }, () => search({ more: true }))) : null);
+  return {
+    actions,
+    chips: [h('span.count-label', `${T.total.toLocaleString('pt-BR')} de ${(st.total || 0).toLocaleString('pt-BR')} arquivos · pasta "${st.folderTitle || '—'}"`)],
+    body,
+  };
+}

@@ -796,6 +796,185 @@ class TelegramService extends EventEmitter {
     }
     return out.sort((a, b) => b.date - a.date);
   }
+
+  // ── Fontes do Telegram (Admin): arquivos de outros canais e grupos da conta ──────────────
+  // Só leitura: nada é postado, nenhuma conversa é marcada como lida e a conta não entra nem
+  // sai de lugar nenhum. Cada conversa é chamada por uma chave: "c<número>" (canal ou
+  // supergrupo) ou "g<número>" (grupo comum).
+
+  /** As pastas de conversas da conta (as que a pessoa cria no Telegram). → [{ id, title, chats }] */
+  async listFolders() {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const r = await client.invoke(new Api.messages.GetDialogFilters());
+    const list = Array.isArray(r) ? r : r?.filters || [];
+    return list.filter((f) => f && f.id != null && (f.includePeers || f.pinnedPeers)).map((f) => ({
+      id: Number(f.id),
+      title: String(typeof f.title === 'string' ? f.title : f.title?.text || '').trim() || `Pasta ${f.id}`,
+      chats: this._folderPeers(f).length,
+    }));
+  }
+
+  /** Os canais e grupos postos à mão numa pasta (pessoas e bots ficam de fora). */
+  _folderPeers(f) {
+    const { Api } = lib();
+    const seen = new Set();
+    return [...(f.pinnedPeers || []), ...(f.includePeers || [])].filter((p) => {
+      const key = p instanceof Api.InputPeerChannel ? `c${p.channelId}` : p instanceof Api.InputPeerChat ? `g${p.chatId}` : null;
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      p._key = key;
+      return true;
+    });
+  }
+
+  /**
+   * As conversas de uma pasta, com o que dá para saber de cada uma.
+   * → [{ key, title, kind: 'channel' | 'group', username, protected, gone, reason }]
+   * gone: a conta não alcança mais a conversa (apagada, banida, saiu). Lança NO_FOLDER se a
+   * pasta não existe mais.
+   */
+  async folderChats(folderId) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const r = await client.invoke(new Api.messages.GetDialogFilters());
+    const f = (Array.isArray(r) ? r : r?.filters || []).find((x) => Number(x?.id) === Number(folderId));
+    if (!f) throw userError('Esta pasta não existe mais no Telegram.', 'NO_FOLDER');
+    this.chatEntities = this.chatEntities || new Map();
+    const out = [];
+    for (const p of this._folderPeers(f)) {
+      const key = p._key;
+      try {
+        const e = await client.getEntity(p);
+        const forbidden = e instanceof Api.ChannelForbidden || e instanceof Api.ChatForbidden;
+        const gone = forbidden || !!e.left || !!e.kicked || !!e.deactivated;
+        if (!gone) this.chatEntities.set(key, e); else this.chatEntities.delete(key);
+        out.push({ key, title: e.title || key, kind: e instanceof Api.Channel && e.broadcast ? 'channel' : 'group', username: e.username || '', protected: !!e.noforwards, gone, reason: gone ? (forbidden ? 'sem acesso' : e.left ? 'você saiu' : 'encerrada') : '' });
+      } catch (err) {
+        if (floodWaitSeconds(err)) throw err;
+        this.chatEntities.delete(key);
+        out.push({ key, title: '', kind: 'channel', username: '', protected: false, gone: true, reason: rawMessage(err).slice(0, 80) });
+      }
+    }
+    return out;
+  }
+
+  _chatEntity(key) {
+    const e = this.chatEntities?.get(String(key));
+    if (!e) throw userError('Esta fonte não está mais acessível.', 'SOURCE_GONE');
+    return e;
+  }
+
+  /**
+   * Mensagens com arquivo de uma conversa, das mais novas para as mais antigas.
+   * offsetId: só as anteriores a esta; minId: só as posteriores a esta.
+   * → { items: [{ id, name, size, mime, caption, date (ms) }], lowest, end, count, total }
+   * count: mensagens com arquivo nesta página; total: quantas a conversa tem ao todo (para a barra de progresso).
+   */
+  async chatDocuments(key, { offsetId = 0, minId = 0, limit = 100 } = {}) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const msgs = await client.getMessages(this._chatEntity(key), { filter: Api.InputMessagesFilterDocument, limit, offsetId, minId });
+    const items = [];
+    let lowest = 0;
+    for (const m of msgs || []) {
+      if (!m || m.className !== 'Message') continue;
+      lowest = lowest ? Math.min(lowest, m.id) : m.id;
+      const doc = m.media?.document;
+      if (!doc) continue;
+      const attr = (doc.attributes || []).find((a) => a.className === 'DocumentAttributeFilename');
+      if (!attr?.fileName) continue;
+      items.push({ id: m.id, name: String(attr.fileName), size: Number(doc.size) || 0, mime: doc.mimeType || '', caption: String(m.message || '').slice(0, 600), date: Number(m.date) * 1000 });
+    }
+    return { items, lowest, end: !msgs || msgs.length < limit, count: (msgs || []).length, total: Number.isFinite(Number(msgs?.total)) ? Number(msgs.total) : null };
+  }
+
+  /** Quais destas mensagens ainda existem (e ainda têm arquivo). → Set */
+  async chatMessagesExist(key, ids) {
+    const client = this._requireClient();
+    const wanted = [...new Set((ids || []).map(Number).filter(Boolean))];
+    const out = new Set();
+    for (let i = 0; i < wanted.length; i += 100) {
+      const part = wanted.slice(i, i + 100);
+      const msgs = await client.getMessages(this._chatEntity(key), { ids: part });
+      part.forEach((id, k) => { if (msgs[k] && msgs[k].className === 'Message' && msgs[k].media?.document) out.add(id); });
+    }
+    return out;
+  }
+
+  /**
+   * A capa de um arquivo de outra conversa, como imagem pequena (Buffer) ou null:
+   *  1. a miniatura que o próprio Telegram gerou para o arquivo (comum em PDF);
+   *  2. senão, a foto postada logo antes dele — o costume de muitos canais é mandar a capa e, em
+   *     seguida, o arquivo. Só vale foto de quem postou o arquivo, até 3 mensagens e 15 minutos antes.
+   */
+  async chatCover(key, messageId) {
+    const client = this._requireClient();
+    const id = Number(messageId);
+    const ids = [id, id - 1, id - 2, id - 3].filter((n) => n > 0);
+    const msgs = await client.getMessages(this._chatEntity(key), { ids });
+    const at = (n) => { const m = msgs[ids.indexOf(n)]; return m && m.className === 'Message' ? m : null; };
+    const doc = at(id);
+    if (!doc?.media?.document) return null;
+    const pickThumb = (sizes) => (sizes || []).filter((s) => ['PhotoSize', 'PhotoSizeProgressive'].includes(s.className) && (s.w || 0) >= 80).sort((a, b) => Math.abs((a.w || 0) - 320) - Math.abs((b.w || 0) - 320))[0];
+    const own = pickThumb(doc.media.document.thumbs);
+    if (own) { try { const buf = await client.downloadMedia(doc, { thumb: own }); if (buf?.length) return Buffer.from(buf); } catch (err) { if (floodWaitSeconds(err)) throw err; } }
+    const who = (m) => String(m.fromId?.userId || m.fromId?.channelId || m.peerId?.channelId || '');
+    for (const n of ids.slice(1)) {
+      const m = at(n);
+      if (!m) continue;
+      if (m.media?.document) break; // outro arquivo no meio: a foto de antes é dele
+      const photo = m.media?.photo;
+      if (!photo || who(m) !== who(doc) || Math.abs(Number(doc.date) - Number(m.date)) > 15 * 60) continue;
+      const size = pickThumb(photo.sizes);
+      if (!size) continue;
+      const buf = await client.downloadMedia(m, { thumb: size });
+      return buf?.length ? Buffer.from(buf) : null;
+    }
+    return null;
+  }
+
+  /** O arquivo de uma mensagem de outra conversa: tamanho, nome e leitor de pedaços. */
+  async chatFileSource(key, messageId) {
+    const { Api, utils, errors } = lib();
+    const client = this._requireClient();
+    const id = Number(messageId);
+    const load = async () => {
+      const [m] = await client.getMessages(this._chatEntity(key), { ids: [id] });
+      if (!m || m.className !== 'Message' || !m.media?.document) throw userError('Este arquivo não está mais na fonte (a mensagem foi apagada).', 'NOT_FOUND');
+      return m;
+    };
+    let msg = await load();
+    const doc = msg.media.document;
+    const attr = (doc.attributes || []).find((a) => a.className === 'DocumentAttributeFilename');
+    const fetchChunk = async (offset, limit = CHUNK) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0) msg = await load();
+        const info = utils.getFileInfo(msg.media);
+        let sender = await client.getSender(info.dcId);
+        try {
+          const req = new Api.upload.GetFile({ location: info.location, offset: require('big-integer')(offset), limit, precise: false });
+          let r;
+          try { r = await client.invokeWithSender(req, sender); } catch (err) {
+            if (!(err instanceof errors.FileMigrateError)) throw err;
+            sender = await client.getSender(err.newDc);
+            r = await client.invokeWithSender(req, sender);
+          }
+          if (r instanceof Api.upload.FileCdnRedirect) throw userError('Este arquivo está num servidor CDN do Telegram, ainda não suportado.', 'CDN');
+          return Buffer.from(r.bytes);
+        } catch (err) {
+          const raw = rawMessage(err);
+          const wait = floodWaitSeconds(err);
+          if (/FILE_REFERENCE_(EXPIRED|INVALID)/.test(raw)) continue;
+          if (wait && wait <= 60) { await sleep(wait * 1000); continue; }
+          if (/TIMEOUT|Not connected|disconnected/i.test(raw) && attempt < 3) { await sleep(800 * (attempt + 1)); continue; }
+          throw err;
+        }
+      }
+      throw userError('O Telegram não entregou o arquivo depois de várias tentativas.', 'DOWNLOAD_FAILED');
+    };
+    return { size: Number(doc.size) || 0, name: attr?.fileName || `arquivo-${id}`, mimeType: doc.mimeType || 'application/octet-stream', fetchChunk };
+  }
 }
 
 module.exports = { TelegramService, CATALOG_FILENAME };

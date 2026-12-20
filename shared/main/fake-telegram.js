@@ -297,6 +297,88 @@ class FakeTelegramService extends EventEmitter {
     return new Set((ids || []).map(Number).filter((id) => have.has(id)));
   }
 
+  // ── Fontes do Telegram (Admin): pastas, canais e grupos de mentira ──
+  // fontes.json: { folders: [{ id, title, chats: [chave] }], chats: { chave: { title, kind, username, protected, gone } } }
+  // fontes/<chave>/messages.json: [{ id, name, caption, date, file }] com os arquivos ao lado.
+
+  _sourcesFile() { return path.join(this.root || path.dirname(this.dir), 'fontes.json'); }
+  _sources() { const d = readJson(this._sourcesFile(), null); return d && Array.isArray(d.folders) ? d : { folders: [], chats: {} }; }
+  _sourceDir(key) { return path.join(this.root || path.dirname(this.dir), 'fontes', String(key).replace(/[^a-z0-9]/gi, '')); }
+  _sourceMessages(key) {
+    const c = this._sources().chats?.[key];
+    if (!c || c.gone) throw userError('Esta fonte não está mais acessível.', 'SOURCE_GONE');
+    return readJson(path.join(this._sourceDir(key), 'messages.json'), []);
+  }
+
+  async listFolders() {
+    this._requireLogin();
+    return this._sources().folders.map((f) => ({ id: Number(f.id), title: f.title, chats: (f.chats || []).length }));
+  }
+
+  async folderChats(folderId) {
+    this._requireLogin();
+    await sleep(60);
+    const d = this._sources();
+    const f = d.folders.find((x) => Number(x.id) === Number(folderId));
+    if (!f) throw userError('Esta pasta não existe mais no Telegram.', 'NO_FOLDER');
+    return (f.chats || []).map((key) => {
+      const c = d.chats?.[key] || { gone: true };
+      return { key, title: c.title || '', kind: c.kind === 'group' ? 'group' : 'channel', username: c.username || '', protected: !!c.protected, gone: !!c.gone, reason: c.gone ? 'sem acesso' : '' };
+    });
+  }
+
+  async chatDocuments(key, { offsetId = 0, minId = 0, limit = 100 } = {}) {
+    this._requireLogin();
+    await sleep(20);
+    const docs = this._sourceMessages(key).filter((m) => m.name);
+    const all = docs.filter((m) => (!offsetId || m.id < offsetId) && m.id > minId).sort((a, b) => b.id - a.id);
+    const page = all.slice(0, limit);
+    const dir = this._sourceDir(key);
+    const items = page.map((m) => ({ id: m.id, name: m.name, size: m.size ?? (m.file && fs.existsSync(path.join(dir, m.file)) ? fs.statSync(path.join(dir, m.file)).size : 0), mime: m.mime || '', caption: m.caption || '', date: (m.date || 0) * 1000 }));
+    return { items, lowest: page.length ? page[page.length - 1].id : 0, end: page.length < limit, count: page.length, total: docs.length };
+  }
+
+  async chatMessagesExist(key, ids) {
+    this._requireLogin();
+    const have = new Set(this._sourceMessages(key).map((m) => m.id));
+    return new Set((ids || []).map(Number).filter((id) => have.has(id)));
+  }
+
+  /** A capa: a miniatura do próprio arquivo ("thumb") ou a foto da mensagem logo antes ("photo"). */
+  async chatCover(key, messageId) {
+    this._requireLogin();
+    await sleep(20);
+    const all = this._sourceMessages(key);
+    const dir = this._sourceDir(key);
+    const id = Number(messageId);
+    const doc = all.find((m) => m.id === id && m.name);
+    if (!doc) return null;
+    if (doc.thumb) return fs.readFileSync(path.join(dir, doc.thumb));
+    for (const n of [id - 1, id - 2, id - 3]) {
+      const m = all.find((x) => x.id === n);
+      if (!m) continue;
+      if (m.name) break;
+      if (m.photo && (m.from || '') === (doc.from || '') && Math.abs((doc.date || 0) - (m.date || 0)) <= 15 * 60) return fs.readFileSync(path.join(dir, m.photo));
+    }
+    return null;
+  }
+
+  async chatFileSource(key, messageId) {
+    this._requireLogin();
+    const m = this._sourceMessages(key).find((x) => x.id === Number(messageId));
+    if (!m || !m.file) throw userError('Este arquivo não está mais na fonte (a mensagem foi apagada).', 'NOT_FOUND');
+    const file = path.join(this._sourceDir(key), m.file);
+    const size = fs.statSync(file).size;
+    return {
+      size, name: m.name, mimeType: m.mime || 'application/octet-stream',
+      fetchChunk: async (offset, limit) => {
+        await sleep(this.latencyMs);
+        const fd = fs.openSync(file, 'r');
+        try { const buf = Buffer.alloc(Math.max(0, Math.min(limit, size - offset))); fs.readSync(fd, buf, 0, buf.length, offset); return buf; } finally { fs.closeSync(fd); }
+      },
+    };
+  }
+
   async searchRequests(tag) {
     this._requireLogin();
     await sleep(120);
