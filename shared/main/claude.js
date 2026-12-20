@@ -316,4 +316,7 @@ function cleanCoverAnswer(data) {
   return { images, pages, summary: t(data?.summary, 600) };
 }
 
-module.exports = { SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };
+/** Modelos oferecidos nas telas ('' = o padrão do Claude Code). São os nomes curtos que o Claude Code aceita em --model. */
+const MODELS = ['', 'opus', 'sonnet', 'haiku'];
+
+module.exports = { MODELS, SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };

@@ -103,6 +103,54 @@ function pickSetupFile() {
   });
 }
 
+// ── Arquivos para a estante pessoal ──────────────────────────────────────
+
+/** Manda um arquivo à parte principal, avisando quanto já foi (0 a 1). */
+function sendFile(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API}upload?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(e.loaded / e.total); };
+    xhr.onload = () => { try { resolve(JSON.parse(xhr.responseText)); } catch (err) { reject(err); } };
+    xhr.onerror = () => reject(new Error('falhou'));
+    xhr.onabort = () => reject(new Error('interrompido'));
+    xhr.send(file);
+  });
+}
+
+/** Abre o seletor de arquivos do Android e entrega cada arquivo escolhido à parte principal. */
+function pickShelfFiles() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.style.display = 'none';
+    let settled = false;
+    const finish = (r) => { if (settled) return; settled = true; input.remove(); resolve(r); };
+    input.addEventListener('change', async () => {
+      const list = [...(input.files || [])];
+      if (!list.length) { finish({ ok: false, canceled: true }); return; }
+      const files = [];
+      const errors = [];
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i];
+        // As telas mostram o andamento: um arquivo grande leva um tempo para chegar ao app
+        const tell = (fraction) => emit('shelf:receiving', { index: i, total: list.length, name: f.name, size: f.size, fraction });
+        tell(0);
+        try {
+          const r = await sendFile(f, tell);
+          if (r?.ok) files.push(r.file); else errors.push(r?.error || `"${f.name}" não pôde ser recebido.`);
+        } catch { errors.push(`"${f.name}" não pôde ser lido.`); }
+      }
+      finish(files.length ? { ok: true, files, errors } : { ok: false, error: errors[0] || 'Nenhum arquivo pôde ser lido.' });
+    });
+    input.addEventListener('cancel', () => finish({ ok: false, canceled: true }));
+    document.body.append(input);
+    input.click();
+  });
+}
+
 // ── O "window.api" que as telas do leitor esperam ────────────────────────
 
 const nope = async () => ({ ok: false, error: 'Isto não existe na versão para Android.' });
@@ -169,6 +217,22 @@ window.api = {
     status: () => invoke('library:status'),
     clear: () => invoke('library:clear'),
     remove: (workId) => invoke('library:remove', workId),
+  },
+  // Estante pessoal: as mesmas chamadas do desktop; só escolher os arquivos é diferente (o
+  // Android entrega o arquivo à tela, que o repassa para a parte principal)
+  shelf: {
+    state: () => invoke('shelf:state'),
+    open: () => invoke('shelf:open'),
+    create: () => invoke('shelf:create'),
+    pick: pickShelfFiles,
+    analyze: (token) => invoke('shelf:analyze', token),
+    discard: (draftId) => invoke('shelf:discard', draftId),
+    add: (draftId, payload) => invoke('shelf:add', draftId, payload),
+    remove: (workId) => invoke('shelf:remove', workId),
+    cancelJob: (id) => invoke('shelf:job:cancel', id),
+    retryJob: (id) => invoke('shelf:job:retry', id),
+    dismissJob: (id) => invoke('shelf:job:dismiss', id),
+    update: (workId, patch, opts) => invoke('shelf:update', workId, patch, opts),
   },
   // Sem fila de downloads para uma pasta e sem Kindle (as cópias para ler ficam no próprio app)
   kindle: { status: async () => ({ ok: true, history: {}, items: [], providers: {}, configError: 'O envio ao Kindle não faz parte da versão para Android.' }), verify: nope, send: nope, series: nope },

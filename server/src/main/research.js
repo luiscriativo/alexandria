@@ -160,14 +160,17 @@ class Research extends EventEmitter {
     return { ok: true, total: all.length, reviewed: all.filter((w) => w.claudeReview).length, batch: this.claude.reviewBatch(), batchMax: review.BATCH_MAX, pending: this._pending(), last: this._last() };
   }
 
-  async runReview() {
+  /** Sem ids: as próximas obras ainda não revisadas. Com ids: exatamente as obras marcadas. */
+  async runReview(onlyIds = null) {
     this._assertFree();
     if (!this.store.loaded) throw userError('O acervo ainda não foi aberto.', 'NO_CATALOG');
     this.store.library.assertWritable();
     // Lote guardado por uma versão anterior (quando ainda era preciso conferir): é gravado agora
     const before = this._pending() ? this.applyReview(null, { all: true }).saved : [];
     const all = this.store.works;
-    const targets = review.pickForReview(all, this.claude.reviewBatch());
+    const chosen = Array.isArray(onlyIds) && onlyIds.length ? new Set(onlyIds.map(String)) : null;
+    if (chosen && chosen.size > review.BATCH_MAX) throw userError(`Marque até ${review.BATCH_MAX} obras por vez.`, 'INVALID');
+    const targets = chosen ? all.filter((w) => chosen.has(w.id)) : review.pickForReview(all, this.claude.reviewBatch());
     if (!targets.length) return { ...this.reviewState(), empty: true, saved: before };
     const ids = new Set(targets.map((w) => w.id));
     const others = all.filter((x) => !ids.has(x.id));

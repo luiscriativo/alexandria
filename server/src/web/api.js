@@ -159,7 +159,7 @@ window.api = {
   },
   // Varredura do acervo: conferir se os arquivos das obras abrem
   check: { state: () => invoke('check:state'), start: (scope) => invoke('check:start', scope), stop: () => invoke('check:stop') },
-  review: { state: () => invoke('review:state'), run: () => invoke('review:run'), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard') },
+  review: { state: () => invoke('review:state'), run: (opts) => invoke('review:run', opts), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard') },
   library: {
     status: () => invoke('library:status'),
     init: (opts) => invoke('library:init', opts),

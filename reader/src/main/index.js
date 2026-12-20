@@ -10,6 +10,10 @@ const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
+const { Shelf } = require('./shared/shelf');
+const { ShelfResearch, MODELS } = require('./shared/shelf-research');
+const review = require('./shared/review');
+const { EXT_FORMAT } = require('./shared/formats');
 const kindle = require('./kindle');
 const nodemailer = require('nodemailer');
 const { plural, formatBytes } = require('./shared/format');
@@ -34,6 +38,7 @@ const core = new AppCore({
     bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
     libraryView: 'grid', librarySort: 'recent',
     downloadsDir: '', cacheLimitGb: 4,
+    shelfChannelId: '', claudeModel: '', reviewBatch: review.BATCH_DEFAULT,
     kindleEmail: '', fromEmail: '', smtpProvider: 'gmail', smtpHost: kindle.PROVIDERS.gmail.host, smtpPort: kindle.PROVIDERS.gmail.port, smtpSecure: true,
   },
   secretKeys: ['smtpPassword'],
@@ -54,6 +59,9 @@ const core = new AppCore({
     libraryView: oneOf(['grid', 'list'], 'Visualização'),
     librarySort: oneOf(['recent', 'title', 'year', 'series'], 'Ordem'),
     downloadsDir: (v) => String(v || ''),
+    // Pesquisa com o Claude na estante pessoal: o modelo e quantas obras por vez
+    claudeModel: oneOf(MODELS, 'Modelo'),
+    reviewBatch: (v) => review.cleanBatch(v),
     cacheLimitGb: (v) => { const n = Number(v); if (![1, 2, 4, 8, 16, 32].includes(n)) throw new Error('Limite inválido'); setImmediate(() => cache?.trim()); return n; },
     kindleEmail: (v) => String(v || '').trim().slice(0, 200),
     fromEmail: (v) => String(v || '').trim().slice(0, 200),
@@ -69,7 +77,7 @@ const core = new AppCore({
   icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
   window: { width: 1440, height: 900, minWidth: 1060, minHeight: 660 },
   extraChecks: async () => readerChecks(),
-  isBusy: () => (downloads?.isBusy() ? 'Há obras sendo baixadas.' : sender?.isBusy() ? 'Há obras sendo enviadas ao Kindle.' : null),
+  isBusy: () => (shelf?.queue.isBusy() ? 'Há obras sendo enviadas para a sua estante.' : downloads?.isBusy() ? 'Há obras sendo baixadas.' : sender?.isBusy() ? 'Há obras sendo enviadas ao Kindle.' : null),
 });
 
 let catalog;
@@ -78,10 +86,14 @@ let cache;
 let downloads;
 let opener;
 let sender;
+let research; // pesquisa dos dados das obras da estante com o Claude Code
+let shelf; // a estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js)
 
 const downloadsDir = () => core.settings.get('downloadsDir') || path.join(app.getPath('downloads'), 'Alexandria');
 const works = () => catalog?.state.catalog?.works || [];
 const workById = (id) => works().find((w) => w.id === id) || null;
+/** Obra do acervo ou da estante pessoal. */
+const anyWork = (id) => workById(id) || shelf?.getWork(id) || null;
 
 function readerChecks() {
   const st = catalog.state;
@@ -151,6 +163,26 @@ app.whenReady().then(async () => {
   downloads = new DownloadQueue({ telegram: core.telegram, cache, getDir: downloadsDir });
   opener = new BookOpener({ cache, stream: core.stream, pagesDir: path.join(ud, 'paginas') });
   sender = new kindle.KindleSender({ dir: ud, cache, getConfig: kindleConfig, makeTransport: kindleTransport });
+  shelf = new Shelf({
+    dir: path.join(ud, 'estante'), telegram: core.telegram, stream: core.stream, ReadingCache, cache, pagesDir: path.join(ud, 'paginas'),
+    imageDir: path.join(core.cacheDir, 'images'),
+    getChannelId: () => core.settings.get('shelfChannelId') || '', setChannelId: (id) => core.settings.set({ shelfChannelId: id || '' }),
+    isPremium: () => !!core.telegram.status.user?.premium, writer: 'Alexandria',
+  });
+  shelf.on('state', (st) => core.send('shelf:state', st));
+  shelf.on('fetch', (p) => core.send('book:fetch', p));
+  shelf.on('pages', (p) => core.send('book:pages', p));
+  shelf.on('toast', (kind, message) => core.toast(kind, message));
+  research = new ShelfResearch({
+    shelf, dir: path.join(ud, 'estante'), otherWorks: works,
+    getSettings: () => ({ model: core.settings.get('claudeModel') || '', batch: core.settings.get('reviewBatch') || review.BATCH_DEFAULT, path: (!app.isPackaged && process.env.ALEXANDRIA_CLAUDE) || '' }), // em desenvolvimento, ALEXANDRIA_CLAUDE aponta outro executável (testes)
+  });
+  research.on('busy', (b) => core.send('shelf:busy', b));
+  // As capas e os arquivos da estante saem pelo mesmo servidor local, com a marca dela no número
+  const acervoFile = core.stream.resolveFile;
+  const acervoImage = core.stream.resolveImage;
+  core.stream.resolveFile = (id) => (shelf.ownsId(id) ? shelf.fileSource(id) : acervoFile(id));
+  core.stream.resolveImage = async (id) => { if (!shelf.ownsId(id)) return acervoImage(id); const buffer = await shelf.image(id); return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null; };
   sender.on('item', (i) => core.send('kindle:item', i));
   sender.on('failed', (i) => core.notify('Não foi para o Kindle', `${i.title}: ${i.error}`));
 
@@ -171,9 +203,9 @@ app.whenReady().then(async () => {
     if (doneInBatch) core.notify('Downloads concluídos', `${plural(doneInBatch, 'obra baixada', 'obras baixadas')} em ${downloadsDir()}. Clique para abrir a pasta.`, () => shell.openPath(downloadsDir()));
     doneInBatch = 0;
   });
-  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); });
+  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); shelf.open(); });
   core.on('channel-changed', () => { opener.closeAll(); catalog.reset(); });
-  core.on('logged-out', () => catalog.reset());
+  core.on('logged-out', () => { catalog.reset(); shelf.reset(); });
 
   handle('catalog:get', () => {
     if (catalog.state.status === 'empty') catalog.loadCached();
@@ -186,23 +218,37 @@ app.whenReady().then(async () => {
   handle('progress:finished', (workId, finished) => progress.setFinished(workId, finished));
 
   handle('book:open', async (workId) => {
-    const w = workById(workId);
+    const mine = shelf.getWork(workId);
+    const w = mine || workById(workId);
     if (!w) return { ok: false, error: 'Esta obra não está mais no acervo.' };
-    return { ok: true, book: await opener.open(w) };
+    return { ok: true, book: await (mine ? shelf.openWork(w) : opener.open(w)) };
   });
-  handle('book:close', (key) => { opener.close(key); return { ok: true }; });
+  handle('book:close', (key) => { opener.close(key); shelf.opener.close(key); return { ok: true }; });
   // Fontes, mapas de caracteres e decodificadores (JBIG2/JPEG 2000) do PDF.js, servidos pelo
   // servidor local: o leitor de PDF busca com fetch(), que não lê arquivos file://
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   handle('book:assets', () => ({ ok: true, pdfjs: `${core.stream.base()}/s/${core.stream.token}/pdfjs/` }));
-  handle('book:cancel', (workId) => { cache.cancel(workId); return { ok: true }; });
+  handle('book:cancel', (workId) => { cache.cancel(workId); shelf.cache.cancel(workId); return { ok: true }; });
 
   handle('library:status', () => ({
     ok: true, cacheBytes: cache.size(), pagesBytes: opener.pagesSize(), limitBytes: core.settings.get('cacheLimitGb') * GB,
-    cached: works().filter((w) => cache.isCached(w)).map((w) => w.id), downloadsDir: downloadsDir(),
+    cached: [...works().filter((w) => cache.isCached(w)), ...shelf.works().filter((w) => shelf.isCached(w))].map((w) => w.id), downloadsDir: downloadsDir(),
   }));
-  handle('library:clear', () => { opener.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
-  handle('library:remove', (workId) => { const w = workById(workId); if (w) cache.remove(w); return { ok: true }; });
+  handle('library:clear', () => { opener.closeAll(); shelf.opener.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
+  handle('library:remove', (workId) => { const w = anyWork(workId); if (w) (shelf.getWork(workId) ? shelf.cache : cache).remove(w); return { ok: true }; });
+
+  // Estante pessoal: as chamadas são as mesmas do Android; só escolher os arquivos é daqui
+  for (const [channel, fn] of Object.entries({ ...shelf.handlers(), ...research.handlers() })) handle(channel, fn);
+  // Arquivos e pastas soltos na tela (os caminhos vêm do próprio sistema, pelo preload)
+  handle('shelf:drop', async (paths) => ({ ok: true, ...(await shelf.offerPaths(paths)) }));
+  handle('shelf:pick', async () => {
+    const r = await dialog.showOpenDialog(core.win, {
+      title: 'Adicionar à minha estante', properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'HQs e livros', extensions: Object.keys(EXT_FORMAT) }],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, files: shelf.offer(r.filePaths.map((p) => ({ path: p }))) };
+  });
 
   // Itens: o id da obra, ou { id, format } para baixar outro formato dela
   handle('dl:add', (items) => {
@@ -261,6 +307,7 @@ app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   progress?.flush();
+  shelf?.flush();
   catalog?.stop();
   opener?.closeAll();
   core.shutdown();

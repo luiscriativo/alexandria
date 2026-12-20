@@ -1224,11 +1224,14 @@ function reviewState() {
   return { total: all.length, reviewed, batch: reviewBatch(), batchMax: review.BATCH_MAX, pending: pendingReview, last: lastReview };
 }
 
-async function runReview() {
+/** Sem ids: as próximas obras ainda não revisadas (quantas por vez estiver definido). Com ids: exatamente as obras marcadas. */
+async function runReview(onlyIds = null) {
   if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
   if (pendingReview) applyReview(null, { all: true }); // lote guardado por uma versão anterior
   const all = works();
-  const targets = review.pickForReview(all, reviewBatch());
+  const chosen = Array.isArray(onlyIds) && onlyIds.length ? [...new Set(onlyIds.map(String))] : null;
+  if (chosen && chosen.length > review.BATCH_MAX) throw userError(`Marque até ${review.BATCH_MAX} obras por vez.`, 'INVALID');
+  const targets = chosen ? chosen.map((id) => workById(id)).filter(Boolean) : review.pickForReview(all, reviewBatch());
   if (!targets.length) return { ok: true, ...reviewState(), empty: true };
   const drafts = targets.map((w) => ({ name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w }));
   const ids = new Set(targets.map((w) => w.id));
@@ -1415,7 +1418,7 @@ function registerIpc() {
   handle('work:suggest', (id) => suggestForWork(id));
   handle('work:stopSuggest', () => { workClaudeAc?.abort(); return { ok: true }; });
   handle('review:state', () => ({ ok: true, ...reviewState() }));
-  handle('review:run', () => runReview());
+  handle('review:run', (opts) => runReview(opts?.ids));
   handle('review:apply', (choices) => applyReview(choices));
   handle('review:discard', () => discardReview());
   handle('work:source', (id) => ({ ok: true, path: sources[id]?.path || null, exists: !!(sources[id] && fs.existsSync(sources[id].path)) }));

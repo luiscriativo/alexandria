@@ -216,6 +216,20 @@ select.facet { height: 36px; font-size: 11px; }
   .wl-option .btn { flex: 1 1 100%; }
   .qr-box { margin: 0 auto; }
 
+  /* Estante pessoal: a capa pequena em cima e a ficha embaixo, com o botão de enviar à vista */
+  .shelf-add { grid-template-columns: 1fr; gap: 12px; }
+  .shelf-add > .cover { width: 76px; }
+  .shelf-fields { gap: 10px 12px; }
+  /* Várias obras de uma vez: no celular ficam o título e o tipo (o resto se acerta em "Editar ficha") */
+  .shelf-bulk th:nth-child(n+4), .shelf-bulk td:nth-child(n+4) { display: none; }
+  .shelf-bulk td:nth-child(2) { width: auto; }
+  .shelf-bulk .input { height: 38px; font-size: 14px; }
+  /* Minha estante: as quatro listas à vista (duas por linha), sem rolar para o lado */
+  .page-head .segmented { overflow: visible; flex-wrap: wrap; width: 100%; }
+  .page-head .segmented button { flex: 1 1 40%; justify-content: center; }
+  .shelf-bar .btn { flex: 1 1 100%; }
+  .modal .body { padding: 14px; }
+
   /* Avisos e janelas */
   .modal, .modal.wide { width: calc(100vw - 24px); max-height: calc(100vh - 32px); }
   .modal footer { flex-wrap: wrap; }

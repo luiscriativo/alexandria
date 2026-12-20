@@ -52,9 +52,15 @@ class MainActivity : ComponentActivity() {
     private var darkTheme = false
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
-    /** Seletor de arquivos do sistema (o arquivo de configuração gerado pelo Admin). */
+    /** Seletor de arquivos do sistema: um arquivo (a configuração gerada pelo Admin)… */
     private val pickFile = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         fileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        fileCallback = null
+    }
+
+    /** …ou vários (as obras para a estante pessoal). */
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        fileCallback?.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
         fileCallback = null
     }
 
@@ -105,7 +111,7 @@ class MainActivity : ComponentActivity() {
                     fileCallback?.onReceiveValue(null)
                     fileCallback = callback
                     return try {
-                        pickFile.launch("*/*")
+                        if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) pickFiles.launch("*/*") else pickFile.launch("*/*")
                         true
                     } catch (_: Exception) {
                         fileCallback = null

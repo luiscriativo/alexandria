@@ -66,6 +66,11 @@ async function buildNode() {
     },
     logLevel: 'warning',
   });
+  // O Node do Android não tem o suporte a idiomas: uma expressão regular com \p{…} escrita
+  // direto no código impede o núcleo inteiro de abrir (o app fecha ao iniciar, sem mensagem)
+  const bundle = fs.readFileSync(path.join(out, 'main.js'), 'utf8');
+  const bad = /(^|[^\\])\\p\{[^}]*\}/.exec(bundle);
+  if (bad) throw new Error(`O núcleo usa uma expressão regular com \\p{…}, que o Node do Android não aceita: …${bundle.slice(Math.max(0, bad.index - 60), bad.index + 40)}…`);
   const skipDocs = (p, e) => e.isFile() && /\.(d\.ts|map|md)$/i.test(e.name);
   copyDir(path.join(modules, 'node-unrar-js'), path.join(out, 'node_modules', 'node-unrar-js'), (p, e) => skipDocs(p, e) || (e.isDirectory() && e.name === 'esm') || /\.esm\.js$/.test(e.name));
   const seven = path.join(out, 'node_modules', '7z-wasm');

@@ -30,6 +30,7 @@ const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
+const { Shelf } = require('./shared/shelf');
 
 const GB = 1024 ** 3;
 const DEVICE = 'Este aparelho';
@@ -91,7 +92,7 @@ class AndroidCore extends EventEmitter {
         comicMode: 'single', comicFit: 'page', comicDirection: 'auto', comicGap: true,
         pdfMode: 'scroll', pdfFit: 'width',
         bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
-        libraryView: 'grid', librarySort: 'recent', cacheLimitGb: 2,
+        libraryView: 'grid', librarySort: 'recent', cacheLimitGb: 2, shelfChannelId: '',
       },
       secretKeys: ['apiHash', 'session'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
@@ -122,13 +123,31 @@ class AndroidCore extends EventEmitter {
     this.cache = new ReadingCache({ dir: path.join(this.dataDir, 'obras'), telegram: this.telegram, getChannelId, getLimitBytes: () => this.settings.get('cacheLimitGb') * GB });
     this.opener = new BookOpener({ cache: this.cache, stream: this.stream, pagesDir: path.join(this.dataDir, 'paginas') });
 
+    // Estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js). No Android o
+    // arquivo escolhido chega pela tela e fica em "recebidos" até o envio terminar
+    this.stagingDir = path.join(this.dataDir, 'estante', 'recebidos');
+    this.shelf = new Shelf({
+      dir: path.join(this.dataDir, 'estante'), telegram: this.telegram, stream: this.stream, ReadingCache, cache: this.cache, pagesDir: path.join(this.dataDir, 'paginas'),
+      imageDir: path.join(this.cacheDir, 'images'), stagingDir: this.stagingDir,
+      getChannelId: () => this.settings.get('shelfChannelId') || '', setChannelId: (id) => this.settings.set({ shelfChannelId: id || '' }),
+      isPremium: () => !!this.telegram.status.user?.premium, writer: `Alexandria (${this.o.device || 'Android'})`,
+    });
+    this.shelf.on('state', (st) => this.send('shelf:state', st));
+    this.shelf.on('fetch', (p) => this.send('book:fetch', p));
+    this.shelf.on('pages', (p) => this.send('book:pages', p));
+    this.shelf.on('toast', (kind, message) => this.toast(kind, message));
+    const acervoFile = this.stream.resolveFile;
+    const acervoImage = this.stream.resolveImage;
+    this.stream.resolveFile = (id) => (this.shelf.ownsId(id) ? this.shelf.fileSource(id) : acervoFile(id));
+    this.stream.resolveImage = async (id) => { if (!this.shelf.ownsId(id)) return acervoImage(id); const buffer = await this.shelf.image(id); return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null; };
+
     this.catalog.on('state', (st) => this.send('catalog:state', st));
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
     this.cache.on('fetch', (p) => this.send('book:fetch', p));
     this.opener.on('pages', (p) => this.send('book:pages', p));
-    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); });
+    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); });
     this.on('channel-changed', () => { this.opener.closeAll(); this.catalog.reset(); });
-    this.on('logged-out', () => this.catalog.reset());
+    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); });
 
     this.registerHandlers();
   }
@@ -149,6 +168,7 @@ class AndroidCore extends EventEmitter {
   async shutdown() {
     clearTimeout(this.reconnectTimer);
     this.progress?.flush();
+    this.shelf?.flush();
     this.catalog?.stop();
     this.opener?.closeAll();
     for (const res of this.clients) { try { res.end(); } catch { /* fechando */ } }
@@ -494,20 +514,49 @@ class AndroidCore extends EventEmitter {
     this.handle('progress:finished', (workId, finished) => this.progress.setFinished(workId, finished));
 
     this.handle('book:open', async (workId) => {
-      const w = workById(workId);
+      const mine = this.shelf.getWork(workId);
+      const w = mine || workById(workId);
       if (!w) return { ok: false, error: 'Esta obra não está mais no acervo.' };
-      return { ok: true, book: await this.opener.open(w) };
+      return { ok: true, book: await (mine ? this.shelf.openWork(w) : this.opener.open(w)) };
     });
-    this.handle('book:close', (key) => { this.opener.close(key); return { ok: true }; });
+    this.handle('book:close', (key) => { this.opener.close(key); this.shelf.opener.close(key); return { ok: true }; });
     this.handle('book:assets', () => ({ ok: true, pdfjs: `${this.stream.base()}/s/${this.stream.token}/pdfjs/` }));
-    this.handle('book:cancel', (workId) => { this.cache.cancel(workId); return { ok: true }; });
+    this.handle('book:cancel', (workId) => { this.cache.cancel(workId); this.shelf.cache.cancel(workId); return { ok: true }; });
 
     this.handle('library:status', () => ({
       ok: true, cacheBytes: this.cache.size(), pagesBytes: this.opener.pagesSize(), limitBytes: this.settings.get('cacheLimitGb') * GB,
-      cached: works().filter((w) => this.cache.isCached(w)).map((w) => w.id), downloadsDir: '',
+      cached: [...works().filter((w) => this.cache.isCached(w)), ...this.shelf.works().filter((w) => this.shelf.isCached(w))].map((w) => w.id), downloadsDir: '',
     }));
-    this.handle('library:clear', () => { this.opener.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
-    this.handle('library:remove', (workId) => { const w = workById(workId); if (w) this.cache.remove(w); return { ok: true }; });
+    this.handle('library:clear', () => { this.opener.closeAll(); this.shelf.opener.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
+    this.handle('library:remove', (workId) => { const mine = this.shelf.getWork(workId); const w = mine || workById(workId); if (w) (mine ? this.shelf.cache : this.cache).remove(w); return { ok: true }; });
+    for (const [channel, fn] of Object.entries(this.shelf.handlers())) this.handle(channel, fn);
+  }
+
+  // ── Arquivos recebidos da tela (estante pessoal) ─────────────────────────
+
+  /** Grava o arquivo em "recebidos" e o registra na estante. Devolve { ok, file: { token, name, size } }. */
+  async receiveFile(req, rawName) {
+    const name = path.basename(String(rawName).replace(/[\\/]+/g, '/')).replace(/[<>:"|?*\x00-\x1f]+/g, '_').slice(0, 180) || 'arquivo';
+    if (this.shelf.status !== 'ready') throw Object.assign(new Error('A sua estante ainda não está aberta.'), { friendly: true });
+    fs.mkdirSync(this.stagingDir, { recursive: true });
+    const target = path.join(this.stagingDir, `${crypto.randomUUID()}-${name}`);
+    const out = fs.createWriteStream(target);
+    try {
+      await new Promise((resolve, reject) => {
+        req.on('error', reject);
+        req.on('aborted', () => reject(Object.assign(new Error('O envio do arquivo foi interrompido.'), { friendly: true })));
+        out.on('error', reject);
+        out.on('finish', resolve);
+        req.pipe(out);
+      });
+      const size = fs.statSync(target).size;
+      if (!size) throw Object.assign(new Error('O arquivo chegou vazio.'), { friendly: true });
+      return { ok: true, file: this.shelf.offer([{ path: target, name, size }])[0] };
+    } catch (err) {
+      out.destroy();
+      fs.rm(target, { force: true }, () => {});
+      throw err;
+    }
   }
 
   // ── Servidor das telas ───────────────────────────────────────────────────
@@ -553,6 +602,14 @@ class AndroidCore extends EventEmitter {
       const out = JSON.stringify(result === undefined ? null : result);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(out);
+      return;
+    }
+    // Arquivo escolhido na tela para a estante: o corpo do pedido é o próprio arquivo, gravado
+    // em "recebidos" sem passar pela memória
+    if (area === 'api' && rest[0] === 'upload' && req.method === 'POST') {
+      const result = await this.receiveFile(req, url.searchParams.get('name') || 'arquivo').catch((err) => ({ ok: false, error: friendlyError(err) }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(result));
       return;
     }
     if (area === 'api' && rest[0] === 'events' && req.method === 'GET') {

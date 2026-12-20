@@ -3,7 +3,7 @@
 // conferência (sugestões para uma obra e o lote de revisão) — o mesmo desenho do Admin.
 import { api } from './api.js';
 import { h, icon, button, busyButton, toast, banner, confirmDialog, modal } from './shared/ui.js';
-import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
+import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle } from './shared/catalog-view.js';
 import { plural } from './shared/format.js';
@@ -202,8 +202,7 @@ export function claudeCard(repaint) {
     return true;
   };
   const on = h('input', { type: 'checkbox', checked: !!s.claudeOn, onchange: async (e) => { await saveSetting({ claudeOn: e.target.checked }); repaint(); } });
-  const model = h('input.input', { type: 'text', value: s.claudeModel || '', placeholder: 'padrão do Claude Code', spellcheck: false, style: { width: '220px' } });
-  model.addEventListener('change', async () => { if (await saveSetting({ claudeModel: model.value })) toast('success', 'Salvo.'); });
+  const model = modelSelect({ value: s.claudeModel || '', onChange: async (m) => { if (!(await saveSetting({ claudeModel: m }))) return false; toast('success', 'Salvo.'); return true; } });
   const max = h('input.input', { type: 'number', min: 100, max: 2000, step: 50, value: s.descriptionMax || 600, style: { width: '110px' } });
   max.addEventListener('change', async () => { if (await saveSetting({ descriptionMax: Number(max.value) })) toast('success', 'Salvo.'); });
   const instr = h('textarea.input', { rows: 3, placeholder: 'Ex.: prefira os títulos das edições brasileiras; use "Editora Abril" sem "S.A."' }, s.claudeInstructions || '');
@@ -305,13 +304,21 @@ export function reviewStrip(all) {
     h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
     h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
     h('span.spacer'),
+    usable() ? [h('span.small.muted', 'Modelo'), modelSelect({ value: K.status?.claudeModel || '', disabled: !!K.job, onChange: async (m) => { const r = await api.claude.settings({ claudeModel: m }); if (!take(r)) { toast('error', r?.error || 'Não foi possível salvar.'); return false; } return true; } })] : null,
     left && usable() ? [h('span.small.muted', 'Obras por vez'), size] : null,
     action),
   lastReportRow(K.review?.last)];
 }
 
-async function runReviewBatch() {
-  const r = await api.review.run();
+/** Botão das obras marcadas no Acervo: o Claude pesquisa só elas (mesmo as já revisadas). */
+export function reviewCheckedButton(ids) {
+  if (hidden() || !usable()) return null;
+  return busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: !!K.job || !host.libraryOk() || ids.length > 50,
+    title: ids.length > 50 ? 'Marque até 50 obras por vez' : 'O Claude pesquisa na internet só as obras marcadas e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runReviewBatch(ids));
+}
+
+async function runReviewBatch(ids = null) {
+  const r = await api.review.run(Array.isArray(ids) && ids.length ? { ids } : undefined);
   if (r?.canceled) return;
   if (!r?.ok) { toast('error', r?.error || 'O Claude não conseguiu revisar.'); return; }
   K.review = r;

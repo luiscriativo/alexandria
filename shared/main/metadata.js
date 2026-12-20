@@ -25,7 +25,9 @@ function titleCase(s) {
 function fixCase(s) {
   const t = String(s || '').trim();
   if (!t) return '';
-  const letters = t.replace(/[^\p{L}]/gu, '');
+  // Só as letras que têm maiúscula e minúscula. (Sem \p{L}: o Node embutido no app de Android não
+  // tem o suporte a idiomas, e uma expressão com \p{…} impede o arquivo inteiro de carregar.)
+  const letters = [...t].filter((c) => c.toLowerCase() !== c.toUpperCase()).join('');
   if (letters && (letters === letters.toLowerCase() || (letters === letters.toUpperCase() && letters.length > 3))) return titleCase(t);
   return t;
 }

@@ -7,7 +7,7 @@ import { coverEl } from './shared/widgets.js';
 import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
-import { suggestWorkButton, findCoverButton, reviewStrip } from './claude-views.js';
+import { suggestWorkButton, findCoverButton, reviewStrip, reviewCheckedButton } from './claude-views.js';
 import { chooseCover, fromFileOptions } from './cover-picker.js';
 import { openCheck } from './shared/check-view.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
@@ -260,6 +260,7 @@ export function libraryView() {
         button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
       ] : checked.length ? [
         h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),
+        reviewCheckedButton(checked),
         sendButton(checked),
         button('Editar', { size: 'small', iconName: 'edit', disabled: !ok, onClick: () => bulkEditWorks(checked) }),
         button('Mover para a lixeira', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: !ok, onClick: async () => {

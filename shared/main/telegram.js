@@ -331,6 +331,7 @@ class TelegramService extends EventEmitter {
   async useChannel(channelId) {
     const { Api } = lib();
     const client = this._requireClient();
+    if (this.parent && this.channelClient !== client) this.channel = null;
     if (this.channel && String(this.channel.id) === String(channelId)) return this.channelInfo;
     this.channel = null;
     this.messageCache.clear();
@@ -338,13 +339,46 @@ class TelegramService extends EventEmitter {
     const d = dialogs.find((x) => x.entity instanceof Api.Channel && String(x.entity.id) === String(channelId));
     if (!d) throw userError('O canal não foi encontrado nesta conta. Confira se a conta participa do canal (e se o convite foi aceito).', 'CHANNEL_NOT_FOUND');
     this.channel = d.entity;
+    this.channelClient = client;
     this.channelInfo = this._describeChannel(d.entity);
     return this.channelInfo;
   }
 
   _requireChannel() {
+    // Outro canal com a mesma conexão: se a conexão foi refeita, o canal precisa ser aberto de novo
+    if (this.parent && this.channelClient !== this.client) this.channel = null;
     if (!this.channel) throw userError('Nenhum canal escolhido. Escolha o canal em Configurações.', 'NO_CHANNEL');
     return this.channel;
+  }
+
+  /**
+   * Outro canal com a mesma conexão e a mesma conta (ex.: a estante pessoal de quem lê, ao lado
+   * do canal do acervo). Devolve um serviço igual a este, que só não divide o canal aberto e
+   * as mensagens guardadas; login, conexão e limites continuam sendo os deste.
+   */
+  secondary() {
+    const view = Object.create(this);
+    view.parent = this;
+    view.channel = null;
+    view.channelInfo = null;
+    view.channelClient = null;
+    view.messageCache = new Map();
+    view.pendingGets = null;
+    return view;
+  }
+
+  /** Cria um canal privado nesta conta e o abre. Devolve os dados dele (como useChannel). */
+  async createChannel(title, about = '') {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const r = await client.invoke(new Api.channels.CreateChannel({ title: String(title).slice(0, 120), about: String(about).slice(0, 250), broadcast: true }));
+    const ch = (r.chats || []).find((c) => c instanceof Api.Channel);
+    if (!ch) throw userError('O Telegram não devolveu o canal criado. Tente de novo.', 'CHANNEL_NOT_CREATED');
+    this.messageCache.clear();
+    this.channel = ch;
+    this.channelClient = client;
+    this.channelInfo = this._describeChannel(ch);
+    return this.channelInfo;
   }
 
   async getMessage(id, { fresh = false } = {}) {

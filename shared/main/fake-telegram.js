@@ -11,11 +11,15 @@ const { readJson, writeJsonAtomic } = require('./store');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
+/** O segundo canal de mentira (a estante pessoal): só existe depois de criado. */
+const SECOND_ID = '2002';
 
 class FakeTelegramService extends EventEmitter {
   constructor({ dir, getConfig, saveSession, latencyMs = 60 }) {
     super();
+    this.root = dir;
     this.dir = path.join(dir, 'channel');
+    this.info = DEMO_CHANNEL;
     this.getConfig = getConfig;
     this.saveSession = saveSession;
     this.latencyMs = latencyMs;
@@ -80,14 +84,38 @@ class FakeTelegramService extends EventEmitter {
       ['Cinema Clássico (público)', true, false, false], ['Avisos do Condomínio', true, false, false], ['Backup de Fotos', true, true, true],
       ['Igreja Matriz', true, false, false], ['Turma 1985', false, false, true], ['Ofertas de Viagem', true, false, false],
     ].map(([title, isBroadcast, isAdmin, canPost], i) => ({ id: String(3000 + i), title, isBroadcast, isCreator: isAdmin && title !== 'Cursos', isAdmin, canPost, isPrivate: !/público/.test(title) }));
-    return [DEMO_CHANNEL, ...others];
+    const second = readJson(path.join(this.root, 'channel-2', 'info.json'), null);
+    return [DEMO_CHANNEL, ...(second ? [second] : []), ...others];
+  }
+
+  /** Outro canal com a mesma conta (ver TelegramService.secondary): fica em <pasta>/channel-2. */
+  secondary() {
+    const view = Object.create(this);
+    view.parent = this;
+    view.dir = path.join(this.root, 'channel-2');
+    view.info = null;
+    view.channel = null;
+    view.channelInfo = null;
+    return view;
+  }
+
+  async createChannel(title) {
+    if (this.status.state !== 'ready') throw userError('O app não está conectado ao Telegram.', 'NOT_CONNECTED');
+    await sleep(200);
+    const dir = this.parent ? this.dir : path.join(this.root, 'channel-2');
+    fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
+    const info = { id: SECOND_ID, title: String(title), isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
+    writeJsonAtomic(path.join(dir, 'info.json'), info);
+    if (this.parent) { this.info = info; this.channel = { id: info.id }; this.channelInfo = info; }
+    return info;
   }
 
   async useChannel(id) {
-    if (String(id) !== DEMO_CHANNEL.id) throw userError('O canal não foi encontrado nesta conta.', 'CHANNEL_NOT_FOUND');
-    this.channel = { id };
-    this.channelInfo = DEMO_CHANNEL;
-    return DEMO_CHANNEL;
+    if (this.parent) this.info = readJson(path.join(this.dir, 'info.json'), null);
+    if (!this.info || String(id) !== this.info.id) throw userError('O canal não foi encontrado nesta conta.', 'CHANNEL_NOT_FOUND');
+    this.channel = { id: String(id) };
+    this.channelInfo = this.info;
+    return this.info;
   }
 
   _require() {

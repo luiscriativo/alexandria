@@ -64,6 +64,25 @@ export function openReport(last) {
 }
 
 /** Campo "obras por vez". onChange(n) grava a escolha (devolve false se não deu). */
+/** Modelos do Claude oferecidos nas telas ('' = o padrão do Claude Code). */
+export const MODEL_LABEL = { '': 'Padrão do Claude Code', opus: 'Opus (o mais capaz)', sonnet: 'Sonnet (equilibrado)', haiku: 'Haiku (o mais rápido)' };
+
+/**
+ * Lista para escolher o modelo do Claude. onChange(modelo) grava; se devolver false (não gravou),
+ * a lista volta ao que estava. Um modelo configurado que não está na lista aparece como está.
+ */
+export function modelSelect({ value = '', disabled = false, onChange }) {
+  let current = value || '';
+  const names = Object.keys(MODEL_LABEL).includes(current) ? Object.keys(MODEL_LABEL) : [...Object.keys(MODEL_LABEL), current];
+  const sel = h('select.input.facet', { disabled, 'aria-label': 'Modelo do Claude', title: 'Qual modelo do Claude faz a pesquisa. Os mais capazes acertam mais e gastam mais do seu plano.' },
+    names.map((m) => h('option', { value: m, selected: m === current }, MODEL_LABEL[m] || m)));
+  sel.addEventListener('change', async () => {
+    const ok = await onChange?.(sel.value);
+    if (ok === false) sel.value = current; else current = sel.value;
+  });
+  return sel;
+}
+
 export function batchInput({ value, max = 50, disabled = false, onChange }) {
   const input = h('input.input', { type: 'number', min: 1, max, step: 1, value, disabled, 'aria-label': 'Obras por vez', title: `Quantas obras o Claude pesquisa de cada vez (1 a ${max}). Lotes maiores gastam mais tokens e demoram mais.`, style: { width: '64px' } });
   input.addEventListener('change', async () => {

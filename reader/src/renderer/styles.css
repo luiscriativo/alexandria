@@ -178,6 +178,31 @@ html.viewer-open #app { visibility: hidden; }
 
 @media (max-width: 1280px) { .read-cards { grid-template-columns: 1fr 1fr; } .keys dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr; } }
 
+/* Estante pessoal: barra de "Adicionar obra" e a ficha antes de enviar */
+.shelf-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.shelf-bar p { flex: 1 1 240px; max-width: 760px; }
+/* O botão fica na ponta direita, alinhado com as listas de cima */
+.shelf-bar .btn { margin-left: auto; }
+.shelf-add { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 22px; align-items: start; }
+.shelf-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.shelf-fields .wide { grid-column: 1 / -1; }
+.shelf-fields .segmented { align-self: flex-start; flex-wrap: wrap; }
+
+/* Soltar arquivos em Minhas obras (desktop): a área acende enquanto o arquivo está sobre a janela */
+#app.shelf-dropping .shelf-drop { outline: 2px dashed var(--signal); outline-offset: 10px; border-radius: var(--radius); }
+/* Vários arquivos de uma vez: uma linha por obra */
+.shelf-bulk td { padding: 4px 6px; }
+.shelf-bulk .input { height: 30px; font-size: 13px; }
+.shelf-bulk select.input { width: auto; padding: 0 6px; }
+.shelf-bulk td:nth-child(2) { width: 38%; }
+/* Pesquisa com o Claude: a faixa de Minhas obras e a tabela de sugestões (como no Admin) */
+.review-strip { gap: 10px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
+.review-strip > .icon { width: 15px; height: 15px; color: var(--signal); }
+.review-strip .btn { margin-left: 0; }
+.review-meter { width: 140px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.review-meter > div { height: 100%; background: var(--signal); }
+.suggest-table td { vertical-align: top; white-space: normal; }
+
 /* Baixar em mais de um formato: botões colados ("Baixar CBR" | "PDF") */
 .dl-group { display: inline-flex; }
 .dl-group .btn + .btn { margin-left: -1px; }

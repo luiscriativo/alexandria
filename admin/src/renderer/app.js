@@ -14,7 +14,7 @@ import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearch
 import { downloadsView, dlCounts } from './downloads-view.js';
 import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
-import { batchInput, lastReportRow, reportLine } from './shared/review-report.js';
+import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
 import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
 import { openCheck } from './shared/check-view.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
@@ -401,6 +401,7 @@ function libraryView() {
     checked.length ? h('div.toolbar-row.selection',
       h('b', `${checked.length} marcada(s)`),
       button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkWorks(checked) }),
+      S.settings?.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: checked.length > 50, title: checked.length > 50 ? 'Marque até 50 obras por vez' : 'O Claude pesquisa na internet só as obras marcadas (mesmo as já revisadas) e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runReviewBatch(checked)) : null,
       checked.some((id) => !workById(id)?.file) ? busyButton('Reenviar os sem arquivo', { size: 'small', iconName: 'refresh' }, () => retry(checked)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks(checked) }),
       h('span.spacer'),
@@ -412,6 +413,16 @@ function libraryView() {
 }
 
 // ── Revisão do acervo com o Claude (em lotes) ────────────────────────────
+
+/** Lista do modelo do Claude (Configurações e a faixa do Acervo gravam a mesma configuração). */
+function claudeModelSelect() {
+  return modelSelect({ value: S.settings.claudeModel || '', onChange: async (m) => {
+    const r = await api.settings.set({ claudeModel: m });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    return true;
+  } });
+}
 
 function reviewStrip(all) {
   if (!S.settings?.claudeOn) return null;
@@ -436,6 +447,7 @@ function reviewStrip(all) {
     h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
     h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
     h('span.spacer'),
+    h('span.small.muted', 'Modelo'), claudeModelSelect(),
     left ? h('span.small.muted', 'Obras por vez') : null,
     left ? size : null,
     left
@@ -444,8 +456,9 @@ function reviewStrip(all) {
   lastReportRow(S.review?.last)];
 }
 
-async function runReviewBatch() {
-  const r = await api.review.run();
+/** Sem ids: as próximas não revisadas. Com ids: as obras marcadas no Acervo. */
+async function runReviewBatch(ids = null) {
+  const r = await api.review.run(Array.isArray(ids) && ids.length ? { ids } : undefined);
   if (r?.canceled) return;
   if (r?.error) { toast('error', r.error); return; }
   S.review = r;
@@ -742,8 +755,7 @@ function settingsTelegram() {
 function settingsMetadata() {
   const claudeLine = h('span.small.mono', 'Procurando…');
   api.claude.find().then((r) => { claudeLine.textContent = r?.path ? `${r.path}${r.version ? ` (v${r.version})` : ''}` : 'Não encontrado'; });
-  const model = h('input.input', { value: S.settings.claudeModel || '', placeholder: 'padrão do Claude Code', style: { width: '220px' } });
-  model.addEventListener('change', () => saveSetting({ claudeModel: model.value }));
+  const model = claudeModelSelect();
   const descMax = h('input.input', { type: 'number', min: 200, max: 2000, step: 50, value: S.settings.descriptionMax, style: { width: '110px' } });
   descMax.addEventListener('change', () => saveSetting({ descriptionMax: Number(descMax.value) }));
   const instr = h('textarea.input', { rows: 3, style: { width: '360px', flex: 'none' }, placeholder: 'Ex.: prefira os títulos das edições brasileiras; use "Editora Abril" sem "S.A."' }, S.settings.claudeInstructions || '');
@@ -759,7 +771,7 @@ function settingsMetadata() {
       setting('Pesquisar com o Claude', 'O Claude Code (instalado e com a sua conta) pesquisa cada obra na internet e preenche série, número, autores, editora, ano e sinopse. Só os nomes dos arquivos e os dados já encontrados vão para ele.', switchSetting('claudeOn')),
       setting('Onde está o Claude Code', claudeLine, h('div.row', busyButton('Procurar de novo', { size: 'small', iconName: 'search' }, async () => { const r = await api.claude.find(); claudeLine.textContent = r?.path || 'Não encontrado'; }),
         busyButton('Escolher…', { size: 'small', iconName: 'folder' }, async () => { const r = await api.claude.pick(); if (r?.ok) { claudeLine.textContent = r.path; S.settings.claudePath = r.path; } }))),
-      setting('Modelo', 'Deixe vazio para usar o padrão.', model),
+      setting('Modelo', 'Qual modelo do Claude faz as pesquisas. Também dá para trocar na faixa do Claude, no Acervo.', model),
       setting('Tamanho máximo da sinopse', 'Em caracteres.', descMax),
       setting('Instruções extras', 'Vão junto em todo pedido ao Claude.', instr)));
 }

@@ -1,13 +1,13 @@
 // Ponte segura entre a interface e o processo principal (Alexandria).
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const invoke = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',
-  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item',
+  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener(channel, listener);
   },
   info: () => invoke('app:info'),
+  /** Caminho de um arquivo solto na janela (o sistema só o informa por aqui). */
+  filePath: (file) => webUtils.getPathForFile(file),
   openExternal: (url) => invoke('shell:open', url),
   settings: { get: () => invoke('settings:get'), set: (patch) => invoke('settings:set', patch) },
   tg: {
@@ -54,6 +56,30 @@ contextBridge.exposeInMainWorld('api', {
     status: () => invoke('library:status'),
     clear: () => invoke('library:clear'),
     remove: (workId) => invoke('library:remove', workId),
+  },
+  // Estante pessoal: as obras que a própria pessoa adiciona (num canal privado só dela)
+  shelf: {
+    state: () => invoke('shelf:state'),
+    open: () => invoke('shelf:open'),
+    create: () => invoke('shelf:create'),
+    pick: () => invoke('shelf:pick'),
+    analyze: (token) => invoke('shelf:analyze', token),
+    discard: (draftId) => invoke('shelf:discard', draftId),
+    add: (draftId, payload) => invoke('shelf:add', draftId, payload),
+    remove: (workId) => invoke('shelf:remove', workId),
+    cancelJob: (id) => invoke('shelf:job:cancel', id),
+    retryJob: (id) => invoke('shelf:job:retry', id),
+    dismissJob: (id) => invoke('shelf:job:dismiss', id),
+    update: (workId, patch, opts) => invoke('shelf:update', workId, patch, opts),
+    // Só no desktop: arquivos e pastas soltos na tela, e a pesquisa dos dados com o Claude Code
+    drop: (paths) => invoke('shelf:drop', paths),
+    claude: {
+      find: () => invoke('shelf:claude:find'),
+      state: () => invoke('shelf:claude:state'),
+      suggest: (workId) => invoke('shelf:claude:suggest', workId),
+      run: (opts) => invoke('shelf:claude:run', opts),
+      stop: () => invoke('shelf:claude:stop'),
+    },
   },
   kindle: {
     status: () => invoke('kindle:status'),

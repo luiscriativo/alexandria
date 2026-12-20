@@ -1,16 +1,17 @@
 // Alexandria — interface do leitor.
-import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, watchTheme, isTyping, lazyFill } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, lazyFill } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsLedger } from './shared/diagnostics.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
+import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
 import { readerMark } from './shared/logos.js';
 import {
   KIND_LABEL, KIND_PLURAL, normalize, numberLabel, displayTitle, subtitleOf, catalogStats, catalogCodes, seriesList, findSeries, seriesNeighbor,
   searchWorks, categories, tagsOf, publishers, people, languages, decades, filterWorks, sortWorks, readingState, continueReading, nextUp,
 } from './shared/catalog-view.js';
-import { openViewer, isViewerOpen } from './viewer.js';
+import { openViewer, isViewerOpen, pdfFirstPage } from './viewer.js';
 
 const api = window.api;
 const root = document.getElementById('app');
@@ -28,6 +29,7 @@ const S = {
   dlSummary: { active: 0, errors: 0, overall: null },
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
+  shelf: { status: 'off', error: null, works: [], jobs: [] }, // estante pessoal: as obras que a própria pessoa adicionou
   welcomeStep: null,
 };
 
@@ -47,7 +49,19 @@ const onMobile = () => !!S.info?.mobile;
 const offDesktop = () => onServer() || onMobile();
 /** Como chamar o lugar onde o app está: "computador" ou "aparelho". */
 const device = () => (onMobile() ? 'aparelho' : 'computador');
-const allWorks = () => S.cat.catalog?.works || [];
+/**
+ * Estante pessoal: HQs e livros que a própria pessoa adiciona. Ficam num canal privado só dela
+ * (o app cria), aparecem junto do acervo e valem em todo aparelho em que ela entrar com a
+ * mesma conta. No servidor não existe (lá quem cadastra é o Gerenciar).
+ */
+const hasShelf = () => !!api.shelf && !onServer();
+const shelfWorks = () => (hasShelf() ? S.shelf.works || [] : []);
+/** Soltar arquivos na tela só existe no desktop (o caminho do arquivo vem do sistema). */
+const canDropOnShelf = () => hasShelf() && !!api.filePath && !!api.shelf.drop;
+const shelfJob = (workId) => (S.shelf.jobs || []).find((j) => j.workId === workId) || null;
+const allWorks = () => [...(S.cat.catalog?.works || []), ...shelfWorks()];
+/** O catálogo do acervo com as obras que a tela mostra (inclui as da estante pessoal). */
+const shownCatalog = () => ({ ...(S.cat.catalog || {}), works: works() });
 /**
  * No servidor a biblioteca abre mostrando o que está no HD; as obras que só existem no canal
  * do Telegram aparecem quando você escolhe "Tudo" (e pedem para ser trazidas antes de ler).
@@ -55,14 +69,20 @@ const allWorks = () => S.cat.catalog?.works || [];
 const works = () => (onServer() && S.scope !== 'all' ? allWorks().filter((w) => !w.remote) : allWorks());
 const remoteCount = () => (onServer() ? allWorks().filter((w) => w.remote).length : 0);
 /** O que dizer de uma obra sem arquivo para abrir. */
-const pendingText = (w) => (w.remote ? 'só no Telegram' : 'chegando ao canal…');
+const pendingText = (w) => (w.mine ? 'enviando para a sua estante…' : w.remote ? 'só no Telegram' : 'chegando ao canal…');
 /** No lugar de "Ler", para a obra que só está no canal (servidor): trazer para o HD. */
 const bringButton = (w, size) => busyButton('Trazer para o HD', { kind: 'primary', size, iconName: 'download', busyLabel: 'Pedindo…', disabled: !w.remoteReady, title: w.remoteReady ? 'Baixa do Telegram para o acervo no HD; depois é só ler' : 'O arquivo ainda está chegando ao canal' }, async () => {
   const r = await api.library.bring(w.id);
   if (r?.ok === false) toast('error', r.error || 'Não foi possível trazer do Telegram.');
   else toast('info', 'Trazendo do Telegram para o HD. A obra abre para ler quando chegar.');
 });
-const pendingBadge = (w, size) => (w.remote ? bringButton(w, size) : h('span.badge.warn', 'Chegando ao canal…'));
+const pendingBadge = (w, size) => (w.mine ? shelfSendingBadge(w) : w.remote ? bringButton(w, size) : h('span.badge.warn', 'Chegando ao canal…'));
+/** Obra da estante cujo arquivo ainda está subindo. */
+function shelfSendingBadge(w) {
+  const j = shelfJob(w.id);
+  if (j && ['error', 'interrupted'].includes(j.stage)) return h('span.badge.err', { title: j.error || '' }, 'Envio parado');
+  return h('span.badge.signal', { dataset: { shelfBadge: w.id } }, j && j.stage === 'uploading' ? `Enviando · ${Math.round(j.percent || 0)}%` : 'Enviando…');
+}
 const workById = (id) => works().find((w) => w.id === id) || null;
 const imageUrl = (ref) => (ref ? `${S.info.imageBase}${ref.messageId}` : null);
 let codes = new Map();
@@ -97,6 +117,7 @@ function select(workId) { go('work', { id: workId }); }
 async function read(work) {
   if (!work) return;
   if (work.remote) { toast('info', 'Esta obra está só no Telegram. Traga-a para o HD para ler.'); return; }
+  if (!work.file && work.mine) { toast('info', 'Esta obra ainda está sendo enviada para a sua estante. Ela abre assim que o envio terminar.'); return; }
   if (!work.file) { toast('info', 'Esta obra ainda está chegando ao canal (o Admin está enviando). Tente daqui a pouco.'); return; }
   await openViewer(work, {
     api, S, imageUrl,
@@ -148,7 +169,7 @@ function progressOf(work) { return S.progress[work.id] || null; }
 
 function statusBadge(work) {
   if (work.remote) return h('span.badge.info', { title: 'Está no canal do Telegram e não no HD do servidor' }, 'Só no Telegram');
-  if (!work.file) return h('span.badge.warn', 'Chegando');
+  if (!work.file) return h('span.badge.warn', work.mine ? 'Enviando' : 'Chegando');
   const st = readingState(progressOf(work));
   if (st === 'finished') return h('span.badge.ok', 'Lida');
   if (st === 'reading') return h('span.badge.signal', `Lendo · ${Math.round((progressOf(work).fraction || 0) * 100)}%`);
@@ -345,7 +366,7 @@ function hero(w, p, { eyebrow }) {
       h('div.row.wrap',
         w.file ? button(st === 'reading' ? (p?.pages ? `Continuar da página ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : 'Começar a ler', { kind: 'primary', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
         w.series ? button('Ver a série', { iconName: 'layers', onClick: () => go('seriesDetail', { name: w.series }) }) : button('Detalhes', { iconName: 'info', onClick: () => go('work', { id: w.id }) }),
-        w.file && !onMobile() ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
+        w.file && !onMobile() && !w.mine ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
     h('div.record',
       h('div.label', 'Código do registro'),
       h('div.code', code),
@@ -359,7 +380,7 @@ function hero(w, p, { eyebrow }) {
 }
 
 function homeView() {
-  const cat = S.cat.catalog;
+  const cat = shownCatalog();
   const all = works();
   if (!all.length) return catalogStateView();
   const cont = continueReading(cat, S.progress, 12);
@@ -477,7 +498,7 @@ function seriesView() {
 function seriesDetailView() {
   const s = findSeries(works(), S.view.params.name);
   if (!s) return emptyState('layers', 'Série não encontrada', 'Ela pode ter sido renomeada no Admin.', button('Ver séries', { onClick: () => go('series') }));
-  const info = (S.cat.catalog.series || []).find((x) => normalize(x.name) === s.key);
+  const info = (S.cat.catalog?.series || []).find((x) => normalize(x.name) === s.key);
   const done = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
   const next = s.works.find((w) => w.file && readingState(S.progress[w.id]) === 'reading') || s.works.find((w) => w.file && readingState(S.progress[w.id]) !== 'finished');
   const people = [...new Set(s.works.flatMap((w) => [...(w.authors || []), ...(w.artists || [])]))].slice(0, 3);
@@ -638,15 +659,18 @@ function workView() {
         st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${pct}%` } })) : null,
         st === 'finished' ? h('span.cover-done', icon('check')) : null)),
       h('div', { style: { minWidth: 0 } },
-        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, statusBadge(w), S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
+        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, w.mine ? h('span.chip', { title: 'Você adicionou esta obra; ela fica num canal privado só seu' }, icon('bookmark'), 'Minha estante') : null, statusBadge(w), S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
         h('div.work-title', displayTitle(w)),
         h('div.hero-sub', { style: { fontSize: '16px' } }, [w.series && numberLabel(w) && !displayTitle(w).startsWith(w.series) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || []).join(', '), w.year, w.publisher].filter(Boolean).join(' · ')),
         w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
         h('div.row.wrap', { style: { gap: '10px' } },
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
-          ...(onMobile() ? [] : downloadButtons(w)),
-          offDesktop() ? null : kindleButton(w),
-          button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) })),
+          ...(onMobile() || w.mine ? [] : downloadButtons(w)),
+          offDesktop() || w.mine ? null : kindleButton(w),
+          button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }),
+          w.mine ? button('Editar ficha', { size: 'large', iconName: 'edit', onClick: () => editShelfWork(w) }) : null,
+          w.mine && hasClaude() ? busyButton('Buscar dados com o Claude', { size: 'large', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa esta obra na internet e você escolhe o que aproveitar' }, () => suggestShelfWork(w)) : null,
+          w.mine ? busyButton('Remover da minha estante', { size: 'large', kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, () => removeFromShelf(w)) : null),
         st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
         h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),
         (w.tags || []).length ? h('div.row.wrap', { style: { gap: '6px', marginTop: '6px' } }, w.tags.map((t) => h('button.chip', { onclick: () => { S.filters = { ...S.filters, tags: [t] }; go('library', {}); } }, `#${t}`))) : null,
@@ -660,17 +684,474 @@ function workView() {
 function readingView() {
   const tab = S.view.params.tab || 'reading';
   const lists = {
-    reading: continueReading(S.cat.catalog, S.progress, 500).map((x) => x.work),
+    reading: continueReading(shownCatalog(), S.progress, 500).map((x) => x.work),
     finished: works().filter((w) => readingState(S.progress[w.id]) === 'finished').sort((a, b) => (S.progress[b.id].updatedAt || 0) - (S.progress[a.id].updatedAt || 0)),
-    next: nextUp(S.cat.catalog, S.progress, 100).map((x) => x.work),
+    next: nextUp(shownCatalog(), S.progress, 100).map((x) => x.work),
   };
   const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
-  const list = lists[tab];
+  if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
+  const list = lists[tab] || [];
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+    tab === 'mine' ? shelfPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
+}
+
+// ── Estante pessoal (Minha estante › Minhas obras) ───────────────────────
+
+const SHELF_STAGE = { waiting: 'Na fila', packing: 'Preparando', uploading: 'Enviando', error: 'Falhou', interrupted: 'Interrompido' };
+
+function shelfJobRow(j) {
+  const w = shelfWorks().find((x) => x.id === j.workId);
+  const stopped = ['error', 'interrupted'].includes(j.stage);
+  const pct = Math.round(j.percent || 0);
+  return h(`div.dl-row.${j.stage}`, { dataset: { shelfJob: j.id } },
+    h('div.dl-cover', w ? coverEl(w, imageUrl(w.cover), { label: false }) : icon('file')),
+    h('div.grow.col', { style: { gap: '5px', minWidth: 0 } },
+      h('div.row', h('div.dl-title.ellipsis.grow', j.label), h(`span.badge.${stopped ? 'err' : 'signal'}`, SHELF_STAGE[j.stage] || j.stage)),
+      j.stage === 'uploading' ? h('div.progress.signal', h('div', { style: { width: `${pct}%` } })) : null,
+      h('div.small.faint.ellipsis.sj-detail', stopped ? (j.error || 'O envio parou quando o app fechou.') : j.stage === 'uploading' ? `${pct}% de ${formatBytes(j.size)}` : formatBytes(j.size))),
+    h('div.row', { style: { gap: '4px' } },
+      stopped ? busyButton('', { kind: 'ghost', size: 'small', iconName: 'refresh', title: 'Tentar de novo' }, () => api.shelf.retryJob(j.id)) : null,
+      // Desistir apaga do canal o que já subiu: o botão gira enquanto isso acontece
+      stopped ? busyButton('', { kind: 'ghost', size: 'small', iconName: 'trash', title: 'Desistir desta obra' }, () => api.shelf.dismissJob(j.id))
+        : busyButton('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Cancelar o envio' }, () => api.shelf.dismissJob(j.id))));
+}
+
+function shelfPanel() {
+  const st = S.shelf;
+  if (st.status === 'off') return emptyState('bookmark', 'Sua estante pessoal', 'Entre na conta do Telegram para guardar aqui as suas próprias HQs e livros.', button('Conta e canal', { iconName: 'settings', onClick: () => go('settings', { section: 'telegram' }) }));
+  if (st.status === 'opening') return h('div.empty', h('div.empty-icon', icon('loader', 'spin')), h('h2', 'Abrindo a sua estante…'));
+  if (st.status === 'error') return emptyState('x-circle', 'A sua estante não abriu', st.error || 'Erro desconhecido.', busyButton('Tentar de novo', { kind: 'primary', iconName: 'refresh' }, () => api.shelf.open()));
+  if (st.status === 'none') {
+    return emptyState('bookmark', 'Sua estante pessoal',
+      `Coloque aqui as suas próprias HQs e livros para ler neste ${device()} e em qualquer outro em que você entrar com a mesma conta. O Alexandria cria um canal privado só seu no Telegram para guardá-los: ninguém mais vê, e o acervo não muda.`,
+      busyButton('Criar minha estante', { kind: 'primary', iconName: 'plus', busyLabel: 'Criando…' }, async () => {
+        const r = await api.shelf.create();
+        if (r?.error) toast('error', r.error); else toast('success', 'Estante criada. Agora é só adicionar as suas obras.');
+      }));
+  }
+  const works = shelfWorks();
+  const jobs = st.jobs || [];
+  return h('div.col.shelf-drop', { style: { gap: '18px' } },
+    h('div.shelf-bar',
+      h('p.muted.grow', works.length ? `${plural(works.length, 'obra sua', 'obras suas')} num canal privado do Telegram que só você vê. Também ${works.length === 1 ? 'aparece' : 'aparecem'} em HQs, Livros e Revistas.${canDropOnShelf() ? ' Para adicionar várias de uma vez, arraste arquivos ou pastas para esta tela.' : ''}` : `Suas HQs e livros ficam num canal privado do Telegram que só você vê, e aparecem em todo aparelho em que você entrar com a mesma conta.${canDropOnShelf() ? ' Arraste arquivos ou pastas para esta tela, ou use o botão.' : ''}`),
+      busyButton('Adicionar obra', { kind: 'primary', iconName: 'plus', busyLabel: 'Abrindo…' }, () => addToShelf())),
+    jobs.length ? section('Enviando', h('div.dl-list', jobs.map(shelfJobRow))) : null,
+    claudeStrip(works),
+    works.length ? bookGrid(sortWorks(works, 'recent')) : h('div.empty-line', icon('bookmark'), 'Nenhuma obra sua ainda. Use "Adicionar obra" e escolha um arquivo CBZ, CBR, PDF, EPUB…'));
+}
+
+/** Atualiza só o andamento dos envios (os avisos chegam várias vezes por segundo). */
+function paintShelfJobs() {
+  for (const j of S.shelf.jobs || []) {
+    const row = root.querySelector(`[data-shelf-job="${CSS.escape(j.id)}"]`);
+    if (row) row.replaceWith(shelfJobRow(j));
+    const badge = root.querySelector(`[data-shelf-badge="${CSS.escape(j.workId || '')}"]`);
+    if (badge && j.stage === 'uploading') badge.textContent = `Enviando · ${Math.round(j.percent || 0)}%`;
+  }
+}
+
+/** O que muda o desenho da tela (o resto é só andamento). */
+const shelfShape = (st) => [st.status, st.error, (st.works || []).map((w) => `${w.id}:${w.file ? 1 : 0}:${w.updatedAt}`).join(','), (st.jobs || []).map((j) => `${j.id}:${j.stage}`).join(',')].join('|');
+
+const blobToBase64 = (blob) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = reject; r.readAsDataURL(blob); });
+
+/** Deixa a capa no tamanho de envio (JPEG, até 1400 px). Para PDF, desenha a primeira página. */
+async function shelfCover(draft) {
+  let source = null;
+  let pages = 0;
+  let w = 0;
+  let hh = 0;
+  if (draft.coverUrl) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = draft.coverUrl;
+    await img.decode();
+    source = img; w = img.naturalWidth; hh = img.naturalHeight;
+  } else if (draft.fileUrl) {
+    const r = await pdfFirstPage(draft.fileUrl, api);
+    source = r.canvas; pages = r.pages; w = r.canvas.width; hh = r.canvas.height;
+  }
+  if (!source || !w || !hh) return { pages };
+  const k = Math.min(1, 1400 / Math.max(w, hh));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * k));
+  canvas.height = Math.max(1, Math.round(hh * k));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; // capas com transparência
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+  if (!blob) return { pages };
+  return { pages, data: await blobToBase64(blob), width: canvas.width, height: canvas.height, preview: URL.createObjectURL(blob) };
+}
+
+/** A ficha da obra antes de enviar. Devolve os dados conferidos, ou null se a pessoa desistiu. */
+function shelfDraftDialog(draft, cover) {
+  const pages = draft.pages || cover.pages || 0;
+  const fmt = FORMAT_NAME[draft.format] || draft.format;
+  return shelfFicha({
+    title: 'Adicionar à minha estante', iconName: 'plus', confirmLabel: 'Enviar para a minha estante', confirmIcon: 'upload',
+    meta: { ...draft.meta, title: draft.meta?.title || draft.name.replace(/\.[^.]+$/, '') },
+    info: [draft.name, fmt, pages ? pages + ' pág.' : '', formatBytes(draft.size)].filter(Boolean).join(' · '),
+    picture: h('div.cover.lifted', cover.preview ? h('img.ready', { src: cover.preview, alt: 'Capa' }) : h('div.ph', h('span', fmt.split(' ')[0]), h('span.t', 'Sem capa'), h('span', ''))),
+    // O aviso de "sem capa" do importador fala de escolher uma imagem, o que aqui não existe
+    notes: (draft.notes || []).filter((n) => !/^Sem capa/i.test(n)),
+  });
+}
+
+/** A ficha (título, tipo, série, número, autor e ano), ao adicionar uma obra ou ao editar uma da estante. */
+function shelfFicha({ title: heading, iconName, confirmLabel, confirmIcon, meta, info, picture, notes = [] }) {
+  const m = { ...meta };
+  let kind = m.kind || 'comic';
+  const input = (value, attrs = {}) => h('input.input', { type: 'text', value: value ?? '', autocomplete: 'off', ...attrs });
+  const title = input(m.title, { maxlength: 300 });
+  const series = input(m.series, { maxlength: 200, placeholder: 'se fizer parte de uma' });
+  const number = input(m.number, { maxlength: 24, placeholder: 'ex.: 12' });
+  const authors = input((m.authors || []).join(', '), { placeholder: 'separados por vírgula' });
+  const year = input(m.year ?? '', { inputmode: 'numeric', maxlength: 4 });
+  const kindSeg = h('div.segmented', Object.entries(KIND_LABEL).map(([k, label]) => h('button' + (kind === k ? '.active' : ''), { type: 'button', onclick: (e) => { kind = k; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget)); } }, label)));
+  const err = h('div.error-text');
+  const field = (label, el, wide) => h('div.field' + (wide ? '.wide' : ''), h('label', label), el);
+  return modal({
+    title: heading, iconName, wide: true, dismissValue: null,
+    body: (close) => {
+      const send = button(confirmLabel, { kind: 'primary', iconName: confirmIcon, onClick: () => {
+        const t = title.value.trim();
+        const y = year.value.trim();
+        if (!t) { err.textContent = 'Dê um título à obra.'; title.focus(); return; }
+        if (y && !(Number(y) >= 1450 && Number(y) <= 2100)) { err.textContent = 'O ano tem quatro números (ex.: 1987). Pode ficar em branco.'; year.focus(); return; }
+        close({ title: t, kind, series: series.value.trim(), number: number.value.trim(), authors: authors.value.split(',').map((x) => x.trim()).filter(Boolean), year: y ? Number(y) : null });
+      } });
+      title.addEventListener('keydown', (e) => { if (e.key === 'Enter') send.click(); });
+      return h('div.col', { style: { gap: '16px' } },
+        h('div.shelf-add',
+          picture,
+          h('div.col', { style: { gap: '14px', minWidth: 0 } },
+            h('div.small.faint.ellipsis', { title: info }, info),
+            h('div.shelf-fields',
+              field('Título', title, true),
+              field('Tipo', kindSeg, true),
+              field('Série', series), field('Número', number),
+              field('Autor', authors), field('Ano', year)),
+            notes.map((n) => h('div.small.muted', n)),
+            err)),
+        h('div.row', { style: { justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' } }, button('Cancelar', { onClick: () => close(null) }), send));
+    },
+    // No celular o foco abriria o teclado por cima do botão de enviar
+    onOpen: () => { if (!onMobile()) setTimeout(() => title.focus(), 40); },
+  });
+}
+
+/**
+ * Aviso do que está acontecendo enquanto uma obra é preparada (receber o arquivo, ler, fazer a
+ * capa, enviar a capa): cobre a tela, para nada parecer parado, e não fecha com um toque fora.
+ */
+function shelfProgress() {
+  const text = h('div', { style: { fontWeight: 600 } });
+  const sub = h('div.small.faint.ellipsis');
+  const bar = h('div.progress.signal.indeterminate', h('div'));
+  const backdrop = h('div.modal-backdrop', h('div.modal', { role: 'alertdialog', 'aria-busy': 'true', 'aria-live': 'polite' },
+    h('div.body', h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)), bar)));
+  return {
+    /** fraction: 0 a 1, ou null quando não dá para saber quanto falta. */
+    show(message, detail = '', fraction = null) {
+      text.textContent = message;
+      sub.textContent = detail;
+      bar.classList.toggle('indeterminate', fraction == null);
+      bar.firstChild.style.width = fraction == null ? '' : `${Math.round(fraction * 100)}%`;
+      if (!backdrop.isConnected) document.body.append(backdrop);
+    },
+    hide() { backdrop.remove(); },
+  };
+}
+
+let addingToShelf = false;
+
+/** Adicionar pelo botão: abre o seletor de arquivos. */
+async function addToShelf() {
+  if (addingToShelf) return;
+  addingToShelf = true;
+  const progress = shelfProgress();
+  // No Android o arquivo escolhido é copiado para o app antes de ser lido: mostra quanto já veio
+  const stop = api.on('shelf:receiving', (p) => progress.show(p.total > 1 ? `Recebendo o arquivo ${p.index + 1} de ${p.total}…` : 'Recebendo o arquivo…', `${p.name} · ${formatBytes(p.size)}`, p.fraction));
+  try {
+    const picked = await api.shelf.pick();
+    if (!picked || picked.canceled) return;
+    if (picked.error) { toast('error', picked.error); return; }
+    for (const e of picked.errors || []) toast('warn', e);
+    await addOffers(picked.files || [], progress);
+  } finally {
+    stop?.();
+    progress.hide();
+    addingToShelf = false;
+  }
+}
+
+/** Adicionar arrastando (só no desktop): arquivos e pastas soltos na tela Minhas obras. */
+async function dropOnShelf(paths) {
+  if (addingToShelf) return;
+  addingToShelf = true;
+  const progress = shelfProgress();
+  try {
+    progress.show('Procurando as obras no que você soltou…', paths.length === 1 ? paths[0] : `${paths.length} itens`);
+    const r = await api.shelf.drop(paths);
+    if (r?.error) { toast('error', r.error); return; }
+    const skipped = r.skipped || [];
+    if (skipped.length) toast('warn', skipped.length === 1 ? `"${skipped[0].name}" ficou de fora: ${skipped[0].reason}.` : `${skipped.length} itens ficaram de fora (não são HQs nem livros que o Alexandria lê).`);
+    if (!(r.files || []).length) { if (!skipped.length) toast('info', 'Nenhuma obra encontrada no que você soltou.'); return; }
+    await addOffers(r.files, progress);
+  } finally {
+    progress.hide();
+    addingToShelf = false;
+  }
+}
+
+/** Um arquivo: a ficha dele. Vários: uma lista para conferir e enviar todos de uma vez. */
+async function addOffers(files, progress) {
+  if (!files.length) return;
+  let sent = 0;
+  if (files.length === 1) {
+    progress.show('Lendo o arquivo…', files[0].name);
+    const draft = await api.shelf.analyze(files[0].token);
+    if (!draft || draft.ok === false) { toast('error', `${files[0].name}: ${draft?.error || 'não foi possível ler o arquivo.'}`); return; }
+    if (draft.error) { toast('error', `${draft.name}: ${draft.error}`); api.shelf.discard(draft.id); return; }
+    progress.show('Preparando a capa…', draft.name);
+    const cover = await shelfCover(draft).catch(() => ({}));
+    progress.hide();
+    const meta = await shelfDraftDialog(draft, cover);
+    if (cover.preview) URL.revokeObjectURL(cover.preview);
+    if (!meta) { api.shelf.discard(draft.id); return; }
+    progress.show(cover.data ? 'Enviando a capa…' : 'Guardando na sua estante…', meta.title);
+    const r = await api.shelf.add(draft.id, { meta, cover: cover.data || null, width: cover.width || 0, height: cover.height || 0, pages: cover.pages || 0 });
+    if (r?.ok) sent++; else { toast('error', `${meta.title}: ${r?.error || 'não foi possível enviar.'}`); api.shelf.discard(draft.id); }
+  } else {
+    // 1. Lê todos (a ficha de cada um vem do próprio arquivo)
+    const drafts = [];
+    const problems = [];
+    for (let i = 0; i < files.length; i++) {
+      progress.show(`Lendo ${i + 1} de ${files.length}…`, files[i].name, i / files.length);
+      const d = await api.shelf.analyze(files[i].token);
+      if (!d || d.ok === false) problems.push(`${files[i].name}: ${d?.error || 'não foi possível ler.'}`);
+      else if (d.error) { problems.push(`${d.name}: ${d.error}`); api.shelf.discard(d.id); } else drafts.push(d);
+    }
+    progress.hide();
+    if (!drafts.length) { toast('error', problems[0] || 'Nenhum arquivo pôde ser lido.'); return; }
+    // 2. A pessoa confere a lista
+    const chosen = await shelfBulkDialog(drafts, problems);
+    const keep = new Set((chosen || []).map((c) => c.draft.id));
+    for (const d of drafts) if (!keep.has(d.id)) api.shelf.discard(d.id);
+    if (!chosen || !chosen.length) return;
+    // 3. Envia um a um: a capa é feita e enviada na hora; o arquivo entra na fila
+    for (let i = 0; i < chosen.length; i++) {
+      const { draft, meta } = chosen[i];
+      progress.show(`Enviando ${i + 1} de ${chosen.length}…`, meta.title, i / chosen.length);
+      const cover = await shelfCover(draft).catch(() => ({}));
+      const r = await api.shelf.add(draft.id, { meta, cover: cover.data || null, width: cover.width || 0, height: cover.height || 0, pages: cover.pages || 0 });
+      if (cover.preview) URL.revokeObjectURL(cover.preview);
+      if (r?.ok) sent++; else { toast('error', `${meta.title}: ${r?.error || 'não foi possível enviar.'}`); api.shelf.discard(draft.id); }
+    }
+  }
+  progress.hide();
+  if (sent) toast('success', sent === 1 ? 'A obra já está na sua estante. O arquivo está subindo: o andamento aparece aqui.' : `${sent} obras já estão na sua estante. Os arquivos estão subindo: o andamento aparece aqui.`);
+}
+
+/** Vários arquivos de uma vez: uma linha por obra, com o essencial da ficha. Devolve [{ draft, meta }] ou null. */
+function shelfBulkDialog(drafts, problems) {
+  const rows = drafts.map((d) => {
+    const m = d.meta || {};
+    const on = h('input.check', { type: 'checkbox', checked: true, title: 'Enviar esta obra' });
+    const title = h('input.input', { type: 'text', value: m.title || d.name.replace(/\.[^.]+$/, ''), maxlength: 300, 'aria-label': 'Título' });
+    const kind = h('select.input', { 'aria-label': 'Tipo' }, Object.entries(KIND_LABEL).map(([k, label]) => h('option', { value: k, selected: (m.kind || 'comic') === k }, label)));
+    const series = h('input.input', { type: 'text', value: m.series || '', maxlength: 200, 'aria-label': 'Série' });
+    const number = h('input.input', { type: 'text', value: m.number || '', maxlength: 24, 'aria-label': 'Número', style: { width: '70px' } });
+    return { d, on, title, kind, series, number };
+  });
+  const count = h('span.small.muted');
+  const err = h('div.error-text');
+  const paint = () => { const n = rows.filter((r) => r.on.checked).length; count.textContent = `${plural(n, 'obra marcada', 'obras marcadas')} de ${rows.length}`; };
+  rows.forEach((r) => r.on.addEventListener('change', paint));
+  paint();
+  return modal({
+    title: `Adicionar ${rows.length} obras à minha estante`, iconName: 'plus', wide: true, dismissValue: null,
+    body: (close) => h('div.col', { style: { gap: '12px' } },
+      h('p.small.muted', 'Confira o título, o tipo e a série de cada uma (os dados vêm do próprio arquivo). Depois de enviadas dá para editar a ficha de cada obra', hasClaude() ? ' e pedir ao Claude para completar o que faltar.' : '.'),
+      problems.length ? h('div.small.error-text', `${plural(problems.length, 'arquivo ficou', 'arquivos ficaram')} de fora: ${problems.slice(0, 3).join(' · ')}${problems.length > 3 ? '…' : ''}`) : null,
+      h('table.data.shelf-bulk',
+        h('thead', h('tr', h('th', ''), h('th', 'Título'), h('th', 'Tipo'), h('th', 'Série'), h('th', 'Nº'), h('th', 'Arquivo'))),
+        h('tbody', rows.map((r) => h('tr', h('td', r.on), h('td', r.title), h('td', r.kind), h('td', r.series), h('td', r.number),
+          h('td.small.faint', { title: r.d.name }, `${(FORMAT_NAME[r.d.format] || r.d.format).split(' ')[0]} · ${formatBytes(r.d.size)}`))))),
+      err,
+      h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } }, count, h('span.spacer'), button('Cancelar', { onClick: () => close(null) }),
+        button('Enviar as marcadas', { kind: 'primary', iconName: 'upload', onClick: () => {
+          const picked = rows.filter((r) => r.on.checked);
+          if (!picked.length) { err.textContent = 'Marque pelo menos uma obra.'; return; }
+          const blank = picked.find((r) => !r.title.value.trim());
+          if (blank) { err.textContent = 'Dê um título a cada obra marcada.'; blank.title.focus(); return; }
+          close(picked.map((r) => ({ draft: r.d, meta: { title: r.title.value.trim(), kind: r.kind.value, series: r.series.value.trim(), number: r.number.value.trim() } })));
+        } }))),
+  });
+}
+
+/** Corrigir a ficha de uma obra que já está na estante. */
+async function editShelfWork(w) {
+  const meta = await shelfFicha({
+    title: 'Editar ficha', iconName: 'edit', confirmLabel: 'Salvar', confirmIcon: 'check', meta: w,
+    info: `${FORMAT_NAME[w.format] || w.format}${w.pages ? ` · ${w.pages} pág.` : ''}${w.file ? ` · ${formatBytes(w.file.size)}` : ''}`,
+    picture: coverEl(w, imageUrl(w.cover), { cls: 'lifted', lazy: false }),
+  });
+  if (!meta) return;
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const before = { title: w.title, kind: w.kind, series: w.series || '', number: w.number || '', authors: w.authors || [], year: w.year ?? null };
+  const patch = Object.fromEntries(Object.entries(meta).filter(([k, v]) => !same(v, before[k])));
+  if (!Object.keys(patch).length) return;
+  const r = await api.shelf.update(w.id, patch, { source: 'manual' });
+  if (r?.error) toast('error', r.error); else toast('success', 'Ficha atualizada.');
+}
+
+// ── Pesquisar os dados com o Claude (só no desktop) ──────────────────────
+
+const hasClaude = () => hasShelf() && !!api.shelf.claude;
+const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
+const showValue = (k, v) => (v == null || v === '' ? '' : Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'sim' : 'não') : k === 'kind' ? KIND_LABEL[v] || String(v) : String(v));
+
+async function loadClaude() {
+  const [st, found] = await Promise.all([api.shelf.claude.state(), api.shelf.claude.find()]);
+  S.claude = { ...(st?.ok ? st : {}), path: found?.path || null, version: found?.version || null };
+  if (S.view.name === 'reading' && S.view.params.tab === 'mine') renderContent({ keepTop: true });
+}
+
+/** Faixa do Claude em Minhas obras: quantas já foram revisadas, o modelo, quantas por vez e os botões. */
+function claudeStrip(works) {
+  if (!hasClaude() || !works.length) return null;
+  if (S.claude === undefined) { S.claude = null; loadClaude(); }
+  if (!S.claude) return null;
+  if (!S.claude.path) {
+    return h('div.row.wrap.review-strip', icon('sparkles'),
+      h('span.small.grow', 'O Claude pode pesquisar na internet os dados das suas obras (autores, editora, ano, sinopse). Para isso, instale o Claude Code neste computador e entre nele uma vez.'),
+      button('Como instalar', { size: 'small', iconName: 'external', onClick: () => api.openExternal('https://docs.claude.com/en/docs/claude-code/setup') }),
+      busyButton('Procurar de novo', { size: 'small', kind: 'ghost', iconName: 'refresh' }, () => loadClaude()));
+  }
+  const done = works.filter((w) => w.claudeReview).length;
+  const left = works.length - done;
+  const batch = S.claude.batch || 10;
+  const pct = (done / Math.max(1, works.length)) * 100;
+  const model = modelSelect({ value: S.claude.model || '', onChange: async (m) => {
+    const r = await api.settings.set({ claudeModel: m });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    S.claude.model = m;
+    return true;
+  } });
+  const size = batchInput({ value: batch, max: S.claude.batchMax || 50, onChange: async (n) => {
+    const r = await api.settings.set({ reviewBatch: n });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    S.claude.batch = n;
+    renderContent({ keepTop: true });
+    return true;
+  } });
+  return [h('div.row.wrap.review-strip',
+    icon('sparkles'),
+    h('span.small', `Revisadas pelo Claude: ${done} de ${works.length}`),
+    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
+    h('span.spacer'),
+    h('span.small.muted', 'Modelo'), model,
+    left ? h('span.small.muted', 'Obras por vez') : null,
+    left ? size : null,
+    left ? busyButton(`Buscar dados (próximas ${Math.min(batch, left)})`, { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runClaudeBatch())
+      : h('span.small.faint', 'Todas já foram revisadas'),
+    button('Escolher obras…', { size: 'small', title: 'Marque as obras que o Claude deve pesquisar (mesmo as já revisadas)', onClick: () => chooseForClaude(works) })),
+  lastReportRow(S.claude.last)];
+}
+
+async function runClaudeBatch(ids = null) {
+  const r = await api.shelf.claude.run(ids ? { ids } : undefined);
+  if (r?.canceled) { toast('info', 'Pesquisa parada. Nada foi gravado.'); return; }
+  if (r?.error) { toast('error', r.error); return; }
+  S.claude = { ...S.claude, ...r };
+  renderContent({ keepTop: true });
+  if (r.empty) { toast('info', 'Não há obras para pesquisar.'); return; }
+  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra pesquisada', 'obras pesquisadas')}.`);
+}
+
+/** Escolher à mão quais obras o Claude pesquisa. */
+async function chooseForClaude(works) {
+  const max = S.claude?.batchMax || 50;
+  const boxes = sortWorks(works, 'title').map((w) => ({ w, box: h('input.check', { type: 'checkbox' }) }));
+  const count = h('span.small.muted');
+  const go = button('Buscar dados das marcadas', { kind: 'primary', iconName: 'sparkles' });
+  const paint = () => { const n = boxes.filter((b) => b.box.checked).length; count.textContent = n > max ? `${n} marcadas: o máximo por vez é ${max}` : plural(n, 'obra marcada', 'obras marcadas'); go.disabled = !n || n > max; };
+  boxes.forEach((b) => b.box.addEventListener('change', paint));
+  const ids = await modal({
+    title: 'Escolher obras para o Claude', iconName: 'sparkles', wide: true, dismissValue: null,
+    body: (close) => {
+      go.addEventListener('click', () => close(boxes.filter((b) => b.box.checked).map((b) => b.w.id)));
+      paint();
+      return h('div.col', { style: { gap: '12px' } },
+        h('div.row.wrap', { style: { gap: '8px' } },
+          button('Marcar as não revisadas', { size: 'small', onClick: () => { let n = 0; boxes.forEach((b) => { b.box.checked = !b.w.claudeReview && n < max; if (b.box.checked) n++; }); paint(); } }),
+          button('Desmarcar todas', { size: 'small', kind: 'ghost', onClick: () => { boxes.forEach((b) => { b.box.checked = false; }); paint(); } }),
+          h('span.spacer'), count),
+        h('div.ledger', boxes.map(({ w, box }) => h('label.check-line', { style: { cursor: 'pointer' } }, box,
+          h('div.grow', { style: { minWidth: 0 } }, h('div.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', bookSub(w) || (FORMAT_NAME[w.format] || w.format))),
+          w.claudeReview ? h('span.badge.ok', 'Revisada') : h('span.badge.outline', 'Não revisada')))),
+        h('div.row', { style: { justifyContent: 'flex-end', gap: '8px' } }, button('Cancelar', { onClick: () => close(null) }), go));
+    },
+  });
+  if (ids && ids.length) await runClaudeBatch(ids);
+}
+
+/** Uma obra: o Claude pesquisa e a pessoa escolhe, campo a campo, o que aproveitar. */
+async function suggestShelfWork(w) {
+  const r = await api.shelf.claude.suggest(w.id);
+  if (r?.canceled) return;
+  if (r?.error) { toast('error', r.error); return; }
+  const rows = (r.rows || []).filter((x) => FIELD_LABEL[x.field] && showValue(x.field, x.next));
+  if (!rows.length) { toast('info', `O Claude não achou nada para mudar nesta ficha (confiança ${r.confidence}).`); return; }
+  const boxes = {};
+  const ok = await modal({
+    title: 'Sugestões do Claude', iconName: 'sparkles', wide: true, dismissValue: false,
+    body: h('div.col', { style: { gap: '10px' } },
+      h('p.small.muted', [r.summary, r.note, `Confiança: ${r.confidence}.`, 'O que você editou à mão não entra aqui.'].filter(Boolean).join(' ')),
+      h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))),
+        h('tbody', rows.map((x) => h('tr', h('td', (boxes[x.field] = h('input.check', { type: 'checkbox', checked: x.checked || (x.fill && r.confidence !== 'baixa') }))), h('td.label', FIELD_LABEL[x.field]), h('td.small.faint', showValue(x.field, x.now) || '—'), h('td.small', showValue(x.field, x.next))))))),
+    actions: [{ label: 'Cancelar', value: false }, { label: 'Usar os marcados', kind: 'primary', value: true }],
+  });
+  if (!ok) return;
+  const patch = Object.fromEntries(rows.filter((x) => boxes[x.field].checked).map((x) => [x.field, x.next]));
+  if (!Object.keys(patch).length) return;
+  const res = await api.shelf.update(w.id, patch, { source: 'claude' });
+  if (res?.error) toast('error', res.error); else toast('success', 'Ficha atualizada com o que o Claude achou.');
+}
+
+/** O Claude trabalhando: cobre a tela, mostra o que ele está fazendo e deixa parar. */
+let claudeCover = null;
+function paintClaudeBusy(b) {
+  if (!b) { claudeCover?.el.remove(); claudeCover = null; return; }
+  if (!claudeCover) {
+    const text = h('div', { style: { fontWeight: 600 } });
+    const sub = h('div.small.faint');
+    const el = h('div.modal-backdrop', h('div.modal', { role: 'alertdialog', 'aria-busy': 'true', 'aria-live': 'polite' },
+      h('div.body', h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)),
+        h('div.progress.signal.indeterminate', h('div')),
+        h('div.row', h('span.small.faint.grow', 'Pode levar alguns minutos. Só os nomes dos arquivos e os dados já conhecidos vão para o Claude.'), button('Parar', { size: 'small', iconName: 'x', onClick: () => api.shelf.claude.stop() })))));
+    claudeCover = { el, text, sub };
+    document.body.append(el);
+  }
+  claudeCover.text.textContent = b.message || 'Pesquisando com o Claude…';
+  claudeCover.sub.textContent = b.detail || '';
+}
+
+async function removeFromShelf(w) {
+  const ok = await confirmDialog({ title: 'Remover da sua estante?', message: `"${displayTitle(w)}" sai da sua estante neste e nos outros aparelhos, e o arquivo é apagado do seu canal no Telegram. O arquivo original que você escolheu não é tocado. Isto não pode ser desfeito.`, confirmLabel: 'Remover', danger: true });
+  if (!ok) return;
+  const r = await api.shelf.remove(w.id);
+  if (r?.error) { toast('error', r.error); return; }
+  toast('success', `"${r.title}" saiu da sua estante.`);
+  if (S.view.name === 'work' && S.view.params.id === w.id) back();
 }
 
 // ── Salas (Downloads, Configurações, Diagnóstico) ────────────────────────
@@ -1127,6 +1608,7 @@ async function boot() {
   let dlList;
   [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
+  if (hasShelf()) { const st = await api.shelf.state(); if (st && st.status) S.shelf = st; }
   await refreshKindle();
   installPasswordPrompt();
   await initUpdates();
@@ -1149,6 +1631,13 @@ async function boot() {
     else refreshTop();
   });
   api.on('catalog:updated', () => toast('info', 'Chegaram novidades no acervo.'));
+  if (hasShelf()) api.on('shelf:state', (st) => {
+    const same = shelfShape(st) === shelfShape(S.shelf);
+    S.shelf = st;
+    if (S.welcomeStep || isViewerOpen()) return;
+    if (same) { paintShelfJobs(); return; }
+    if (['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
+  });
   api.on('dl:item', (i) => {
     S.dl.set(i.id, i);
     if (S.view.name === 'downloads') paintDownload(i);
@@ -1177,8 +1666,18 @@ async function boot() {
     if (e.key === 'Backspace' && S.history.length) back();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); root.querySelector('.top .search input')?.focus(); }
   });
-  document.addEventListener('dragover', (e) => e.preventDefault());
-  document.addEventListener('drop', (e) => e.preventDefault());
+  if (hasClaude()) api.on('shelf:busy', (b) => paintClaudeBusy(b));
+  // Soltar arquivos e pastas: só em Minha estante › Minhas obras, com a estante aberta (desktop)
+  const dropReady = () => canDropOnShelf() && S.view.name === 'reading' && S.view.params.tab === 'mine' && S.shelf.status === 'ready' && !isViewerOpen() && !document.querySelector('.modal-backdrop');
+  document.addEventListener('dragover', (e) => { e.preventDefault(); const ok = dropReady(); if (e.dataTransfer) e.dataTransfer.dropEffect = ok ? 'copy' : 'none'; root.classList.toggle('shelf-dropping', ok); });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) root.classList.remove('shelf-dropping'); });
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    root.classList.remove('shelf-dropping');
+    if (!dropReady()) return;
+    const paths = [...(e.dataTransfer?.files || [])].map((file) => api.filePath(file)).filter(Boolean);
+    if (paths.length) dropOnShelf(paths);
+  });
 
   // Botão "voltar" do Android: fecha o que estiver aberto, volta uma tela ou (false) sai do app
   window.alexandriaBack = () => {
@@ -1189,7 +1688,7 @@ async function boot() {
     return false;
   };
 
-  if (S.info.dev) window.__alexandria = { S, go, read, select, render };
+  if (S.info.dev) window.__alexandria = { S, go, read, select, render, dropOnShelf };
   render();
 }
 

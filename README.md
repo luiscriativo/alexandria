@@ -34,6 +34,9 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Séries** com as edições em ordem natural (nº 2 antes do nº 10), quantas você já leu e "Ler o nº X" para seguir de onde parou. "Baixar a série" leva todas de uma vez.
 - **Página da obra** com capa grande, sinopse, autores e editora clicáveis (viram filtro) e o progresso.
 - **Minha estante**: lendo agora, lidas e próximas da série.
+- **Minhas obras** (dentro de Minha estante): quem lê também pode guardar as **próprias HQs e livros**. "Criar minha estante" cria um canal privado só da pessoa no Telegram; "Adicionar obra" lê o arquivo, monta a ficha e a capa para conferir e envia. As obras aparecem junto do acervo (HQs, Livros, Revistas) e em todo aparelho em que a pessoa entrar com a mesma conta, no computador e no Android. O acervo não muda e ninguém mais vê. A ficha pode ser corrigida depois ("Editar ficha") e a obra, removida.
+  - **No computador**, dá para **arrastar vários arquivos ou pastas** para essa tela (uma pasta só com imagens vira uma HQ): eles entram numa lista para conferir e são enviados de uma vez.
+  - **No computador**, o **Claude Code** pesquisa os dados das obras da estante, como no Admin: uma obra (você escolhe campo a campo o que aproveitar), as que você marcar, ou as próximas N ainda não revisadas. O **modelo** (padrão, Opus, Sonnet ou Haiku) e quantas por vez são escolhidos na própria tela; o que foi editado à mão nunca é trocado.
 - **Baixar** para o computador com nomes legíveis: `Tex nº 012 - O Vale da Morte (1975).cbr`. A tela **Downloads** mostra o que está baixando (com a capa), o que já foi baixado e as cópias guardadas para leitura, com o espaço usado.
 - **Enviar ao Kindle**: EPUBs e livros em PDF vão por email para o seu endereço `@kindle.com`, uma obra ou a série inteira (as que ainda não foram), e a obra fica marcada com a data do envio. Configure uma vez em **Configurações › Kindle** (no Gmail, com uma senha de app; o email precisa estar aprovado na Amazon).
 - **Configurações** numa página só: tema **papel, tinta (escuro) ou automático** escolhido pela amostra, um cartão por tipo de obra (HQs, PDFs e livros) com o jeito de ler, conta e canal, espaço em disco.
@@ -69,7 +72,7 @@ O **Alexandria** é o app para ler: mostra o acervo com capas, séries em ordem 
 - **Dados de dentro do arquivo**: ComicInfo.xml (padrão do ComicRack), metadados do EPUB (inclusive série do Calibre), FB2, MOBI/AZW3 e as informações do PDF. PDF com pouco texto por página é tratado como HQ escaneada.
 - **Nome do arquivo** limpo: `Cavaleiro.de.Prata.n10.[CRG].cbr` vira série *Cavaleiro de Prata*, nº 10 — e entra na série *O Cavaleiro de Prata* se ela já existir no acervo, com a editora das outras edições.
 - **Google Books e Open Library**: "Buscar dados na internet" mostra os resultados com capa; um clique usa os dados (e a capa, se quiser).
-- **Claude Code** pesquisa várias obras de uma vez (Guia dos Quadrinhos, Comic Vine, editoras, catálogos) e preenche o que falta — sem trocar o que você editou à mão, e só completando o que estiver vazio quando não tem certeza.
+- **Claude Code** pesquisa várias obras de uma vez (Guia dos Quadrinhos, Comic Vine, editoras, catálogos) e preenche o que falta — sem trocar o que você editou à mão, e só completando o que estiver vazio quando não tem certeza. No Acervo você escolhe o **modelo** (padrão, Opus, Sonnet ou Haiku) e pede a pesquisa de **uma obra**, das **obras marcadas** ou das **próximas N** ainda não revisadas.
 - **Obras repetidas** (no acervo ou na mesma importação, pelo arquivo, pelo nome, pela série e número ou pelo ISBN): o mesmo arquivo fica de fora; o mesmo formato com outro arquivo abre uma **comparação lado a lado** (tamanho, páginas, capa) para você escolher qual deixar; **outro formato** (a HQ já está em CBR e chega um PDF) entra na obra como mais uma **opção de download** no Alexandria, sem criar outra obra.
 - **Edição em lote** (série, editora, gênero, autores, numeração em sequência) e **capa** a partir do arquivo, de uma imagem do computador ou da busca.
 - **Telegram Premium reconhecido**: o limite por arquivo é de 2 GB, ou **4 GB com Premium**. O Admin lê isso da sua conta (e percebe sozinho se você assinar depois), mostra o limite no rodapé da importação e em Configurações › Telegram, e marca como "grande demais" o que passar dele antes do envio.
@@ -210,6 +213,7 @@ Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (
 
 - **Obras e catálogo:** no seu canal privado do Telegram. Cada obra é uma mensagem com o arquivo e outra com a capa; o catálogo é um `alexandria-catalogo.json.gz` fixado no canal — não apague essa mensagem.
 - **Credenciais e sessão do Telegram:** criptografadas pelo sistema (`safeStorage`) na pasta do app.
+- **Obras da estante pessoal:** num segundo canal privado, criado pelo app na conta de quem lê ("Alexandria · Minha estante"), com um catálogo próprio no mesmo formato. Remover uma obra apaga o arquivo e a capa desse canal; o arquivo original no aparelho nunca é tocado.
 - **Progresso de leitura e cópias para ler:** só no computador de quem lê (HQs e e-books abertos ficam numa pasta do app, com limite de tamanho; PDFs abrem por trechos, sem cópia).
 - **Google Books e Open Library:** recebem só o título, o autor ou o ISBN da obra que você buscar.
 - **Claude Code:** recebe os nomes dos arquivos e os dados já encontrados. Nenhum arquivo sai do computador para o Claude.
@@ -251,7 +255,7 @@ alexandria/
 │   └── renderer/         visual de arquivo (base.css, archive.css, catalog.css, fontes), marcas dos apps, login, diagnóstico, ficha de metadados, peças (capa, código de barras), foliate-js
 ├── admin/src/main/       sessão de importação, imagens/PDF (janela escondida), limpeza do canal
 ├── admin/src/renderer/   acervo, importação, ficha de metadados, fila, séries, configurações
-├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras
+├── reader/src/main/      catálogo com cópia local, progresso, cache de leitura, downloads, abertura das obras (a estante pessoal, comum ao Android, está em shared/main/shelf.js)
 ├── reader/src/renderer/  início, HQs e livros, séries, página da obra, estante, leitor (páginas, PDF e e-books)
 ├── server/src/main/      servidor para ZimaOS/Docker: senha e sessões, guarda do HD (marca), acervo em pastas, importação pela pasta entrada, capas e PDFs sem navegador, leitura (páginas, PDF por trechos, progresso, baixar), Claude (login por código, pesquisa e revisão em lotes), Telegram (conta e canal, envio pelo botão, situação de cada obra, trazer do canal), diagnóstico
 ├── server/src/web/       interface no navegador (primeiro acesso, acervo, importar, pesquisa com o Claude, Telegram, painel do HD, diagnóstico, configurações)

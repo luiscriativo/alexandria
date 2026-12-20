@@ -100,7 +100,7 @@ contextBridge.exposeInMainWorld('api', {
   series: { setInfo: (name, info) => invoke('series:setInfo', name, info) },
   review: {
     state: () => invoke('review:state'),
-    run: () => invoke('review:run'),
+    run: (opts) => invoke('review:run', opts),
     apply: (choices) => invoke('review:apply', choices),
     discard: () => invoke('review:discard'),
   },

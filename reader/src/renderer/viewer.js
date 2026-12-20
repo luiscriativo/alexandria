@@ -198,6 +198,25 @@ async function loadPdfjs(api) {
   return pdfjsPromise;
 }
 
+/** A primeira página de um PDF desenhada (para servir de capa) e quantas páginas ele tem. */
+export async function pdfFirstPage(url, api, maxSide = 1400) {
+  const { lib, base } = await loadPdfjs(api);
+  const task = lib.getDocument({ url, rangeChunkSize: 512 * 1024, disableAutoFetch: true, disableStream: true, cMapUrl: `${base}cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/`, iccUrl: `${base}iccs/`, isEvalSupported: false, enableXfa: false });
+  try {
+    const doc = await task.promise;
+    const page = await doc.getPage(1);
+    const vp1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(3, maxSide / Math.max(vp1.width, vp1.height)) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
+    return { canvas, pages: doc.numPages };
+  } finally {
+    Promise.resolve(task.destroy?.()).catch(() => {});
+  }
+}
+
 async function pdfSource(book, api) {
   const { lib, base } = await loadPdfjs(api);
   const task = lib.getDocument({
