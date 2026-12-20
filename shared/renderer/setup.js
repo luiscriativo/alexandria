@@ -188,10 +188,15 @@ export function installPasswordPrompt() {
 /**
  * Lista para escolher o canal do acervo. Grupos e canais públicos nunca aparecem.
  * - Admin (requireAdmin): só os canais que a conta criou (se não criou nenhum, os que ela pode postar).
- * - Leitor: os canais que a conta criou; quem não criou nenhum (alguém que você adicionou ao
- *   seu canal) vê os canais privados de que participa — e o seu está entre eles.
+ * - Leitor: os canais que a conta criou e os canais privados de que ela participa (o acervo para
+ *   o qual foi convidada está entre eles). O canal da estante pessoal ("Minhas obras") nunca
+ *   aparece: o app cuida dele sozinho e ele não é um acervo. Antes, quem tinha criado qualquer
+ *   canal (a própria estante, por exemplo) via só os seus e não achava o acervo num aparelho novo.
  * O canal já escolhido aparece sempre.
  */
+// O nome do canal da estante pessoal (o mesmo de shared/main/shelf.js)
+const SHELF_TITLE = 'Alexandria · Minha estante';
+
 export function channelPicker({ selectedId, requireAdmin = false, onSelected, autofocus = true }) {
   const list = h('div.channel-list', [1, 2, 3].map(() => h('div.skeleton', { style: { height: '62px' } })));
   const status = h('div');
@@ -211,7 +216,8 @@ export function channelPicker({ selectedId, requireAdmin = false, onSelected, au
     const isSel = (c) => String(c.id) === selected;
     const own = channels.filter((c) => c.isBroadcast && c.isCreator);
     let base = own;
-    if (!own.length) base = requireAdmin ? channels.filter((c) => c.isBroadcast && c.canPost) : channels.filter((c) => c.isBroadcast && c.isPrivate);
+    if (requireAdmin) { if (!own.length) base = channels.filter((c) => c.isBroadcast && c.canPost); }
+    else base = channels.filter((c) => c.isBroadcast && (c.isCreator || c.isPrivate) && !(c.isCreator && c.title === SHELF_TITLE));
     const cur = channels.find(isSel);
     return cur && !base.includes(cur) ? [cur, ...base] : base;
   }
