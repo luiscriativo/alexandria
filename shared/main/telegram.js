@@ -681,6 +681,121 @@ class TelegramService extends EventEmitter {
     await client.deleteMessages(this._requireChannel(), ids.map(Number), { revoke: true });
     ids.forEach((id) => this.messageCache.delete(Number(id)));
   }
+
+  // ── Pedidos de quem lê (requests.js) ─────────────────────────────────────
+  // Quem lê manda um texto no privado de quem administra; o @usuário de quem recebe fica numa
+  // nota (mensagem de texto com uma tag) no canal, que todos os participantes conseguem ler.
+
+  /** A nota mais recente do canal com a tag → { messageId, text } ou null. */
+  async findChannelNote(tag) {
+    const client = this._requireClient();
+    const msgs = await client.getMessages(this._requireChannel(), { search: String(tag), limit: 5 });
+    const m = (msgs || []).find((x) => x && x.className === 'Message' && String(x.message || '').includes(tag));
+    return m ? { messageId: m.id, text: m.message || '' } : null;
+  }
+
+  /** Grava a nota no canal (edita a que já existe, se for desta conta; senão manda outra). */
+  async saveChannelNote(text, messageId = null) {
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    if (messageId) {
+      try { await client.editMessage(channel, { message: Number(messageId), text: String(text), linkPreview: false }); return { messageId: Number(messageId) }; } catch (err) {
+        if (/MESSAGE_NOT_MODIFIED/.test(rawMessage(err))) return { messageId: Number(messageId) };
+        // apagada ou de outra conta: manda uma nova
+      }
+    }
+    const msg = await client.sendMessage(channel, { message: String(text), linkPreview: false, silent: true });
+    return { messageId: msg.id };
+  }
+
+  async _userEntity(username) {
+    const client = this._requireClient();
+    const u = String(username || '').replace(/^@/, '').trim();
+    if (!u) throw userError('Ninguém está configurado para receber os pedidos.', 'NO_RECIPIENT');
+    return client.getEntity(u);
+  }
+
+  /** Manda um texto no privado de @username (quem lê → quem administra). Devolve { messageId }. */
+  async sendPrivateMessage(username, text) {
+    const client = this._requireClient();
+    const entity = await this._userEntity(username);
+    const msg = await client.sendMessage(entity, { message: String(text), linkPreview: false });
+    return { messageId: msg.id };
+  }
+
+  /** Apaga (para os dois lados) uma mensagem que este app mandou no privado. */
+  async deletePrivateMessage(username, messageId) {
+    const client = this._requireClient();
+    const entity = await this._userEntity(username);
+    await client.deleteMessages(entity, [Number(messageId)], { revoke: true });
+  }
+
+  /**
+   * Apaga, para os dois lados da conversa, mensagens de conversas privadas desta conta (os
+   * pedidos que o Admin exclui). Numa conversa privada o número da mensagem já é único na conta,
+   * então não é preciso dizer de qual conversa ela é. messages: [{ messageId }]
+   */
+  async deleteRequestMessages(messages) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const ids = [...new Set((messages || []).map((m) => Number(m.messageId)).filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 100) {
+      await client.invoke(new Api.messages.DeleteMessages({ id: ids.slice(i, i + 100), revoke: true }));
+    }
+  }
+
+  /**
+   * Quais destas mensagens que este app mandou no privado de @username ainda existem (as que
+   * sumiram foram excluídas por quem administra). → Set de números de mensagem
+   */
+  async privateMessagesExist(username, ids) {
+    const client = this._requireClient();
+    const entity = await this._userEntity(username);
+    const wanted = [...new Set((ids || []).map(Number).filter(Boolean))];
+    const out = new Set();
+    for (let i = 0; i < wanted.length; i += 100) {
+      const part = wanted.slice(i, i + 100);
+      const msgs = await client.getMessages(entity, { ids: part });
+      part.forEach((id, k) => { if (msgs[k] && msgs[k].className === 'Message') out.add(id); });
+    }
+    return out;
+  }
+
+  /**
+   * Mensagens com a tag em todas as conversas privadas desta conta (os pedidos chegam no
+   * privado de quem administra). Mais novas primeiro.
+   * → [{ messageId, chatId, date (ms), text, from: { id, name, username } }]
+   */
+  async searchRequests(tag, { limit = 500 } = {}) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const out = [];
+    const users = new Map();
+    let offsetRate = 0;
+    let offsetId = 0;
+    let offsetPeer = new Api.InputPeerEmpty();
+    for (let page = 0; page < 10 && out.length < limit; page++) {
+      const r = await client.invoke(new Api.messages.SearchGlobal({ q: tag, filter: new Api.InputMessagesFilterEmpty(), minDate: 0, maxDate: 0, offsetRate, offsetPeer, offsetId, limit: 100 }));
+      for (const u of r.users || []) users.set(String(u.id), u);
+      const msgs = (r.messages || []).filter((m) => m.className === 'Message');
+      for (const m of msgs) {
+        if (!(m.peerId instanceof Api.PeerUser)) continue; // grupos e canais não contam
+        const peer = String(m.peerId.userId);
+        const u = users.get(peer);
+        const from = m.out
+          ? { id: String(this.status.user?.id || 'me'), name: this.status.user?.name || 'Você', username: this.status.user?.username || '' }
+          : { id: peer, name: [u?.firstName, u?.lastName].filter(Boolean).join(' ') || u?.username || `Usuário ${peer}`, username: u?.username || '' };
+        out.push({ messageId: m.id, chatId: peer, date: Number(m.date) * 1000, text: m.message || '', from });
+      }
+      // messages.Messages = veio tudo; MessagesSlice com nextRate = há mais páginas
+      if (!msgs.length || !(r instanceof Api.messages.MessagesSlice) || r.nextRate == null) break;
+      const last = msgs[msgs.length - 1];
+      offsetRate = r.nextRate;
+      offsetId = last.id;
+      try { offsetPeer = await client.getInputEntity(last.peerId); } catch { break; }
+    }
+    return out.sort((a, b) => b.date - a.date);
+  }
 }
 
 module.exports = { TelegramService, CATALOG_FILENAME };

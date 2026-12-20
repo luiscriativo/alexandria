@@ -32,6 +32,7 @@ const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
 const { OfflineShelf } = require('./shared/offline');
+const { RequestsClient } = require('./shared/requests-client');
 
 const GB = 1024 ** 3;
 const DEVICE = 'Este aparelho';
@@ -151,7 +152,13 @@ class AndroidCore extends EventEmitter {
     ] });
     this.offline.on('state', (st) => this.send('offline:state', st));
 
-    this.catalog.on('state', (st) => this.send('catalog:state', st));
+    // Pedidos de obras a quem administra o acervo
+    this.requests = new RequestsClient({ dir: this.dataDir, telegram: this.telegram, getChannelId: () => this.settings.get('channelId'), getWorks: () => this.catalog.state.catalog?.works || [] });
+    this.requests.on('state', (st) => this.send('requests:state', st));
+    this.requests.on('arrived', (list) => this.send('requests:arrived', list));
+    this.requests.on('removed', (list) => this.send('requests:removed', list));
+
+    this.catalog.on('state', (st) => { this.send('catalog:state', st); this.requests.onCatalog(st); });
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
     this.cache.on('fetch', (p) => this.send('book:fetch', p));
     this.opener.on('pages', (p) => this.send('book:pages', p));
@@ -539,7 +546,7 @@ class AndroidCore extends EventEmitter {
     }));
     this.handle('library:clear', () => { this.opener.closeAll(); this.shelf.opener.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
     this.handle('library:remove', (workId) => { const mine = this.shelf.getWork(workId); const w = mine || workById(workId); if (w) (mine ? this.shelf.cache : this.cache).remove(w); return { ok: true }; });
-    for (const [channel, fn] of Object.entries({ ...this.shelf.handlers(), ...this.offline.handlers() })) this.handle(channel, fn);
+    for (const [channel, fn] of Object.entries({ ...this.shelf.handlers(), ...this.offline.handlers(), ...this.requests.handlers() })) this.handle(channel, fn);
   }
 
   // ── Arquivos recebidos da tela (estante pessoal) ─────────────────────────

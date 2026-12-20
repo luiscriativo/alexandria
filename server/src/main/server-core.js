@@ -26,6 +26,7 @@ const { LibraryStore } = require('./library-store');
 const { Inbox } = require('./inbox');
 const { Imaging } = require('./imaging');
 const { Reading } = require('./reading');
+const { ReaderRequests } = require('./requests');
 const { ClaudeService } = require('./claude-service');
 const { Research } = require('./research');
 const { CoverPicks } = require('./cover-picks');
@@ -92,6 +93,12 @@ class ServerCore extends EventEmitter {
     this.inbox.on('linked', (w) => this.sync.linked(w));
     this.reading.remoteWorks = () => this.sync.remoteOnly();
     this.reading.remoteSeries = () => this.channel.catalog.catalog?.series || [];
+    // Pedidos de obras feitos no visualizador (ficam na pasta pedidos/ da biblioteca; o Admin de desktop lê de lá)
+    this.requests = new ReaderRequests({
+      libraryDir: this.libraryDir, isReady: () => this.library.current().state === 'ok',
+      getWorks: () => this.reading.catalogState({ remote: false }).catalog?.works || [],
+      googleKey: () => this.settings.get('googleBooksKey') || '',
+    });
     this.channel.on('status', (st) => this.send('tg:status', st));
     this.channel.on('qr', (q) => this.send('tg:qr', q));
     this.channel.on('password-needed', (p) => this.send('tg:password-needed', p));
@@ -179,7 +186,7 @@ class ServerCore extends EventEmitter {
   async invoke(channel, args = [], who = null) {
     const fn = this.handlers.get(channel);
     if (!fn) return { ok: false, error: 'Esta função não existe nesta versão do servidor.', code: 'UNKNOWN_CHANNEL' };
-    try { return await fn.apply({ userId: who?.userId || null }, Array.isArray(args) ? args : []); } catch (err) {
+    try { return await fn.apply({ userId: who?.userId || null, userName: who?.userName || '' }, Array.isArray(args) ? args : []); } catch (err) {
       if (isCancel(err)) return { ok: false, canceled: true };
       return { ok: false, error: friendlyError(err), code: err?.code };
     }
@@ -311,6 +318,14 @@ class ServerCore extends EventEmitter {
     this.handle('reader:book:open', async (id) => ({ ok: true, book: await reading.open(id) }));
     this.handle('reader:book:close', (key) => { reading.close(key); return { ok: true }; });
     this.handle('reader:book:assets', () => reading.assets());
+    // Pedidos de obras: de quem está com a sessão (um usuário do visualizador ou o administrador)
+    const requests = this.requests;
+    const asker = (ctx) => (ctx.userId ? { id: ctx.userId, name: ctx.userName } : undefined);
+    this.handle('reader:requests:info', function () { return requests.state(asker(this)); });
+    this.handle('reader:requests:search', (q) => requests.find(q));
+    this.handle('reader:requests:send', function (pick) { return requests.send(pick, asker(this)); });
+    this.handle('reader:requests:cancel', function (key) { return requests.cancel(key, asker(this)); });
+    this.handle('reader:requests:notified', function (keys) { return requests.markNotified(keys, asker(this)); });
 
     // Visualizar um arquivo a partir de Gerenciar, só para conferir se abre (ler/ver.html): uma obra do
     // acervo (o principal ou outro formato) ou um arquivo da entrada. Não guarda progresso de leitura.

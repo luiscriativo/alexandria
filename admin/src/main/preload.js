@@ -12,6 +12,7 @@ const ALLOWED_EVENTS = new Set([
   'book:fetch', 'book:pages', // janela de visualização (a mesma tela de leitura do Alexandria)
   'check:state', // varredura do acervo
   'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', 'dl:zima', // Buscar livros e Downloads
+  'requests:summary', 'requests:show', // Pedidos de quem lê
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -113,6 +114,14 @@ contextBridge.exposeInMainWorld('api', {
     retryAll: () => invoke('queue:retryAll'),
     remove: (id) => invoke('queue:remove', id),
     clearFinished: () => invoke('queue:clearFinished'),
+  },
+  // Pedidos de obras de quem lê (Telegram e Zima)
+  requests: {
+    list: (opts) => invoke('requests:list', opts),
+    setEnabled: (on) => invoke('requests:setEnabled', on),
+    remove: (key) => invoke('requests:delete', key),
+    cover: (key) => invoke('requests:cover', key),
+    addFile: (key, target) => invoke('requests:addFile', key, target),
   },
   // Buscar livros e Downloads (Prowlarr, sites e Transmission)
   dl: {

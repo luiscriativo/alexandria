@@ -84,6 +84,13 @@ if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEven
 
 // ── Avisos do servidor ───────────────────────────────────────────────────
 
+/** Os pedidos de quem está com a sessão: avisa as telas e conta o que o administrador excluiu. */
+async function refreshRequests() {
+  const st = await invoke('reader:requests:info');
+  if (st && st.ok) { emit('requests:state', st); if (st.removed?.length) emit('requests:removed', st.removed); }
+  return st;
+}
+
 let catalogTimer = null;
 /** O acervo mudou no cadastro: busca de novo (uma vez só, mesmo que cheguem vários avisos seguidos). */
 function catalogChanged(notify) {
@@ -91,6 +98,8 @@ function catalogChanged(notify) {
   catalogTimer = setTimeout(async () => {
     const st = await invoke('reader:catalog');
     if (st && st.status) { emit('catalog:state', st); if (notify) emit('catalog:updated', null); }
+    // Obra nova no acervo pode ser a que alguém pediu
+    refreshRequests();
   }, 400);
 }
 
@@ -148,7 +157,7 @@ window.api = {
     isFullScreen: async () => !!document.fullscreenElement,
   },
   update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, install: fine },
-  catalog: { get: () => invoke('reader:catalog'), refresh: async () => { const st = await invoke('reader:catalog'); if (st && st.status) emit('catalog:state', st); return st; } },
+  catalog: { get: () => invoke('reader:catalog'), refresh: async () => { const st = await invoke('reader:catalog'); if (st && st.status) emit('catalog:state', st); refreshRequests(); return st; } },
   progress: {
     all: () => invoke('reader:progress:all'),
     update: (workId, pos) => invoke('reader:progress:update', workId, pos),
@@ -159,6 +168,14 @@ window.api = {
     close: (key) => invoke('reader:book:close', key),
     cancel: fine,
     assets: () => invoke('reader:book:assets'),
+  },
+  // Pedidos de obras a quem administra (ficam na biblioteca; o Admin de desktop atende)
+  requests: {
+    info: () => refreshRequests(),
+    search: (q) => invoke('reader:requests:search', q),
+    send: (pick) => invoke('reader:requests:send', pick),
+    cancel: (key) => invoke('reader:requests:cancel', key),
+    notified: (keys) => invoke('reader:requests:notified', keys),
   },
   // Sem cópias para ler (o arquivo já está no servidor), sem fila de downloads e sem Kindle
   // Trazer para o HD uma obra que só está no canal do Telegram

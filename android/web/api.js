@@ -220,6 +220,14 @@ window.api = {
   },
   // Estante pessoal: as mesmas chamadas do desktop; só escolher os arquivos é diferente (o
   // Android entrega o arquivo à tela, que o repassa para a parte principal)
+  // Pedidos de obras a quem administra o acervo
+  requests: {
+    info: () => invoke('requests:info'),
+    search: (q) => invoke('requests:search', q),
+    send: (pick) => invoke('requests:send', pick),
+    cancel: (key) => invoke('requests:cancel', key),
+    notified: (keys) => invoke('requests:notified', keys),
+  },
   shelf: {
     state: () => invoke('shelf:state'),
     open: () => invoke('shelf:open'),

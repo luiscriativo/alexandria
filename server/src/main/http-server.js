@@ -38,7 +38,8 @@ const CSP = "default-src 'self'; img-src 'self' data: blob: https:; font-src 'se
 const CSP_READER = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 
 /** O que um usuário do visualizador pode pedir: só o que as telas de leitura usam. */
-const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:all', 'reader:progress:update', 'reader:progress:finished', 'reader:book:open', 'reader:book:close', 'reader:book:assets']);
+const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:all', 'reader:progress:update', 'reader:progress:finished', 'reader:book:open', 'reader:book:close', 'reader:book:assets',
+  'reader:requests:info', 'reader:requests:search', 'reader:requests:send', 'reader:requests:cancel', 'reader:requests:notified']);
 /** Os avisos que chegam a um usuário do visualizador (o resto é do Gerenciar). */
 const READER_EVENTS = new Set(['work:saved', 'work:removed', 'catalog:reload', 'library:status', 'book:pages']);
 const ADMIN_ONLY = { ok: false, error: 'Só o administrador da biblioteca pode fazer isto.', code: 'FORBIDDEN' };
@@ -201,7 +202,7 @@ class WebServer {
       let channel;
       try { channel = decodeURIComponent(p.slice('/api/rpc/'.length)); } catch { return this._json(res, 400, { ok: false, error: 'Pedido inválido.' }); }
       if (!admin && !READER_CHANNELS.has(channel)) return this._json(res, 403, ADMIN_ONLY);
-      return this._json(res, 200, await this.core.invoke(channel, body.args, { userId: admin ? null : who.userId }));
+      return this._json(res, 200, await this.core.invoke(channel, body.args, { userId: admin ? null : who.userId, userName: admin ? '' : who.name }));
     }
     return this._json(res, 404, { ok: false, error: 'Endereço desconhecido.' });
   }
@@ -238,6 +239,7 @@ class WebServer {
       if (action === 'user-remove') {
         this.auth.removeUser(body.id);
         this.core.reading.forgetUser(body.id);
+        this.core.requests.forgetUser(body.id);
         this.log('usuário do visualizador removido');
         return this._json(res, 200, { ok: true, users: this.auth.users() });
       }

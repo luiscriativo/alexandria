@@ -369,8 +369,23 @@ function merge(meta, sources, data, source, { override = false, onlyEmpty = fals
 
 const UA = 'Alexandria-Admin/0.1 (+https://github.com/luiscriativo/alexandria)';
 
+/**
+ * Um sinal que cancela quando qualquer um dos sinais cancelar. O Node do Android (18) ainda não
+ * tem AbortSignal.any.
+ */
+function anySignal(signals) {
+  const list = signals.filter(Boolean);
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(list);
+  const ac = new AbortController();
+  for (const s of list) {
+    if (s.aborted) { ac.abort(s.reason); break; }
+    s.addEventListener('abort', () => ac.abort(s.reason), { once: true });
+  }
+  return ac.signal;
+}
+
 async function getJson(url, signal, fetchImpl = fetch) {
-  const res = await fetchImpl(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.any([AbortSignal.timeout(15000), ...(signal ? [signal] : [])]) });
+  const res = await fetchImpl(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: anySignal([AbortSignal.timeout(15000), signal]) });
   if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
   return res.json();
 }
@@ -483,6 +498,7 @@ async function testGoogle(googleKey = '', { fetchImpl = fetch } = {}) {
 }
 
 module.exports = {
+  anySignal,
   titleCase, fixCase, plainText, decodeEntities, splitNames, cleanIsbn, yearOf,
   parseFileName, parseComicInfo, opfPathFromContainer, parseOpf, opfStructure, imageRefs, parseFb2, parseMobi, fromPdfInfo,
   FIELDS, merge, fromGoogle, fromOpenLibrary, lookup, testGoogle, googleJson,

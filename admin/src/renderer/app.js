@@ -12,6 +12,7 @@ import { importView, draftInspector, onImportState, setImportRepaint, addPaths, 
 import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
 import { downloadsView, dlCounts } from './downloads-view.js';
+import { requestsView, requestsCount, setRequestsRepaint, onRequestsSummary } from './requests-view.js';
 import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
 import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
@@ -33,7 +34,7 @@ setNavigate(async (name, params = {}) => {
   return true;
 });
 
-const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar', downloads: 'Downloads', settings: 'Configurações', diagnostics: 'Diagnóstico' };
+const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar', downloads: 'Downloads', requests: 'Pedidos', settings: 'Configurações', diagnostics: 'Diagnóstico' };
 /** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
 const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'series' ? seriesPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
 // A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
@@ -79,6 +80,7 @@ function rail() {
     h('span.rail-sep'),
     item('search', 'Buscar livros, revistas e HQs (Amigos Share, BJ-Share, CapybaraBR)', 'search'),
     item('downloads', 'Downloads', 'download', dl.active || dl.attention, !dl.active && dl.attention),
+    item('requests', 'Pedidos de quem lê', 'inbox', requestsCount()),
     h('span.spacer'),
     h('button.r', { title: `${label}${st.revision ? ` · revisão ${st.revision}` : ''}`, onclick: () => go('diagnostics') }, h(`span.led.${led}`)),
     item('diagnostics', 'Diagnóstico', 'stethoscope'),
@@ -166,7 +168,7 @@ function renderContent({ keepTop = false } = {}) {
   const top = scroll.scrollTop;
   const pool = coverPool(scroll);
   codes = cachedFor(S.catalog, 'codes', () => catalogCodes(works()));
-  const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, search: searchView, downloads: downloadsView, settings: settingsView, diagnostics: diagView };
+  const views = { library: libraryView, import: importView, queue: queueView, series: seriesView, search: searchView, downloads: downloadsView, requests: requestsView, settings: settingsView, diagnostics: diagView };
   current = (views[S.view.name] || libraryView)();
   clear(root.querySelector('.a-top'),
     h('b.a-title', TITLES[S.view.name] || ''), ...(current.chips || []),
@@ -218,6 +220,7 @@ function renderPanel({ force = false } = {}) {
 }
 
 // A busca redesenha a tela a cada resposta das fontes: quem está digitando no campo continua nele
+setRequestsRepaint(({ keepTop = false } = {}) => { if (S.view.name === 'requests') renderContent({ keepTop }); });
 setSearchRepaint(({ keepTop = false, panel = false } = {}) => {
   if (S.view.name !== 'search') { refreshRail(); return; }
   if (panel) { renderPanel({ force: true }); return; }
@@ -972,6 +975,9 @@ async function boot() {
   api.on('dl:reset', (items) => { S.downloads = items || []; dlChanged(); });
   api.on('dl:status', (st) => { const before = S.dlStatus; S.dlStatus = st; if (S.view.name === 'downloads') { if (JSON.stringify(before?.configured) !== JSON.stringify(st.configured)) renderContent(); else current?.refreshDownloads?.(); } });
   api.on('dl:show', () => go('downloads'));
+  api.on('requests:show', () => go('requests'));
+  api.on('requests:summary', (s) => { onRequestsSummary(s); refreshRail(); });
+  api.requests.list({}).then((st) => { if (st?.ok) { Object.assign(S.requests, { enabled: st.enabled, summary: st.summary }); refreshRail(); } });
   api.on('dl:zima', (z) => { S.dlZima = z; if (S.view.name === 'downloads') current?.refreshDownloads?.(); else if (S.view.name === 'search') renderContent({ keepTop: true }); });
   api.on('import:state', (st) => onImportState(st));
   api.on('import:progress', (p) => {

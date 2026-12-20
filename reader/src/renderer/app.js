@@ -7,6 +7,7 @@ import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
 import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
 import { readerMark } from './shared/logos.js';
+import { REQUEST_KIND_LABEL } from './shared/requests.js';
 import {
   KIND_LABEL, KIND_PLURAL, normalize, numberLabel, displayTitle, subtitleOf, catalogStats, catalogCodes, seriesList, findSeries, seriesNeighbor,
   searchWorks, categories, tagsOf, publishers, people, languages, decades, filterWorks, sortWorks, readingState, continueReading, nextUp,
@@ -30,6 +31,7 @@ const S = {
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
   shelf: { status: 'off', error: null, works: [], jobs: [] },
+  requests: { enabled: false, to: '', list: [] }, // pedidos de obras a quem cuida do acervo
   offline: { items: [], queue: [], bytes: 0 }, // obras baixadas para ler sem internet (Android) // estante pessoal: as obras que a própria pessoa adicionou
   welcomeStep: null,
 };
@@ -403,6 +405,7 @@ function homeView() {
       h('div.progress.signal', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } }))));
   return h('div.page.home',
     top,
+    requestsHome(),
     others.length ? section('Também em andamento', h('div.minis', others.map(mini)), viewAll('Minha estante', () => go('reading'))) : null,
     up.length && (first || up.length > 1) ? section('Próximas da série', h('div.shelf', (first ? up : up.slice(1)).map(({ work: w }) => bookCard(w)))) : null,
     section('Adicionados recentemente', h('div.shelf', recent.map((w) => bookCard(w))), viewAll('Ver o acervo', () => { S.filters.kind = ''; go('library', {}); })),
@@ -467,6 +470,7 @@ function renderLibraryResults() {
   const everywhere = S.query && kind ? button('Buscar no acervo inteiro', { size: 'small', iconName: 'search', onClick: () => { S.filters.kind = ''; go('library', { kind: '' }); } }) : null;
   if (!list.length) {
     clear(host, emptyState('search', 'Nada encontrado', S.query ? `Nenhuma obra com "${S.query}"${kind ? ` em ${KIND_PLURAL[kind]}` : ''}${active ? ' nesses filtros' : ''}.` : 'Nenhuma obra com esses filtros.', everywhere,
+      hasRequests() && S.query ? button(`Pedir "${S.query.length > 40 ? `${S.query.slice(0, 40)}…` : S.query}"`, { kind: 'primary', iconName: 'plus', onClick: () => requestDialog(S.query) }) : null,
       button('Limpar busca e filtros', { onClick: () => { S.query = ''; S.filters = { ...S.filters, category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); } })));
     return;
   }
@@ -697,12 +701,178 @@ function readingView() {
   const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
   if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
   if (hasOffline()) { lists.device = (S.offline.items || []).filter((i) => workById(i.workId)); labels.device = 'No aparelho'; }
+  if (hasRequests()) { lists.requests = openRequests(); labels.requests = 'Pedidos'; }
   const list = lists[tab] || [];
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    tab === 'mine' ? shelfPanel() : tab === 'device' ? offlinePanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+    tab === 'mine' ? shelfPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
+}
+
+// ── Pedidos: pedir a quem cuida do acervo uma obra que não está nele ──────
+// No desktop e no Android o pedido vai por mensagem do Telegram; no servidor, fica na biblioteca.
+// As telas são as mesmas: procurar, escolher, acompanhar em Minha estante › Pedidos.
+
+const hasRequests = () => !!api.requests && !!S.requests.enabled;
+const openRequests = () => (S.requests.list || []).filter((r) => !r.arrived);
+
+function requestThumb(r) {
+  return h('div.dl-cover', r.thumb ? h('img', { src: r.thumb, alt: '', style: { width: '42px', display: 'block' } }) : icon(r.kind === 'comic' ? 'comic' : r.kind === 'magazine' ? 'newspaper' : 'book'));
+}
+
+function requestRow(r) {
+  const w = r.arrived ? workById(r.arrived.workId) : null;
+  return h('div.dl-row',
+    requestThumb(r),
+    h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
+      h('div.row', h('div.dl-title.ellipsis.grow', r.title), h('span.badge.' + (r.arrived ? 'ok' : 'signal'), r.arrived ? 'Chegou' : 'Pedido')),
+      h('div.small.faint.ellipsis', [r.author, REQUEST_KIND_LABEL[r.kind], r.year, 'pedido ' + relativeTime(r.at)].filter(Boolean).join(' · '))),
+    h('div.row', { style: { gap: '4px' } },
+      w ? button('Abrir', { size: 'small', kind: 'primary', iconName: 'book-open', onClick: () => go('work', { id: w.id }) }) : null,
+      busyButton('', { kind: 'ghost', size: 'small', iconName: 'x', title: r.arrived ? 'Tirar da lista' : 'Cancelar o pedido' }, async () => {
+        if (!r.arrived && !(await confirmDialog({ title: 'Cancelar o pedido?', message: '"' + r.title + '" sai dos seus pedidos e quem cuida do acervo deixa de vê-lo.', confirmLabel: 'Cancelar o pedido', cancelLabel: 'Voltar', danger: true }))) return;
+        const st = await api.requests.cancel(r.key);
+        if (!st?.ok) { toast('error', st?.error || 'Não foi possível cancelar o pedido.'); return; }
+        applyRequests(st);
+      })));
+}
+
+/**
+ * A ilustração da chamada dos pedidos: uma prateleira com um lugar vago (o livro que falta) e o
+ * balão da marca do Alexandria em cima dele. Traço e cores do tema, como a marca do app.
+ */
+function requestArt() {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('viewBox', '0 0 200 124');
+  el.setAttribute('class', 'ask-art');
+  el.setAttribute('aria-hidden', 'true');
+  const ink = 'var(--text)';
+  const paper = 'var(--surface)';
+  const soft = 'var(--surface-2)';
+  const line = 'var(--text-3)';
+  const sig = 'var(--signal)';
+  el.innerHTML = [
+    // prateleira
+    '<path d="M4 113h192" stroke="' + ink + '" stroke-width="2.4" stroke-linecap="round"/>',
+    '<path d="M14 113v7M186 113v7" stroke="' + line + '" stroke-width="2" stroke-linecap="round"/>',
+    // lombadas à esquerda
+    '<rect x="14" y="40" width="24" height="72" rx="2" fill="' + soft + '" stroke="' + ink + '" stroke-width="2"/>',
+    '<path d="M14 52h24M14 58h24" stroke="' + ink + '" stroke-width="2"/><rect x="20" y="82" width="12" height="16" rx="1" fill="none" stroke="' + line + '" stroke-width="1.6"/>',
+    '<rect x="40" y="54" width="17" height="58" rx="2" fill="' + paper + '" stroke="' + ink + '" stroke-width="2"/><path d="M40 64h17" stroke="' + ink + '" stroke-width="2"/>',
+    '<rect x="59" y="30" width="27" height="82" rx="2" fill="' + ink + '"/>',
+    '<path d="M59 42h27M59 48h27" stroke="' + paper + '" stroke-width="2"/><circle cx="72.5" cy="80" r="6" fill="none" stroke="' + paper + '" stroke-width="2"/>',
+    // o lugar vago: o livro que falta
+    '<rect x="91" y="42" width="26" height="70" rx="2" fill="var(--signal-soft)" stroke="' + sig + '" stroke-width="2" stroke-dasharray="5 4"/>',
+    // balão da marca, com o sinal de mais
+    '<path d="M92 4h24a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-7l-5 6v-6h-12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="' + sig + '"/>',
+    '<path d="M104 9.5v11M98.5 15h11" stroke="' + paper + '" stroke-width="2.4" stroke-linecap="round"/>',
+    // lombadas à direita
+    '<rect x="122" y="48" width="20" height="64" rx="2" fill="' + paper + '" stroke="' + ink + '" stroke-width="2"/><path d="M122 60h20M122 100h20" stroke="' + ink + '" stroke-width="2"/>',
+    '<rect x="144" y="36" width="24" height="76" rx="2" fill="' + soft + '" stroke="' + ink + '" stroke-width="2"/><path d="M144 48h24" stroke="' + ink + '" stroke-width="2"/><path d="M150 62h12M150 68h8" stroke="' + line + '" stroke-width="1.6" stroke-linecap="round"/>',
+    '<rect x="170" y="60" width="16" height="52" rx="2" fill="' + ink + '"/><path d="M170 70h16" stroke="' + paper + '" stroke-width="2"/>',
+  ].join('');
+  return el;
+}
+
+/**
+ * A chamada do Início: a ilustração, o convite para pedir e, quando houver, os últimos pedidos
+ * ao lado (em telas largas).
+ */
+function requestsHome() {
+  if (!hasRequests()) return null;
+  const list = [...(S.requests.list || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
+  const line = (r) => {
+    const w = r.arrived ? workById(r.arrived.workId) : null;
+    return h('button.ask-item', { type: 'button', title: w ? 'Abrir a obra' : 'Ver os pedidos', onclick: () => (w ? go('work', { id: w.id }) : go('reading', { tab: 'requests' })) },
+      h('span.badge.' + (r.arrived ? 'ok' : 'signal'), r.arrived ? 'Chegou' : 'Pedido'), h('span.ellipsis', r.title));
+  };
+  return h('section.ask',
+    requestArt(),
+    h('div.ask-body',
+      h('div.eyebrow', 'Pedidos'),
+      h('div.ask-title', 'Não achou o que queria ler?'),
+      h('div.ask-sub', 'Peça um livro, uma HQ ou uma revista a quem cuida do acervo. Quando a obra chegar, você é avisado aqui.')),
+    // Em telas largas os botões ficam ao lado do texto; nas estreitas, embaixo dele (styles.css)
+    h('div.ask-actions',
+      button('Pedir uma obra', { kind: 'primary', iconName: 'plus', onClick: () => requestDialog() }),
+      list.length ? button('Ver pedidos (' + list.length + ')', { iconName: 'inbox', onClick: () => go('reading', { tab: 'requests' }) }) : null),
+    list.length ? h('div.ask-list', h('div.label', 'Seus pedidos'), list.slice(0, 3).map(line)) : null);
+}
+
+/** Minha estante › Pedidos. */
+function requestsPanel() {
+  const list = [...(S.requests.list || [])].sort((a, b) => (b.at || 0) - (a.at || 0));
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.shelf-bar',
+      h('p.muted', 'Peça um livro, uma HQ ou uma revista que não está no acervo. O pedido vai para quem cuida dele; quando a obra chegar, você é avisado aqui.'),
+      button('Pedir uma obra', { kind: 'primary', iconName: 'plus', onClick: () => requestDialog() })),
+    list.length ? h('div.dl-list', list.map(requestRow)) : h('div.empty-line', icon('inbox'), 'Nenhum pedido ainda.'));
+}
+
+/** Procurar e pedir: a pessoa digita, escolhe um resultado (ou pede pelo texto que digitou). */
+function requestDialog(query = '') {
+  const tabKind = { comic: 'comic', magazine: 'magazine' }[S.view.params?.kind ?? S.filters.kind] || 'book';
+  let kind = tabKind;
+  let seq = 0;
+  let timer = null;
+  return modal({
+    title: 'Pedir uma obra', iconName: 'plus', wide: true,
+    body: (close) => {
+      const input = h('input.input', { type: 'search', placeholder: 'Título ou autor', value: query, maxLength: 120, autocomplete: 'off', spellcheck: false });
+      const results = h('div.col', { style: { gap: '0' } });
+      const kinds = h('div.segmented', { style: { alignSelf: 'flex-start' } }, Object.entries(REQUEST_KIND_LABEL).map(([k, label]) => h('button' + (k === kind ? '.active' : ''), { type: 'button', onclick: (e) => { kind = k; [...e.currentTarget.parentNode.children].forEach((b) => b.classList.toggle('active', b === e.currentTarget)); } }, label)));
+      const ask = async (pick, btn) => {
+        const st = await api.requests.send({ ...pick, kind });
+        if (!st?.ok) {
+          if (st?.code === 'EXISTS' && st.workId && workById(st.workId)) { close(null); toast('info', st.error, { action: { label: 'Abrir', run: () => go('work', { id: st.workId }) } }); return; }
+          toast('error', st?.error || 'Não foi possível mandar o pedido.');
+          return;
+        }
+        applyRequests(st);
+        close(null);
+        toast('success', 'Pedido enviado: "' + pick.title + '".', { action: { label: 'Ver pedidos', run: () => go('reading', { tab: 'requests' }) } });
+      };
+      const row = (r) => h('div.dl-row', requestThumb({ ...r, kind }),
+        h('div.grow.col', { style: { gap: '3px', minWidth: 0 } }, h('div.dl-title.ellipsis', r.title), h('div.small.faint.ellipsis', [r.author, r.year].filter(Boolean).join(' · ') || 'Sem autor informado')),
+        busyButton('Pedir', { size: 'small', kind: 'primary', busyLabel: 'Enviando…' }, () => ask(r)));
+      const typed = (q) => h('div.dl-row', h('div.dl-cover', icon('edit')),
+        h('div.grow.col', { style: { gap: '3px', minWidth: 0 } }, h('div.dl-title.ellipsis', q), h('div.small.faint', 'Não está na lista? Peça pelo que você digitou.')),
+        busyButton('Pedir assim', { size: 'small', busyLabel: 'Enviando…' }, () => ask({ title: q, author: '', year: null, thumb: '' })));
+      const run = async () => {
+        const q = input.value.replace(/\s+/g, ' ').trim();
+        const mine = ++seq;
+        if (q.length < 2) { clear(results, h('div.empty-line', icon('search'), 'Digite o título ou o autor.')); return; }
+        clear(results, h('div.empty-line', icon('loader'), 'Procurando "' + q + '"…'), h('div.progress.signal.indeterminate', h('div')));
+        const r = await api.requests.search(q);
+        if (mine !== seq) return; // a pessoa já digitou outra coisa
+        const list = r?.ok ? r.results || [] : [];
+        clear(results,
+          !r?.ok || r.error ? h('div.empty-line', icon('alert'), r?.error || 'A busca não respondeu.') : !list.length ? h('div.empty-line', icon('search'), 'Nada encontrado nas bases de livros com "' + q + '".') : null,
+          h('div.dl-list', list.map(row), typed(q)));
+      };
+      input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 420); });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); run(); } });
+      setTimeout(() => { if (!onMobile()) input.focus(); run(); }, 40);
+      return h('div.col', { style: { gap: '14px' } },
+        h('p.muted', { style: { margin: 0 } }, 'Procure a obra e toque em "Pedir". O pedido vai para quem cuida do acervo.'),
+        h('div.input-wrap', icon('search'), input), kinds, results);
+    },
+  });
+}
+
+/** O servidor (ou o núcleo do app) mandou a lista de pedidos: guarda, avisa o que chegou e repinta. */
+function applyRequests(st) {
+  if (!st || !st.ok) return;
+  const was = hasRequests();
+  S.requests = { enabled: !!st.enabled, to: st.to || '', list: st.list || [] };
+  const fresh = S.requests.list.filter((r) => r.arrived && !r.notified);
+  if (fresh.length && !S.welcomeStep) {
+    for (const r of fresh.slice(0, 3)) toast('success', 'Chegou o que você pediu: "' + (r.arrived.title || r.title) + '".', { timeout: 9000, action: workById(r.arrived.workId) ? { label: 'Abrir', run: () => go('work', { id: r.arrived.workId }) } : undefined });
+    api.requests.notified(fresh.map((r) => r.key)).then((next) => { if (next?.ok) S.requests = { enabled: !!next.enabled, to: next.to || '', list: next.list || [] }; });
+  }
+  if (S.welcomeStep || isViewerOpen() || !root.querySelector('.content')) return;
+  if (S.view.name === 'home' || (S.view.name === 'reading' && (S.view.params.tab === 'requests' || was !== hasRequests())) || (was !== hasRequests() && S.view.name === 'library')) renderContent({ keepTop: true });
 }
 
 // ── No aparelho: obras baixadas para ler sem internet (app de Android) ──
@@ -1718,6 +1888,7 @@ async function boot() {
   [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
   if (hasShelf()) { const st = await api.shelf.state(); if (st && st.status) S.shelf = st; }
+  if (api.requests) api.requests.info().then(applyRequests);
   if (hasOffline()) { const st = await api.offline.state(); if (st?.ok) S.offline = st; }
   await refreshKindle();
   installPasswordPrompt();
@@ -1741,6 +1912,10 @@ async function boot() {
     else refreshTop();
   });
   api.on('catalog:updated', () => toast('info', 'Chegaram novidades no acervo.'));
+  if (api.requests) {
+    api.on('requests:state', applyRequests);
+    api.on('requests:removed', (list) => { for (const r of (list || []).slice(0, 3)) toast('info', `O pedido de "${r.title}" foi retirado por quem cuida do acervo.`, { timeout: 9000 }); });
+  }
   if (hasOffline()) api.on('offline:state', (st) => {
     const same = offlineShape(st) === offlineShape(S.offline);
     S.offline = st;

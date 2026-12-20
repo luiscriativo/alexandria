@@ -21,6 +21,10 @@ O app conecta **direto ao Telegram**, com a conta de quem lê, e busca as obras 
 
 O que existe no computador e **não** existe no Android: baixar obras para uma pasta, enviar ao Kindle e a atualização automática.
 
+### Pedidos
+
+Em Minha estante › Pedidos dá para pedir uma obra a quem cuida do acervo, como no leitor de desktop (`shared/main/requests-client.js`): o pedido vai por mensagem do Telegram, da conta de quem lê para o @usuário que o Admin deixou numa nota no canal. A busca de livros roda no núcleo do app (as telas não carregam nada da internet).
+
 ### Ler pela internet e ler offline
 
 - **HQ em CBZ abre por streaming:** o app lê só o índice do arquivo e busca cada página quando ela é pedida (mais quatro à frente). Nada do arquivo inteiro é baixado (`shared/main/remote-zip.js`). PDF já funcionava assim. EPUB é baixado inteiro (é pequeno).

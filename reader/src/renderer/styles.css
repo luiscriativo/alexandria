@@ -179,6 +179,24 @@ html.viewer-open #app { visibility: hidden; }
 @media (max-width: 1280px) { .read-cards { grid-template-columns: 1fr 1fr; } .keys dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .split { grid-template-columns: 1fr; } }
 
 /* Estante pessoal: barra de "Adicionar obra" e a ficha antes de enviar */
+/* Chamada dos pedidos no Início: ilustração, convite e os últimos pedidos */
+.ask { display: flex; align-items: center; gap: 34px; padding: 20px 34px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); }
+.ask-art { width: 172px; flex: none; display: block; }
+.ask-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ask-title { font-family: var(--font-serif); font-size: 26px; font-weight: 500; line-height: 1.15; letter-spacing: -.005em; margin-top: 2px; }
+.ask-sub { color: var(--text-2); font-size: 14px; line-height: 1.5; max-width: 60ch; }
+.ask-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.ask-list { width: 270px; flex: none; align-self: stretch; border-left: 1px dashed var(--border-strong); padding-left: 24px; display: flex; flex-direction: column; justify-content: center; gap: 8px; min-width: 0; }
+.ask-item { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.ask-item:hover { text-decoration: underline; }
+.ask-item .badge { flex: none; }
+/* Sem espaço ao lado: os botões descem para baixo do texto e a lista dos últimos pedidos sai */
+@media (max-width: 1180px) {
+  .ask { display: grid; grid-template-columns: auto 1fr; column-gap: 34px; row-gap: 12px; }
+  .ask-art { grid-row: 1 / span 2; }
+  .ask-body, .ask-actions { grid-column: 2; }
+  .ask-list { display: none; }
+}
 .shelf-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .shelf-bar p { flex: 1 1 240px; max-width: 760px; }
 /* O botão fica na ponta direita, alinhado com as listas de cima */

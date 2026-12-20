@@ -45,6 +45,8 @@
 /* ── Tablet em pé e celular deitado ─────────────────────────────────────── */
 @media (min-width: 641px) and (max-width: 1059px) {
   .hero { padding: 22px 24px; gap: 24px; }
+  .ask { padding: 16px 22px; column-gap: 22px; }
+  .ask-art { width: 140px; }
   .hero-title { font-size: 38px; }
   .hero.room .hero-title { font-size: 34px; }
   .series-head { padding: 22px 24px; gap: 28px; }
@@ -84,6 +86,14 @@
   .cover-badge { left: 6px; top: 6px; height: 18px; padding: 0 5px; font-size: 9px; }
   .minis { grid-auto-columns: min(300px, 84vw); }
   .series-grid { grid-template-columns: 1fr; }
+
+/* Chamada dos pedidos: a ilustração ao lado do convite e os botões na largura do bloco */
+  .ask { grid-template-columns: 92px 1fr; column-gap: 14px; row-gap: 12px; align-items: center; padding: 16px; }
+  .ask-art { grid-row: 1; width: 92px; }
+  .ask-title { font-size: 21px; margin-top: 0; }
+  .ask-sub { font-size: 13.5px; }
+  .ask-actions { grid-column: 1 / -1; }
+  .ask-actions > .btn { flex: 1 1 0; padding: 0 10px; }
 
   /* Destaque do Início e cabeçalho das salas: uma coluna */
   .hero { flex-direction: column; align-items: stretch; gap: 16px; padding: 18px 16px; }

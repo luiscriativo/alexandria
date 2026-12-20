@@ -7,7 +7,7 @@ const invoke = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',
-  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy',
+  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy', 'requests:state', 'requests:arrived', 'requests:removed',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -58,6 +58,14 @@ contextBridge.exposeInMainWorld('api', {
     remove: (workId) => invoke('library:remove', workId),
   },
   // Estante pessoal: as obras que a própria pessoa adiciona (num canal privado só dela)
+  // Pedidos de obras a quem administra o acervo
+  requests: {
+    info: () => invoke('requests:info'),
+    search: (q) => invoke('requests:search', q),
+    send: (pick) => invoke('requests:send', pick),
+    cancel: (key) => invoke('requests:cancel', key),
+    notified: (keys) => invoke('requests:notified', keys),
+  },
   shelf: {
     state: () => invoke('shelf:state'),
     open: () => invoke('shelf:open'),

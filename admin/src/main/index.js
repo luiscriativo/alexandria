@@ -34,6 +34,10 @@ const fileCheck = require('./shared/file-check');
 const { LibraryCheck } = require('./shared/library-check');
 const wm = require('./shared/work-meta');
 const dlWire = require('./downloads/wire');
+const { ZimaInbox } = require('./downloads/zima');
+const { RequestsAdmin } = require('./requests-admin');
+const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
+const { thumbFor } = require('./shared/book-search');
 
 applyDevProfile();
 // Identidade no Windows (barra de tarefas e notificações) e atalho do Menu Iniciar com ícone
@@ -46,10 +50,12 @@ const core = new AppCore({
     theme: 'dark', onlineLookup: true, setupExported: false,
     claudeOn: true, claudePath: '', claudeModel: '', descriptionMax: 600, claudeInstructions: '', lastFolder: '', reviewBatch: review.BATCH_DEFAULT,
     ...dlWire.settingsDefaults,
+    requestsEnabled: false, // pedidos de obras de quem lê (aba Pedidos)
   },
   secretKeys: [...dlWire.secretKeys, 'googleBooksKey'],
   settingsRules: {
     onlineLookup: (v) => !!v,
+    requestsEnabled: (v) => !!v,
     setupExported: (v) => !!v,
     // O Admin é sempre escuro (tinta): é o que o diferencia do Alexandria, que é de papel
     theme: () => { nativeTheme.themeSource = 'dark'; return 'dark'; },
@@ -86,6 +92,71 @@ let queue;
 let imaging;
 let sources; // workId → { path, pack } (de onde veio o arquivo, só neste computador)
 let dl; // Buscar livros e Downloads (downloads/wire.js)
+let requestsAdmin; // Pedidos de quem lê (requests-admin.js)
+
+/**
+ * Pedidos de quem lê: os do leitor de desktop e do Android chegam por mensagem do Telegram; os
+ * dos usuários do Zima, pela pasta da biblioteca. Ligar os pedidos deixa uma nota no canal com
+ * o @usuário desta conta (é por ela que os leitores sabem para quem mandar) e avisa o Zima.
+ */
+function setupRequests() {
+  const zima = new ZimaInbox(() => core.settings.get('zimaInbox'));
+  const enabled = () => !!core.settings.get('requestsEnabled');
+  const account = () => ({ username: core.telegram.status?.user?.username || '' });
+  requestsAdmin = new RequestsAdmin({
+    dir: userDir(), telegram: core.telegram, getWorks: works,
+    getZimaInbox: () => core.settings.get('zimaInbox') || '', isEnabled: enabled,
+    thumbFor: (r) => thumbFor(r, { googleKey: core.settings.get('googleBooksKey') }),
+  });
+  requestsAdmin.on('list', () => core.send('requests:summary', requestsAdmin.summary()));
+  requestsAdmin.on('new', (news) => core.notify(news.length === 1 ? 'Novo pedido de obra' : news.length + ' pedidos de obra novos', news.slice(0, 3).map((r) => r.title).join(', '), () => core.send('requests:show')));
+
+  /** A nota do canal acompanha a chave liga/desliga e o @usuário da conta. */
+  async function syncNote() {
+    if (core.telegram.status?.state !== 'ready' || !core.settings.get('channelId')) return 'offline';
+    const existing = await core.telegram.findChannelNote(NOTE_TAG);
+    if (!enabled()) { if (existing) await core.telegram.deleteMessages([existing.messageId]); return 'off'; }
+    const u = account().username;
+    if (!u) return 'no-username';
+    if (existing && parseNote(existing.text) === u) return 'ok';
+    await core.telegram.saveChannelNote(formatNote(u), existing?.messageId);
+    return 'ok';
+  }
+  const state = async ({ fresh = false } = {}) => {
+    if (enabled() && (fresh || !requestsAdmin.fetchedAt)) await requestsAdmin.refresh().catch(() => {});
+    return { ok: true, enabled: enabled(), account: account(), zima: { configured: !!core.settings.get('zimaInbox') }, list: requestsAdmin.list(), summary: requestsAdmin.summary() };
+  };
+  core.handle('requests:list', (opts) => state(opts || {}));
+  core.handle('requests:setEnabled', async (on) => {
+    if (on && core.telegram.status?.state !== 'ready') throw userError('Conecte o Admin ao Telegram antes de ligar os pedidos.', 'NOT_CONNECTED');
+    if (on && !account().username) throw userError('A sua conta do Telegram precisa de um nome de usuário (@nome) para receber os pedidos. Crie um no Telegram, em Configurações → Nome de usuário, e tente de novo.', 'NO_USERNAME');
+    core.settings.set({ requestsEnabled: !!on });
+    await syncNote();
+    await requestsAdmin.syncZima().catch(() => {});
+    return state({ fresh: true });
+  });
+  core.handle('requests:delete', async (key) => { await requestsAdmin.remove(key); return state(); });
+  core.handle('requests:cover', async (key) => ({ ok: true, thumb: await requestsAdmin.cover(key) }));
+  // Colocar um arquivo à mão para um pedido: vai para a importação daqui (e daí para o canal),
+  // para a biblioteca do Zima, ou para os dois
+  core.handle('requests:addFile', async (key, target) => {
+    const g = requestsAdmin.list().find((x) => x.key === String(key));
+    if (!g) throw userError('Este pedido não está mais na lista.', 'NOT_FOUND');
+    const t = ['desktop', 'zima', 'both'].includes(target) ? target : 'desktop';
+    const r = await dialog.showOpenDialog(core.win, { title: 'Arquivo para o pedido "' + g.title + '"', defaultPath: core.settings.get('lastFolder') || undefined, properties: ['openFile', 'multiSelections'], filters: [{ name: 'HQs e livros', extensions: SUPPORTED }, { name: 'Todos os arquivos', extensions: ['*'] }] });
+    if (r.canceled || !r.filePaths.length) return { ok: true, canceled: true };
+    const out = { ok: true, files: r.filePaths.length, imported: 0, zima: 0, zimaError: null };
+    if (t !== 'desktop') {
+      for (const p of r.filePaths) {
+        try { await zima.deliver(p, { id: 'pedido-' + Date.now().toString(36), size: fs.statSync(p).size }); out.zima++; } catch (err) { out.zimaError = friendlyError(err); break; }
+      }
+    }
+    if (t !== 'zima') { await addToImport(r.filePaths); out.imported = r.filePaths.length; }
+    return out;
+  });
+  core.on('channel-ready', () => { syncNote().catch(() => {}); requestsAdmin.refresh().catch(() => {}); });
+  requestsAdmin.startPolling();
+}
 let quitConfirmed = false;
 
 const userDir = (...p) => path.join(app.getPath('userData'), ...p);
@@ -1531,6 +1602,7 @@ app.whenReady().then(async () => {
     electron: { shell, dialog },
   });
   registerIpc();
+  setupRequests();
   dl.register((ch, fn) => core.handle(ch, fn));
   dl.start();
   core.createWindow();
@@ -1578,6 +1650,7 @@ app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   dl?.stop();
+  requestsAdmin?.stop();
   clearImport();
   queue?.flush();
   store?.flush();

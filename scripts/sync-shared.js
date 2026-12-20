@@ -21,7 +21,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const shared = path.join(root, 'shared');
-const ESM_FROM_MAIN = ['format.js', 'catalog-view.js', 'gate-core.js', 'series-tools.js'];
+const ESM_FROM_MAIN = ['format.js', 'catalog-view.js', 'gate-core.js', 'series-tools.js', 'requests.js'];
 /** Telas do leitor copiadas para o servidor (server/src/web/ler/). */
 const READER_UI = ['app.js', 'viewer.js', 'styles.css', 'touch.css', 'small.css'];
 /** Parte principal do leitor que o app de Android usa como está (android/node-src/). */

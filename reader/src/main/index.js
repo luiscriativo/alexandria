@@ -11,6 +11,7 @@ const { ProgressStore } = require('./progress-store');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
+const { RequestsClient } = require('./shared/requests-client');
 const { ShelfResearch, MODELS } = require('./shared/shelf-research');
 const review = require('./shared/review');
 const { EXT_FORMAT } = require('./shared/formats');
@@ -87,6 +88,7 @@ let downloads;
 let opener;
 let sender;
 let research; // pesquisa dos dados das obras da estante com o Claude Code
+let requests; // pedidos de obras a quem administra o acervo
 let shelf; // a estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js)
 
 const downloadsDir = () => core.settings.get('downloadsDir') || path.join(app.getPath('downloads'), 'Alexandria');
@@ -186,7 +188,13 @@ app.whenReady().then(async () => {
   sender.on('item', (i) => core.send('kindle:item', i));
   sender.on('failed', (i) => core.notify('Não foi para o Kindle', `${i.title}: ${i.error}`));
 
-  catalog.on('state', (st) => core.send('catalog:state', st));
+  // Pedidos de obras a quem administra o acervo (shared/main/requests-client.js)
+  requests = new RequestsClient({ dir: ud, telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), getWorks: () => catalog.state.catalog?.works || [] });
+  requests.on('state', (st) => core.send('requests:state', st));
+  requests.on('arrived', (list) => core.send('requests:arrived', list));
+  requests.on('removed', (list) => core.send('requests:removed', list));
+
+  catalog.on('state', (st) => { core.send('catalog:state', st); requests.onCatalog(st); });
   catalog.on('updated', (c) => core.send('catalog:updated', { works: c.works.length }));
   cache.on('fetch', (p) => core.send('book:fetch', p));
   opener.on('pages', (p) => core.send('book:pages', p));
@@ -238,7 +246,7 @@ app.whenReady().then(async () => {
   handle('library:remove', (workId) => { const w = anyWork(workId); if (w) (shelf.getWork(workId) ? shelf.cache : cache).remove(w); return { ok: true }; });
 
   // Estante pessoal: as chamadas são as mesmas do Android; só escolher os arquivos é daqui
-  for (const [channel, fn] of Object.entries({ ...shelf.handlers(), ...research.handlers() })) handle(channel, fn);
+  for (const [channel, fn] of Object.entries({ ...shelf.handlers(), ...research.handlers(), ...requests.handlers() })) handle(channel, fn);
   // Arquivos e pastas soltos na tela (os caminhos vêm do próprio sistema, pelo preload)
   handle('shelf:drop', async (paths) => ({ ok: true, ...(await shelf.offerPaths(paths)) }));
   handle('shelf:pick', async () => {

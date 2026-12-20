@@ -42,7 +42,7 @@ class FakeTelegramService extends EventEmitter {
     this._set({ state: 'connecting' });
     await sleep(300);
     if (!this.getConfig().session) { this._set({ state: 'logged-out', user: null }); return this.status; }
-    this._set({ state: 'ready', user: { id: '1', name: 'Luis (demonstração)', username: '', phone: '+55 11 90000-0000', premium: process.argv.includes('--demo-premium') } });
+    this._set({ state: 'ready', user: { id: '1', name: 'Luis (demonstração)', username: 'acervo_demo', phone: '+55 11 90000-0000', premium: process.argv.includes('--demo-premium') } });
     return this.status;
   }
 
@@ -241,6 +241,68 @@ class FakeTelegramService extends EventEmitter {
   async deleteMessages(ids) {
     const set = new Set(ids.map(Number));
     this._save(this._index().filter((x) => !set.has(x.id)));
+  }
+
+  // ── Pedidos: a nota do canal e um "privado" simulado numa lista no disco (o Admin e o leitor
+  //    de demonstração usam a mesma pasta) ──
+
+  async findChannelNote(tag) {
+    this._require();
+    const m = this._index().filter((x) => x.type === 'note' && String(x.text).includes(tag)).pop();
+    return m ? { messageId: m.id, text: m.text } : null;
+  }
+
+  async saveChannelNote(text, messageId = null) {
+    this._require();
+    const list = this._index();
+    let m = messageId ? list.find((x) => x.id === Number(messageId) && x.type === 'note') : null;
+    if (m) m.text = String(text); else { m = { id: this._nextId(list), type: 'note', text: String(text), date: Math.floor(Date.now() / 1000) }; list.push(m); }
+    this._save(list);
+    return { messageId: m.id };
+  }
+
+  _privateFile() { return path.join(this.root || path.dirname(this.dir), 'private.json'); }
+  _private() { return readJson(this._privateFile(), []); }
+  _savePrivate(list) { writeJsonAtomic(this._privateFile(), list); }
+  _requireLogin() { if (this.status.state !== 'ready') throw userError('O app não está conectado ao Telegram.', 'NOT_CONNECTED'); }
+
+  async sendPrivateMessage(username, text) {
+    this._requireLogin();
+    const to = String(username || '').replace(/^@/, '').trim();
+    if (!to) throw userError('Ninguém está configurado para receber os pedidos.', 'NO_RECIPIENT');
+    if (/^ninguem$/i.test(to)) throw new Error('USERNAME_NOT_OCCUPIED'); // para testar a mensagem de erro
+    await sleep(120);
+    const list = this._private();
+    const id = this._nextId(list);
+    const u = this.status.user || {};
+    list.push({ id, to, text: String(text), date: Math.floor(Date.now() / 1000), from: { id: u.id || 'eu', name: u.name || 'Leitor de demonstração', username: u.username || '' } });
+    this._savePrivate(list);
+    return { messageId: id };
+  }
+
+  async deletePrivateMessage(_username, messageId) {
+    this._requireLogin();
+    this._savePrivate(this._private().filter((m) => m.id !== Number(messageId)));
+  }
+
+  async deleteRequestMessages(messages) {
+    this._requireLogin();
+    const ids = new Set((messages || []).map((m) => Number(m.messageId)));
+    this._savePrivate(this._private().filter((m) => !ids.has(m.id)));
+  }
+
+  async privateMessagesExist(_username, ids) {
+    this._requireLogin();
+    const have = new Set(this._private().map((m) => m.id));
+    return new Set((ids || []).map(Number).filter((id) => have.has(id)));
+  }
+
+  async searchRequests(tag) {
+    this._requireLogin();
+    await sleep(120);
+    return this._private().filter((m) => String(m.text).includes(tag))
+      .map((m) => ({ messageId: m.id, chatId: String(m.from.id), date: m.date * 1000, text: m.text, from: m.from }))
+      .sort((a, b) => b.date - a.date);
   }
 }
 
