@@ -385,17 +385,6 @@ jobs:
             echo "| **Linux** x64 | [AppImage]($R/$A-$V-linux-x86_64.AppImage) · [.deb]($R/$A-$V-linux-amd64.deb) · [.rpm]($R/$A-$V-linux-x86_64.rpm) |"
             echo "| **Linux** ARM | [AppImage]($R/$A-$V-linux-arm64.AppImage) · [.deb]($R/$A-$V-linux-arm64.deb) · [.rpm]($R/$A-$V-linux-aarch64.rpm) |"
             echo
-            echo "## 🗂️ Alexandria Admin — para catalogar as obras"
-            echo
-            echo "| Sistema | Arquivo |"
-            echo "|---|---|"
-            echo "| **Windows** | [$B-$V-win-x64-setup.exe]($R/$B-$V-win-x64-setup.exe) · [portátil]($R/$B-$V-win-x64-portable.exe) |"
-            echo "| **Windows on ARM** | [$B-$V-win-arm64-setup.exe]($R/$B-$V-win-arm64-setup.exe) |"
-            echo "| **macOS** Apple Silicon | [$B-$V-mac-arm64.dmg]($R/$B-$V-mac-arm64.dmg) |"
-            echo "| **macOS** Intel | [$B-$V-mac-x64.dmg]($R/$B-$V-mac-x64.dmg) |"
-            echo "| **Linux** x64 | [AppImage]($R/$B-$V-linux-x86_64.AppImage) · [.deb]($R/$B-$V-linux-amd64.deb) · [.rpm]($R/$B-$V-linux-x86_64.rpm) |"
-            echo "| **Linux** ARM | [AppImage]($R/$B-$V-linux-arm64.AppImage) · [.deb]($R/$B-$V-linux-arm64.deb) · [.rpm]($R/$B-$V-linux-aarch64.rpm) |"
-            echo
             echo "**Já usa?** Os apps avisam sozinhos sobre esta versão: no Windows (e no AppImage) ela é baixada e instalada pelo próprio app; no Mac e nos pacotes .deb/.rpm o aviso abre esta página."
             echo
             echo "## 📱 Alexandria para Android — celular e tablet"
@@ -418,6 +407,17 @@ jobs:
             echo
             echo "- **Instalar no ZimaOS:** importe o [docker-compose.yml](https://github.com/${GITHUB_REPOSITORY}/blob/v$V/server/zimaos/docker-compose.yml) como app personalizado e aponte \`/biblioteca\` para o seu HD."
             echo "- **Já usa?** No ZimaOS, abra as configurações do app e mande atualizar (ele usa a etiqueta \`latest\`). A imagem fica pronta alguns minutos depois desta release."
+            echo
+            echo "## 🗂️ Alexandria Admin — para catalogar as obras"
+            echo
+            echo "| Sistema | Arquivo |"
+            echo "|---|---|"
+            echo "| **Windows** | [$B-$V-win-x64-setup.exe]($R/$B-$V-win-x64-setup.exe) · [portátil]($R/$B-$V-win-x64-portable.exe) |"
+            echo "| **Windows on ARM** | [$B-$V-win-arm64-setup.exe]($R/$B-$V-win-arm64-setup.exe) |"
+            echo "| **macOS** Apple Silicon | [$B-$V-mac-arm64.dmg]($R/$B-$V-mac-arm64.dmg) |"
+            echo "| **macOS** Intel | [$B-$V-mac-x64.dmg]($R/$B-$V-mac-x64.dmg) |"
+            echo "| **Linux** x64 | [AppImage]($R/$B-$V-linux-x86_64.AppImage) · [.deb]($R/$B-$V-linux-amd64.deb) · [.rpm]($R/$B-$V-linux-x86_64.rpm) |"
+            echo "| **Linux** ARM | [AppImage]($R/$B-$V-linux-arm64.AppImage) · [.deb]($R/$B-$V-linux-arm64.deb) · [.rpm]($R/$B-$V-linux-aarch64.rpm) |"
             echo
             echo "macOS: os apps não são notarizados — na primeira vez, clique com o botão direito → **Abrir**. Windows: o SmartScreen pode pedir confirmação (**Mais informações → Executar assim mesmo**). Somas SHA-256: \`SHA256SUMS.txt\`."
             echo
