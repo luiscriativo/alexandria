@@ -12,10 +12,13 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const archive = require('./archive');
+const { openRemoteZip } = require('./remote-zip');
+const { isImageName } = require('./formats');
 const { COMIC_FORMATS, MIME } = require('./formats');
 const { friendlyError, isCancel } = require('./errors');
 
 const KEEP_PAGE_DIRS = 8;
+const READ_AHEAD = 4; // páginas buscadas à frente da que está na tela (streaming)
 
 class BookOpener extends EventEmitter {
   /**
@@ -23,9 +26,12 @@ class BookOpener extends EventEmitter {
    * @param {import('./library').ReadingCache} o.cache
    * @param {import('./shared/stream-server').StreamServer} o.stream
    * @param {string} o.pagesDir
+   * @param {boolean} [o.streamComics]  HQ em CBZ que não está no aparelho abre por streaming: só as
+   *                                    páginas pedidas são buscadas no canal (app de Android)
    */
-  constructor({ cache, stream, pagesDir }) {
+  constructor({ cache, stream, pagesDir, streamComics = false }) {
     super();
+    this.streamComics = !!streamComics;
     this.cache = cache;
     this.stream = stream;
     this.pagesDir = pagesDir;
@@ -46,6 +52,13 @@ class BookOpener extends EventEmitter {
       }
       this.open_.set(key, { ac: new AbortController(), file: null });
       return { type: 'pdf', key, url: this.stream.fileUrl(work.file.messageId, MIME.pdf), local: false, size: work.file.size };
+    }
+
+    if (this.streamComics && work.format === 'cbz' && !this.cache.isCached(work)) {
+      try { return await this._openStreaming(work, key); } catch (err) {
+        if (isCancel(err) || err.friendly) throw err;
+        // ZIP fora do comum (índice que o leitor remoto não entende): abre do jeito de sempre, baixando inteiro
+      }
     }
 
     const file = await this.cache.ensure(work);
@@ -96,10 +109,58 @@ class BookOpener extends EventEmitter {
     return { type: 'pages', key, base, count: total, names: listing.pages.map((p) => path.posix.basename(p.name.replace(/\\/g, '/'))) };
   }
 
+  /**
+   * CBZ direto do canal: lê o índice (um pedido para o fim do arquivo) e busca cada página
+   * quando ela é pedida, mais algumas à frente. Nada do arquivo inteiro é baixado nem guardado;
+   * as páginas já vistas ficam na pasta de páginas, como as das outras HQs.
+   */
+  async _openStreaming(work, key) {
+    const ac = new AbortController();
+    const source = await this.cache.telegram.fileSource(Number(work.file.messageId));
+    const zip = await openRemoteZip(source, { signal: ac.signal });
+    const all = zip.entries;
+    const pages = archive.sortPages(all.filter((e) => isImageName(e.name) && !archive.isJunk(e.name) && e.size !== 0).map((e) => e.name));
+    if (!pages.length) { zip.close(); throw Object.assign(new Error('Nenhuma página (imagem) foi encontrada dentro deste arquivo.'), { friendly: true }); }
+    const dir = path.join(this.pagesDir, key);
+    fs.mkdirSync(dir, { recursive: true });
+    const target = (i) => path.join(dir, archive.pageFileName(i, pages[i]));
+    const loading = new Map(); // página → busca em andamento
+    const failed = new Set();
+    const load = (i) => {
+      if (i < 0 || i >= pages.length || ac.signal.aborted || loading.has(i)) return loading.get(i) || null;
+      const out = target(i);
+      const p = (async () => {
+        if (!fs.existsSync(out)) {
+          const buf = await zip.read(pages[i]);
+          if (ac.signal.aborted) return;
+          fs.writeFileSync(`${out}.part`, buf);
+          fs.renameSync(`${out}.part`, out);
+        }
+        this.stream.pageReady(key, i, out);
+      })().catch((err) => {
+        loading.delete(i);
+        if (ac.signal.aborted || isCancel(err)) return;
+        // Uma segunda tentativa; se falhar de novo, só esta página fica sem abrir
+        if (!failed.has(i)) { failed.add(i); return load(i); }
+        this.stream.pageMissed(key, i);
+      });
+      loading.set(i, p);
+      return p;
+    };
+    const want = (i) => { load(i); for (let n = 1; n <= READ_AHEAD; n++) load(i + n); };
+    const { base } = this.stream.openBook(key, pages.length, { onWant: want });
+    this.open_.set(key, { ac, file: null, zip });
+    fs.utimes(dir, new Date(), new Date(), () => {});
+    this.trimPageDirs(key);
+    want(0);
+    return { type: 'pages', key, base, count: pages.length, streaming: true, names: pages.map((n) => path.posix.basename(n.replace(/\\/g, '/'))) };
+  }
+
   close(key) {
     const o = this.open_.get(key);
     if (!o) return;
     o.ac.abort();
+    o.zip?.close();
     if (o.file) this.cache.inUse.delete(o.file);
     this.open_.delete(key);
     this.stream.closeBook(key);

@@ -234,6 +234,14 @@ window.api = {
     dismissJob: (id) => invoke('shelf:job:dismiss', id),
     update: (workId, patch, opts) => invoke('shelf:update', workId, patch, opts),
   },
+  // Obras baixadas para ler sem internet: ficam no aparelho até a pessoa remover
+  offline: {
+    state: () => invoke('offline:state'),
+    add: (ids) => invoke('offline:add', ids),
+    remove: (ids) => invoke('offline:remove', ids),
+    removeAll: () => invoke('offline:removeAll'),
+    cancel: (workId) => invoke('offline:cancel', workId),
+  },
   // Sem fila de downloads para uma pasta e sem Kindle (as cópias para ler ficam no próprio app)
   kindle: { status: async () => ({ ok: true, history: {}, items: [], providers: {}, configError: 'O envio ao Kindle não faz parte da versão para Android.' }), verify: nope, send: nope, series: nope },
   dl: { add: nope, series: nope, list: async () => [], cancel: fine, cancelAll: fine, retry: fine, clearFinished: fine, reveal: fine, openItem: fine, openFolder: fine, pickDir: nope },

@@ -31,6 +31,7 @@ const { ProgressStore } = require('./progress-store');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
+const { OfflineShelf } = require('./shared/offline');
 
 const GB = 1024 ** 3;
 const DEVICE = 'Este aparelho';
@@ -121,14 +122,16 @@ class AndroidCore extends EventEmitter {
     this.catalog = new CatalogManager({ dir: this.dataDir, telegram: this.telegram, getChannelId });
     this.progress = new ProgressStore(this.dataDir);
     this.cache = new ReadingCache({ dir: path.join(this.dataDir, 'obras'), telegram: this.telegram, getChannelId, getLimitBytes: () => this.settings.get('cacheLimitGb') * GB });
-    this.opener = new BookOpener({ cache: this.cache, stream: this.stream, pagesDir: path.join(this.dataDir, 'paginas') });
+    // No celular, HQ em CBZ abre por streaming (só as páginas pedidas vêm do canal); o que a pessoa
+    // quiser ter sem internet ela baixa (offline)
+    this.opener = new BookOpener({ cache: this.cache, stream: this.stream, pagesDir: path.join(this.dataDir, 'paginas'), streamComics: true });
 
     // Estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js). No Android o
     // arquivo escolhido chega pela tela e fica em "recebidos" até o envio terminar
     this.stagingDir = path.join(this.dataDir, 'estante', 'recebidos');
     this.shelf = new Shelf({
       dir: path.join(this.dataDir, 'estante'), telegram: this.telegram, stream: this.stream, ReadingCache, cache: this.cache, pagesDir: path.join(this.dataDir, 'paginas'),
-      imageDir: path.join(this.cacheDir, 'images'), stagingDir: this.stagingDir,
+      imageDir: path.join(this.cacheDir, 'images'), stagingDir: this.stagingDir, streamComics: true,
       getChannelId: () => this.settings.get('shelfChannelId') || '', setChannelId: (id) => this.settings.set({ shelfChannelId: id || '' }),
       isPremium: () => !!this.telegram.status.user?.premium, writer: `Alexandria (${this.o.device || 'Android'})`,
     });
@@ -140,6 +143,13 @@ class AndroidCore extends EventEmitter {
     const acervoImage = this.stream.resolveImage;
     this.stream.resolveFile = (id) => (this.shelf.ownsId(id) ? this.shelf.fileSource(id) : acervoFile(id));
     this.stream.resolveImage = async (id) => { if (!this.shelf.ownsId(id)) return acervoImage(id); const buffer = await this.shelf.image(id); return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null; };
+
+    // Obras baixadas para ler sem internet (do acervo e da estante pessoal)
+    this.offline = new OfflineShelf({ dir: this.dataDir, sources: () => [
+      { name: 'acervo', works: () => this.catalog.state.catalog?.works || [], cache: this.cache, ready: () => !!this.catalog.state.catalog },
+      { name: 'estante', works: () => this.shelf.works(), cache: this.shelf.cache, ready: () => this.shelf.status === 'ready' },
+    ] });
+    this.offline.on('state', (st) => this.send('offline:state', st));
 
     this.catalog.on('state', (st) => this.send('catalog:state', st));
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
@@ -529,7 +539,7 @@ class AndroidCore extends EventEmitter {
     }));
     this.handle('library:clear', () => { this.opener.closeAll(); this.shelf.opener.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
     this.handle('library:remove', (workId) => { const mine = this.shelf.getWork(workId); const w = mine || workById(workId); if (w) (mine ? this.shelf.cache : this.cache).remove(w); return { ok: true }; });
-    for (const [channel, fn] of Object.entries(this.shelf.handlers())) this.handle(channel, fn);
+    for (const [channel, fn] of Object.entries({ ...this.shelf.handlers(), ...this.offline.handlers() })) this.handle(channel, fn);
   }
 
   // ── Arquivos recebidos da tela (estante pessoal) ─────────────────────────

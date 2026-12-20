@@ -21,6 +21,12 @@ O app conecta **direto ao Telegram**, com a conta de quem lê, e busca as obras 
 
 O que existe no computador e **não** existe no Android: baixar obras para uma pasta, enviar ao Kindle e a atualização automática.
 
+### Ler pela internet e ler offline
+
+- **HQ em CBZ abre por streaming:** o app lê só o índice do arquivo e busca cada página quando ela é pedida (mais quatro à frente). Nada do arquivo inteiro é baixado (`shared/main/remote-zip.js`). PDF já funcionava assim. EPUB é baixado inteiro (é pequeno).
+- **CBR, CB7 e CBT são baixados inteiros antes de abrir.** Foi testado tirar páginas de um arquivo ainda pela metade: o RAR recusa abrir e o 7z não lista nada (o índice dele fica no fim e as páginas costumam estar num bloco só). Não dá para fazer streaming desses formatos.
+- **Baixar para ler offline** (`shared/main/offline.js`): na página da obra, "Baixar para ler offline"; na da série, "Baixar a série". O que foi baixado aparece em Minha estante › "No aparelho", com o tamanho, e ganha uma marca na capa. Fica até a pessoa usar "Remover do aparelho", que apaga só a cópia: a obra continua na biblioteca. Essas cópias não entram no limite das cópias de leitura nem saem em "Apagar cópias de leitura". A lista fica em `offline.json`, na pasta de dados.
+
 ## Telas pequenas
 
 `android/web/android.css` só rearruma as peças que já existem (nenhuma cor, letra ou peça nova):

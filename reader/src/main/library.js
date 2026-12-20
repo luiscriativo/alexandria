@@ -90,6 +90,8 @@ class ReadingCache extends EventEmitter {
     this.getLimitBytes = getLimitBytes || (() => 4 * 1024 ** 3);
     this.running = new Map(); // messageId → { promise, ac, workId }
     this.inUse = new Set(); // caminhos abertos agora (não saem na limpeza)
+    /** (nome do arquivo) → fica: o que a pessoa baixou para ler offline (shared/main/offline.js). Não entra no limite. */
+    this.keep = null;
   }
 
   key(work) { return `${String(this.getChannelId() || 'x').replace(/^-/, '')}-${work.file.messageId}`; }
@@ -136,11 +138,12 @@ class ReadingCache extends EventEmitter {
     } catch { return []; }
   }
 
-  size() { return this.files().reduce((n, f) => n + f.size, 0); }
+  /** Espaço das cópias de leitura (sem o que foi baixado para ler offline, que tem a sua conta à parte). */
+  size() { return this.files().filter((f) => !this.keep?.(f.name)).reduce((n, f) => n + f.size, 0); }
 
   /** Mantém o cache abaixo do limite (apaga os lidos há mais tempo, nunca o aberto agora). */
   trim(limit = this.getLimitBytes()) {
-    const files = this.files().sort((a, b) => a.usedAt - b.usedAt);
+    const files = this.files().filter((f) => !this.keep?.(f.name)).sort((a, b) => a.usedAt - b.usedAt);
     let total = files.reduce((n, f) => n + f.size, 0);
     const removed = [];
     for (const f of files) {
@@ -159,7 +162,7 @@ class ReadingCache extends EventEmitter {
 
   clear() {
     for (const r of this.running.values()) r.ac.abort();
-    for (const f of this.files()) if (!this.inUse.has(f.path)) fs.rmSync(f.path, { force: true });
+    for (const f of this.files()) if (!this.inUse.has(f.path) && !this.keep?.(f.name)) fs.rmSync(f.path, { force: true });
   }
 }
 

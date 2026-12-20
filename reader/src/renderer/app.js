@@ -29,7 +29,8 @@ const S = {
   dlSummary: { active: 0, errors: 0, overall: null },
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
-  shelf: { status: 'off', error: null, works: [], jobs: [] }, // estante pessoal: as obras que a própria pessoa adicionou
+  shelf: { status: 'off', error: null, works: [], jobs: [] },
+  offline: { items: [], queue: [], bytes: 0 }, // obras baixadas para ler sem internet (Android) // estante pessoal: as obras que a própria pessoa adicionou
   welcomeStep: null,
 };
 
@@ -203,6 +204,7 @@ function bookCard(w, { badge = true } = {}) {
     badge ? h('span.cover-badge', badgeText(w)) : null,
     st === 'finished' ? h('span.cover-done', icon('check')) : null,
     st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })) : null,
+    hasOffline() && isOffline(w.id) ? h('span.cover-off', { title: 'Baixada: abre sem internet' }, icon('download')) : null,
     w.file ? h('button.cover-read', { title: st === 'reading' ? 'Continuar lendo' : 'Ler', onclick: (e) => { e.stopPropagation(); read(w); } }, icon('book-open')) : null),
   h('div.book-title.clamp-2', displayTitle(w)),
   h('div.book-sub.ellipsis', w.file ? bookSub(w) : pendingText(w)));
@@ -514,6 +516,7 @@ function seriesDetailView() {
         info?.description ? h('div.hero-desc', info.description) : null,
         h('div.row.wrap', { style: { gap: '10px', marginTop: '12px' } },
           next ? button(readingState(S.progress[next.id]) === 'reading' ? `Continuar ${numberLabel(next) || displayTitle(next)}` : `Ler ${numberLabel(next) ? `o ${numberLabel(next)}` : displayTitle(next)}`, { kind: 'primary', iconName: 'book-open', onClick: () => read(next) }) : null,
+          hasOffline() ? busyButton('Baixar a série', { iconName: 'download', busyLabel: 'Pondo na fila…', title: 'Guarda todas as edições neste aparelho para ler sem internet' }, () => addOffline(s.works)) : null,
           onMobile() ? null : busyButton('Baixar a série', { iconName: 'download' }, async () => {
             if (onServer()) { await download(s.works); return; }
             const r = await api.dl.series(s.name);
@@ -659,7 +662,7 @@ function workView() {
         st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${pct}%` } })) : null,
         st === 'finished' ? h('span.cover-done', icon('check')) : null)),
       h('div', { style: { minWidth: 0 } },
-        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, w.mine ? h('span.chip', { title: 'Você adicionou esta obra; ela fica num canal privado só seu' }, icon('bookmark'), 'Minha estante') : null, statusBadge(w), S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
+        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, w.mine ? h('span.chip', { title: 'Você adicionou esta obra; ela fica num canal privado só seu' }, icon('bookmark'), 'Minha estante') : null, statusBadge(w), hasOffline() && isOffline(w.id) ? h('span.badge.ok', { title: 'Baixada: abre sem internet' }, icon('download'), 'No aparelho') : S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
         h('div.work-title', displayTitle(w)),
         h('div.hero-sub', { style: { fontSize: '16px' } }, [w.series && numberLabel(w) && !displayTitle(w).startsWith(w.series) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || []).join(', '), w.year, w.publisher].filter(Boolean).join(' · ')),
         w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
@@ -668,6 +671,7 @@ function workView() {
           ...(onMobile() || w.mine ? [] : downloadButtons(w)),
           offDesktop() || w.mine ? null : kindleButton(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }),
+          ...offlineControls(w),
           w.mine ? button('Editar ficha', { size: 'large', iconName: 'edit', onClick: () => editShelfWork(w) }) : null,
           w.mine && hasClaude() ? busyButton('Buscar dados com o Claude', { size: 'large', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa esta obra na internet e você escolhe o que aproveitar' }, () => suggestShelfWork(w)) : null,
           w.mine ? busyButton('Remover da minha estante', { size: 'large', kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, () => removeFromShelf(w)) : null),
@@ -690,13 +694,116 @@ function readingView() {
   };
   const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
   if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
+  if (hasOffline()) { lists.device = (S.offline.items || []).filter((i) => workById(i.workId)); labels.device = 'No aparelho'; }
   const list = lists[tab] || [];
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    tab === 'mine' ? shelfPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+    tab === 'mine' ? shelfPanel() : tab === 'device' ? offlinePanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
 }
+
+// ── No aparelho: obras baixadas para ler sem internet (app de Android) ──
+
+const hasOffline = () => !!api.offline;
+const isOffline = (id) => (S.offline.items || []).some((i) => i.workId === id);
+const offlineJob = (id) => (S.offline.queue || []).find((q) => q.workId === id) || null;
+const OFFLINE_STAGE = { waiting: 'Na fila', downloading: 'Baixando', error: 'Falhou' };
+const offlineDetail = (j) => (j.stage === 'error' ? j.error || 'Não foi possível baixar.' : j.stage === 'downloading' && j.total ? Math.round((j.done / j.total) * 100) + '% de ' + formatBytes(j.total) : formatBytes(j.total || 0));
+
+async function addOffline(list) {
+  const ids = list.filter((w) => w?.file).map((w) => w.id);
+  if (!ids.length) { toast('info', 'Nada para baixar.'); return; }
+  const r = await api.offline.add(ids);
+  if (r?.error) { toast('error', r.error); return; }
+  if (!r.queued) { toast('info', ids.length === 1 ? 'Esta obra já está no aparelho ou na fila.' : 'Essas obras já estão no aparelho ou na fila.'); return; }
+  toast('success', plural(r.queued, 'obra entrou', 'obras entraram') + ' na fila para baixar.', { action: { label: 'Acompanhar', run: () => go('reading', { tab: 'device' }) } });
+}
+
+async function removeOffline(list) {
+  const r = await api.offline.remove(list.map((w) => w.id));
+  if (r?.error) { toast('error', r.error); return; }
+  toast('success', (list.length === 1 ? 'Removida do aparelho' : plural(list.length, 'obra removida', 'obras removidas') + ' do aparelho') + (r.freed ? ' (' + formatBytes(r.freed) + ' liberados)' : '') + '. Continua na sua biblioteca.');
+}
+
+/** Na página da obra: baixar, acompanhar o download ou tirar do aparelho. */
+function offlineControls(w) {
+  if (!hasOffline() || !w.file) return [];
+  const j = offlineJob(w.id);
+  if (j && j.stage === 'error') {
+    return [button('Tentar baixar de novo', { size: 'large', iconName: 'refresh', title: j.error || '', onClick: () => addOffline([w]) }),
+      button('Desistir', { size: 'large', kind: 'ghost', iconName: 'x', onClick: () => api.offline.cancel(w.id) })];
+  }
+  if (j) {
+    const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
+    return [h('div.kindle-progress', { dataset: { offlineWork: w.id } }, icon('download'),
+      h('div.grow', h('div.kp-label', j.stage === 'waiting' ? 'Na fila para baixar' : 'Baixando para o aparelho'), h('div.progress.signal' + (j.stage === 'waiting' ? '.indeterminate' : ''), h('div', { style: { width: pct + '%' } })), h('div.small.faint.kp-detail', offlineDetail(j)))),
+    button('Cancelar', { size: 'large', kind: 'ghost', iconName: 'x', onClick: () => api.offline.cancel(w.id) })];
+  }
+  if (isOffline(w.id)) return [busyButton('Remover do aparelho', { size: 'large', kind: 'ghost', iconName: 'trash', busyLabel: 'Removendo…', title: 'Apaga só a cópia deste aparelho. A obra continua na sua biblioteca e volta a abrir pela internet.' }, () => removeOffline([w]))];
+  return [button('Baixar para ler offline', { size: 'large', iconName: 'download', title: 'Guarda a obra neste aparelho para ler sem internet', onClick: () => addOffline([w]) })];
+}
+
+function offlineJobRow(j) {
+  const w = workById(j.workId);
+  const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
+  return h('div.dl-row.' + j.stage, { dataset: { offlineJob: j.workId } },
+    h('div.dl-cover', w ? coverEl(w, imageUrl(w.cover), { label: false }) : icon('file')),
+    h('div.grow.col', { style: { gap: '5px', minWidth: 0 } },
+      h('div.row', h('div.dl-title.ellipsis.grow', w ? displayTitle(w) : j.title), h('span.badge.' + (j.stage === 'error' ? 'err' : 'signal'), OFFLINE_STAGE[j.stage] || j.stage)),
+      j.stage === 'downloading' ? h('div.progress.signal', h('div', { style: { width: pct + '%' } })) : null,
+      h('div.small.faint.ellipsis', offlineDetail(j))),
+    h('div.row', { style: { gap: '4px' } },
+      j.stage === 'error' && w ? button('', { kind: 'ghost', size: 'small', iconName: 'refresh', title: 'Tentar de novo', onClick: () => addOffline([w]) }) : null,
+      button('', { kind: 'ghost', size: 'small', iconName: 'x', title: j.stage === 'error' ? 'Desistir' : 'Cancelar o download', onClick: () => api.offline.cancel(j.workId) })));
+}
+
+function offlineItemRow(item) {
+  const w = workById(item.workId);
+  if (!w) return null;
+  return h('div.dl-row', { dataset: { offlineItem: w.id } },
+    h('div.dl-cover', { style: { cursor: 'pointer' }, onclick: () => go('work', { id: w.id }) }, coverEl(w, imageUrl(w.cover), { label: false })),
+    h('div.grow.col', { style: { gap: '3px', minWidth: 0, cursor: 'pointer' }, onclick: () => go('work', { id: w.id }) },
+      h('div.dl-title.ellipsis', displayTitle(w)),
+      h('div.small.faint.ellipsis', [bookSub(w), (FORMAT_NAME[w.format] || w.format).split(' ')[0], formatBytes(item.size)].filter(Boolean).join(' · '))),
+    h('div.row', { style: { gap: '4px' } },
+      button('Ler', { size: 'small', kind: 'primary', iconName: 'book-open', onClick: () => read(w) }),
+      busyButton('', { kind: 'ghost', size: 'small', iconName: 'trash', title: 'Remover do aparelho (a obra continua na sua biblioteca)' }, () => removeOffline([w]))));
+}
+
+/** Minha estante › No aparelho: o que está baixando e o que já abre sem internet. */
+function offlinePanel() {
+  const items = (S.offline.items || []).filter((i) => workById(i.workId));
+  const queue = S.offline.queue || [];
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.shelf-bar',
+      h('p.muted', items.length ? plural(items.length, 'obra baixada', 'obras baixadas') + ' neste aparelho, ' + formatBytes(S.offline.bytes || 0) + '. Abrem sem internet e ficam aqui até você remover.' : 'As obras que você baixar ficam neste aparelho e abrem sem internet, até você remover.'),
+      items.length > 1 ? busyButton('Remover todas', { kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, async () => {
+        if (!(await confirmDialog({ title: 'Remover todas do aparelho?', message: 'As ' + items.length + ' obras baixadas saem deste aparelho (' + formatBytes(S.offline.bytes || 0) + '). Elas continuam na sua biblioteca e podem ser baixadas de novo.', confirmLabel: 'Remover', danger: true }))) return;
+        const r = await api.offline.removeAll();
+        if (r?.error) toast('error', r.error); else toast('success', 'Obras removidas do aparelho' + (r.freed ? ' (' + formatBytes(r.freed) + ' liberados)' : '') + '.');
+      }) : null),
+    queue.length ? section('Baixando', h('div.dl-list', queue.map(offlineJobRow))) : null,
+    items.length ? section('Neste aparelho', h('div.dl-list', items.map(offlineItemRow)))
+      : queue.length ? null : h('div.empty-line', icon('download'), 'Nada baixado ainda. Na página de uma obra, use "Baixar para ler offline"; na de uma série, "Baixar a série".'));
+}
+
+/** Atualiza só o andamento dos downloads (os avisos chegam várias vezes por segundo). */
+function paintOffline() {
+  for (const j of S.offline.queue || []) {
+    const row = root.querySelector('[data-offline-job="' + CSS.escape(j.workId) + '"]');
+    if (row) row.replaceWith(offlineJobRow(j));
+    const box = root.querySelector('[data-offline-work="' + CSS.escape(j.workId) + '"]');
+    if (box && j.stage === 'downloading') {
+      box.querySelector('.progress').classList.remove('indeterminate');
+      box.querySelector('.progress > div').style.width = (j.total ? Math.round((j.done / j.total) * 100) : 0) + '%';
+      box.querySelector('.kp-label').textContent = 'Baixando para o aparelho';
+      box.querySelector('.kp-detail').textContent = offlineDetail(j);
+    }
+  }
+}
+
+const offlineShape = (st) => (st.items || []).map((i) => i.workId).join(',') + '|' + (st.queue || []).map((q) => q.workId + ':' + q.stage).join(',');
 
 // ── Estante pessoal (Minha estante › Minhas obras) ───────────────────────
 
@@ -1609,6 +1716,7 @@ async function boot() {
   [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
   if (hasShelf()) { const st = await api.shelf.state(); if (st && st.status) S.shelf = st; }
+  if (hasOffline()) { const st = await api.offline.state(); if (st?.ok) S.offline = st; }
   await refreshKindle();
   installPasswordPrompt();
   await initUpdates();
@@ -1631,6 +1739,13 @@ async function boot() {
     else refreshTop();
   });
   api.on('catalog:updated', () => toast('info', 'Chegaram novidades no acervo.'));
+  if (hasOffline()) api.on('offline:state', (st) => {
+    const same = offlineShape(st) === offlineShape(S.offline);
+    S.offline = st;
+    if (S.welcomeStep || isViewerOpen()) return;
+    if (same) { paintOffline(); return; }
+    if (['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
+  });
   if (hasShelf()) api.on('shelf:state', (st) => {
     const same = shelfShape(st) === shelfShape(S.shelf);
     S.shelf = st;

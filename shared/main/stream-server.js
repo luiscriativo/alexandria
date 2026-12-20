@@ -104,9 +104,10 @@ class StreamServer extends EventEmitter {
   // ── Páginas de HQ ────────────────────────────────────────────────────────
 
   /** Começa a servir uma HQ de `count` páginas (as páginas chegam com pageReady). */
-  openBook(key, count) {
+  openBook(key, count, { onWant } = {}) {
     this.closeBook(key);
-    this.books.set(key, { pages: new Array(count).fill(null), waiters: new Map(), failed: null });
+    // onWant(n): a página n foi pedida e ainda não existe (HQ aberta por streaming: busca só o que é pedido)
+    this.books.set(key, { pages: new Array(count).fill(null), waiters: new Map(), failed: null, onWant: onWant || null });
     return { base: `${this.base()}/pg/${this.token}/${encodeURIComponent(key)}/` };
   }
 
@@ -115,6 +116,13 @@ class StreamServer extends EventEmitter {
     if (!b || index < 0 || index >= b.pages.length) return;
     b.pages[index] = filePath;
     const w = b.waiters.get(index);
+    if (w) { b.waiters.delete(index); w.forEach((fn) => fn()); }
+  }
+
+  /** Uma página não pôde ser preparada: quem a esperava recebe erro (as outras continuam). */
+  pageMissed(key, index) {
+    const b = this.books.get(key);
+    const w = b?.waiters.get(index);
     if (w) { b.waiters.delete(index); w.forEach((fn) => fn()); }
   }
 
@@ -146,7 +154,11 @@ class StreamServer extends EventEmitter {
     const b = this.books.get(rawKey);
     const index = Number(rawIndex);
     if (!b || !Number.isInteger(index) || index < 0 || index >= b.pages.length) { res.writeHead(404); res.end(); return; }
-    if (!b.pages[index] && !b.failed) await this._waitPage(b, index, req);
+    if (!b.pages[index] && !b.failed) {
+      const waiting = this._waitPage(b, index, req);
+      try { b.onWant?.(index); } catch { /* quem prepara as páginas trata os próprios erros */ }
+      await waiting;
+    }
     const file = b.pages[index];
     if (!file || req.destroyed) { if (!res.headersSent && !req.destroyed) { res.writeHead(b.failed ? 500 : 404); res.end(); } return; }
     await this._sendLocal({ path: file, mimeType: mimeOfPath(file), cache: true }, req, res);

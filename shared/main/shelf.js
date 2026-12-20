@@ -87,7 +87,7 @@ class Shelf extends EventEmitter {
     this.cache.on('fetch', (p) => this.emit('fetch', p));
     const shelfStream = Object.create(o.stream);
     shelfStream.fileUrl = (id, mime) => o.stream.fileUrl(`${MARK}${id}`, mime);
-    this.opener = new BookOpener({ cache: this.cache, stream: shelfStream, pagesDir: o.pagesDir });
+    this.opener = new BookOpener({ cache: this.cache, stream: shelfStream, pagesDir: o.pagesDir, streamComics: !!o.streamComics });
     this.opener.on('pages', (p) => this.emit('pages', p));
 
     this._sweep();
