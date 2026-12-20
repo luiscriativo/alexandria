@@ -17,7 +17,7 @@ const LIVE = ['downloading', 'downloaded', 'importing', 'uploading', 'sent'];
 const found = new Map(); // guid → capa achada na internet ('' = não achou)
 
 /** O estado da busca fica guardado: sair e voltar para a tela não perde a página nem os marcados. */
-const Q = S.search = S.search || { kind: 'book', query: '', page: 1, source: 'all', sort: '', format: '', loading: false, error: null, data: null, picked: new Map(), open: null, details: null, seq: 0 };
+const Q = S.search = S.search || { kind: 'book', query: '', page: 1, source: 'all', sort: '', format: '', seen: 'hide', loading: false, error: null, data: null, picked: new Map(), open: null, details: null, seq: 0 };
 
 let repaint = () => {};
 /** O app (app.js) diz como redesenhar a tela e a ficha. */
@@ -130,6 +130,24 @@ async function grab(list) {
 // ── Capas achadas na internet (para as fontes que não mandam imagem) ─────
 
 let coverWatch = null;
+/**
+ * Marca (ou desmarca) como verificado: é o que você já olhou e decidiu não baixar agora. O que
+ * está verificado some da grade e só volta pelo filtro "Verificados" ou "Todos".
+ */
+async function markSeen(list, on = true) {
+  const guids = list.map((r) => r.guid);
+  const r = await api.dl.seen(guids, on);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível marcar.'); return; }
+  const set = new Set(guids);
+  if (Q.data) for (const x of Q.data.results) if (set.has(x.guid)) x.seen = on;
+  if (Q.details?.result && set.has(Q.details.result.guid)) Q.details.result.seen = on;
+  // O que foi verificado deixa de estar marcado para baixar
+  if (on) for (const g of guids) Q.picked.delete(g);
+  if (list.length > 1) toast('success', on ? `${plural(r.changed, 'marcado como verificado', 'marcados como verificados')}.` : `${plural(r.changed, 'voltou', 'voltaram')} para "A verificar".`);
+  if (on && Q.seen === 'hide' && set.has(Q.open)) { Q.open = null; Q.details = null; }
+  repaint({ keepTop: true });
+}
+
 function watchCovers(grid) {
   coverWatch?.disconnect();
   if (!S.settings?.dlCoverLookup) return;
@@ -172,7 +190,7 @@ function tileEl(r) {
   const live = isLive(r);
   const few = r.seeders != null && r.seeders <= 1;
   const open = (e) => { e.stopPropagation(); openDetails(r.guid); };
-  return h(`article.book.tile.dl-tile${on ? '.checked' : ''}${r.owned ? '.owned' : ''}${live ? '.live' : ''}${Q.open === r.guid ? '.sel' : ''}`, {
+  return h(`article.book.tile.dl-tile${on ? '.checked' : ''}${r.owned ? '.owned' : ''}${live ? '.live' : ''}${Q.open === r.guid ? '.sel' : ''}${r.seen ? '.seen' : ''}`, {
     dataset: { guid: r.guid, ...(r.poster || found.has(r.guid) ? {} : { nocover: '1' }) }, tabindex: 0,
     title: live ? 'Já está nos downloads: clique para ver' : on ? 'Clique para desmarcar' : 'Clique para marcar e baixar',
     onclick: () => toggle(r),
@@ -182,6 +200,7 @@ function tileEl(r) {
     coverEl({ kind: r.kind || 'book', title: d.title || r.title }, r.poster || null),
     r.format ? h('span.cover-badge', fmtName(r.format)) : null,
     live ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
+    live ? null : h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da grade)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen([r], !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
     h('div.dl-status', statusBadges(r)),
     r.freeleech ? h('span.dl-free', { title: 'Freeleech: não conta no seu ratio' }, 'Free') : null),
   h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.title}\nClique para ver os detalhes`, onclick: open }, d.title || r.title),
@@ -244,7 +263,8 @@ export function searchInspector() {
       : h('div.col', { style: { gap: '6px' } },
         h('div.row', { style: { gap: '8px' } },
           busyButton('Baixar agora', { kind: 'primary', iconName: 'download' }, () => grab([r])),
-          button(on ? 'Desmarcar' : 'Marcar', { iconName: on ? 'x' : 'check', onClick: () => toggle(r) })),
+          button(on ? 'Desmarcar' : 'Marcar', { iconName: on ? 'x' : 'check', onClick: () => toggle(r) }),
+          button(r.seen ? 'Voltar para a verificar' : 'Já verifiquei', { kind: 'ghost', iconName: r.seen ? 'undo' : 'eye-off', title: r.seen ? 'Volta a aparecer na grade' : 'Não vou baixar agora: some da grade até o filtro pedir', onClick: () => markSeen([r], !r.seen) })),
         h('div.small.faint', `Vai para: ${TARGETS.find(([v]) => v === target())[1].toLowerCase()} (a escolha fica na barra de baixo).`)),
     h('dl.kv', [
       ['Fonte', r.siteName],
@@ -299,8 +319,14 @@ export function searchView() {
   const d = Q.data;
   const all = d?.results || [];
   const byFormat = (r) => !Q.format || (Q.format === 'other' ? !FORMATS_OF[Q.kind].includes(r.format) : r.format === Q.format);
-  const visible = all.filter((r) => byFormat(r) && !(hide && r.owned && !Q.picked.has(r.guid)));
-  const hidden = all.filter((r) => byFormat(r)).length - visible.length;
+  // Verificados: escondidos (o normal), só eles, ou tudo. O que está marcado para baixar continua à vista.
+  const bySeen = (r) => Q.seen === 'all' || Q.picked.has(r.guid) || (Q.seen === 'only') === !!r.seen;
+  const inFormat = all.filter(byFormat);
+  const visible = inFormat.filter((r) => bySeen(r) && !(hide && r.owned && !Q.picked.has(r.guid)));
+  const seenHidden = Q.seen === 'hide' ? inFormat.filter((r) => r.seen && !Q.picked.has(r.guid)).length : 0;
+  const hidden = inFormat.filter(bySeen).length - visible.length;
+  const seenSeg = h('div.segmented', { title: 'O que você já verificou fica escondido até você pedir' }, [['hide', 'A verificar'], ['only', 'Verificados'], ['all', 'Todos']].map(([k, label]) =>
+    h(`button${Q.seen === k ? '.active' : ''}`, { type: 'button', onclick: () => { Q.seen = k; Q.open = null; repaint({ keepTop: true }); } }, label)));
 
   const srcChip = (key, label, s) => h(`button.chip${Q.source === key ? '.active' : ''}${s?.error && !s.soft ? '.warn' : ''}`, {
     title: s?.error ? `${label}: ${s.error}` : s?.paged ? `${label}: com páginas` : s ? `${label}: só o que entrou por último` : undefined,
@@ -329,7 +355,9 @@ export function searchView() {
       : emptyState('wifi-off', 'Não consegui buscar', Q.error, button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => load({ fresh: true }) }));
   } else if (!visible.length) {
     const answered = (d?.sources || []).filter((s) => !s.error && (Q.source === 'all' || s.key === Q.source)).length;
-    content = hidden
+    content = seenHidden
+      ? emptyState('check-circle', 'Você já verificou todos desta página', `${plural(seenHidden, 'item desta página está marcado', 'itens desta página estão marcados')} como verificado${hidden ? ` e ${plural(hidden, 'já está', 'já estão')} no acervo` : ''}.`, button('Próxima página', { kind: 'primary', iconName: 'chevron-right', onClick: () => goPage(Q.page + 1) }), button('Ver os verificados', { onClick: () => { Q.seen = 'only'; repaint({ keepTop: true }); } }))
+      : hidden
       ? emptyState('check-circle', 'Você já tem todos desta página', `${plural(hidden, 'item desta página já está', 'itens desta página já estão')} no acervo e ${hidden === 1 ? 'ficou escondido' : 'ficaram escondidos'}.`, button('Mostrar os que já tenho', { onClick: async () => { const r = await api.settings.set({ dlHideOwned: false }); if (!r?.error) S.settings = r.settings; repaint(); } }), d?.hasNext ? button('Próxima página', { kind: 'primary', iconName: 'chevron-right', onClick: () => goPage(Q.page + 1) }) : null)
       : Q.query
         ? emptyState('search', `Nada encontrado para “${Q.query}”`, `${answered ? `${plural(answered, 'fonte respondeu', 'fontes responderam')} e nenhuma tem` : 'Nenhuma fonte respondeu com'} esse título ou autor${Q.format ? ' neste formato' : ''}. Tente o sobrenome do autor ou uma palavra só do título.`, button('Limpar a busca e ver as novidades', { onClick: () => { input.value = ''; setQuery(''); } }))
@@ -340,9 +368,20 @@ export function searchView() {
     setTimeout(() => { if (grid.isConnected) watchCovers(grid); }, 0);
   }
 
-  const line = d ? h('div.row.small.faint', { style: { gap: '10px' } },
+  // Na frente da contagem, como nas Fontes do Telegram: o que ver e, ao lado, marcar em bloco
+  const line = d ? h('div.row.small.faint', { style: { gap: '10px', flexWrap: 'wrap' } },
+    seenSeg,
     h('span', `${plural(visible.length, ...KIND_NOUN[Q.kind])}${Q.query ? ` para “${Q.query}”` : ' · novidades'}${Q.page > 1 ? ` · página ${Q.page}` : ''}`),
     hidden ? h('span', `· ${plural(hidden, 'escondido por já estar', 'escondidos por já estarem')} no acervo`) : null,
+    seenHidden ? h('span', `· ${plural(seenHidden, 'verificado escondido', 'verificados escondidos')} nesta página`) : null,
+    // A busca dos sites vem por páginas: marcar de uma vez vale para o que esta página mostra
+    visible.length && Q.seen !== 'all' ? button(Q.seen === 'only' ? `Voltar ${visible.length === 1 ? 'o' : `os ${visible.length}`} desta página para a verificar` : `Já verifiquei ${visible.length === 1 ? 'o' : `os ${visible.length}`} desta página`, { size: 'small', kind: 'ghost', iconName: Q.seen === 'only' ? 'undo' : 'eye-off', title: 'Vale para o que esta página mostra agora (menos o que está baixando)', onClick: async () => {
+      const list = visible.filter((r) => !isLive(r) && (Q.seen === 'only') === !!r.seen);
+      if (!list.length) return;
+      const on = Q.seen !== 'only';
+      if (!(await confirmDialog({ title: on ? `Marcar ${list.length} como verificados?` : `Voltar ${list.length} para "A verificar"?`, message: on ? 'Tudo o que esta página mostra some da grade e só volta pelo filtro "Verificados". Nada é apagado e dá para desfazer.' : 'Tudo o que esta página mostra volta para a grade normal.', confirmLabel: on ? 'Marcar como verificados' : 'Voltar para a verificar' }))) return;
+      await markSeen(list, on);
+    } }) : null,
     Q.loading ? h('span.row', { style: { gap: '6px' } }, icon('loader', 'spin'), 'atualizando…') : null) : null;
 
   const body = h(`div.page.wide.dl-search-page${Q.loading && d ? '.loading' : ''}`,

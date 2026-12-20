@@ -291,3 +291,36 @@ document.addEventListener('click', (e) => {
   const href = a.getAttribute('href');
   if (/^(https?|tg):/i.test(href)) { e.preventDefault(); window.api.openExternal(href); }
 });
+
+/**
+ * Sem pisca-pisca nas atualizações de andamento. As telas trocam pedaços inteiros por outros
+ * recém-desenhados (uma faixa de leitura, uma linha de download, a lista); cada pedaço novo
+ * recomeçava as animações: o aviso "entrava" de novo (some e aparece) e o ícone girando voltava ao
+ * início. Aqui, uma vez só para o app todo:
+ *  - o que gira ou pulsa sem parar acompanha um relógio único, então continua de onde estava;
+ *  - a animação de entrada só toca no que é novo de verdade, não no que só foi redesenhado no lugar
+ *    de outro igual (mesma etiqueta e mesmas classes, no mesmo lugar).
+ */
+export function steadyAnimations(rootEl = document.body) {
+  if (!rootEl || typeof MutationObserver !== 'function' || typeof rootEl.getAnimations !== 'function') return () => {};
+  const sig = (n) => `${n.tagName}.${typeof n.className === 'string' ? n.className : ''}`;
+  const obs = new MutationObserver((records) => {
+    const removed = new Map(); // onde → assinaturas do que saiu neste lote
+    for (const r of records) for (const n of r.removedNodes) if (n.nodeType === 1) { let s = removed.get(r.target); if (!s) removed.set(r.target, s = new Set()); s.add(sig(n)); }
+    for (const r of records) for (const n of r.addedNodes) {
+      if (n.nodeType !== 1 || !n.isConnected) continue;
+      const redrawn = removed.get(r.target)?.has(sig(n));
+      let list;
+      try { list = n.getAnimations({ subtree: true }); } catch { continue; }
+      for (const a of list) {
+        try {
+          const endless = a.effect?.getComputedTiming?.().iterations === Infinity;
+          if (endless) a.startTime = 0; // todos na mesma fase do relógio da página
+          else if (redrawn && a.animationName) a.finish(); // só animação de CSS (entrada), não transições
+        } catch { /* animação já encerrada */ }
+      }
+    }
+  });
+  obs.observe(rootEl, { childList: true, subtree: true });
+  return () => obs.disconnect();
+}

@@ -317,3 +317,55 @@ test('andamento da leitura: em qual fonte está, quanto já foi de quanto e a fr
   assert.equal(s.src._fraction({ complete: true }), 1);
   assert.equal(s.src._fraction({}), 0);
 });
+
+test('verificados: o que você já olhou some da busca, volta pelo filtro, e fica guardado', async () => {
+  const s = await setup({ docs: 40 });
+  await s.src.refresh();
+  assert.equal(s.src.search({}).total, 43);
+  assert.equal(s.src.state().seen, 0);
+
+  // Um por um
+  const tex5 = s.src.search({ q: 'tex 5' }).results[0];
+  assert.equal(tex5.seen, false);
+  assert.equal(s.src.markSeen([tex5.ref, 'c100:99999']).changed, 1, 'o que não existe é ignorado');
+  assert.equal(s.src.search({ q: 'tex 5' }).total, 0, 'some da busca normal');
+  assert.deepEqual(s.src.search({ q: 'tex 5', seen: 'only' }).results.map((r) => [r.id, r.seen]), [[5, true]]);
+  assert.equal(s.src.search({ q: 'tex 5', seen: 'all' }).total, 1);
+  assert.equal(s.src.search({}).total, 42);
+  assert.equal(s.src.state().seen, 1);
+  assert.equal(s.src.markSeen([tex5.ref]).changed, 0, 'marcar de novo não muda nada');
+
+  // Tudo o que uma busca mostra, de uma vez (respeita os filtros e o "ocultar os que já tenho")
+  assert.equal(s.src.markSeenQuery({ q: 'tex', format: 'cbz' }).changed, 39, 'as 40 edições menos a que já estava marcada');
+  assert.equal(s.src.markSeenQuery({ source: 'c200', hideOwned: true }).changed, 1, 'a que já está no acervo fica de fora');
+  assert.deepEqual(s.src.search({}).results.map((r) => r.name).sort(), ['Dom Casmurro - Machado de Assis.epub', 'Os Incríveis nº 2 - Editora Abril.cbz']);
+  assert.equal(s.src.state().seen, 41);
+
+  // Guardado no disco: outro início do Admin lembra
+  s.src.flushSeen();
+  const again = new TelegramSources({ dir: s.root, telegram: {}, getFolderId: () => 7 });
+  assert.equal(again.search({}).total, 2);
+  assert.equal(again.search({ seen: 'only' }).total, 41);
+
+  // Voltar para "a verificar": um, e depois todos os de uma busca
+  assert.equal(s.src.markSeen([tex5.ref], false).changed, 1);
+  assert.equal(s.src.search({ q: 'tex 5' }).total, 1);
+  assert.equal(s.src.markSeenQuery({ q: 'tex' }, false).changed, 39);
+  assert.equal(s.src.search({ q: 'tex' }).total, 40);
+
+  // Arquivo que chega depois não nasce verificado; arquivo apagado na fonte sai da lista de verificados
+  s.src.markSeenQuery({ q: 'tex' });
+  const file = path.join(s.conta, 'fontes', 'c100', 'messages.json');
+  const msgs = JSON.parse(fs.readFileSync(file, 'utf8'));
+  msgs.push({ id: 900, name: 'Tex Gigante 01.cbr', date: 99990 });
+  fs.writeFileSync(file, JSON.stringify(msgs.filter((m) => m.id !== 7)));
+  await s.src.refresh();
+  assert.deepEqual(s.src.search({ q: 'tex' }).results.map((r) => r.name), ['Tex Gigante 01.cbr']);
+  assert.deepEqual(await s.src.verify(['c100:7']), ['c100:7']);
+  s.src.flushSeen();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.root, 'tg-fontes', 'verificados', 'c100.json'), 'utf8')).includes(7), false);
+
+  // A fonte saiu de vez: os verificados dela saem junto
+  s.src.folderChanged();
+  assert.deepEqual(fs.existsSync(path.join(s.root, 'tg-fontes', 'verificados')) ? fs.readdirSync(path.join(s.root, 'tg-fontes', 'verificados')) : [], []);
+});

@@ -1,5 +1,5 @@
 // Alexandria Admin — interface de catalogação (sempre no tema escuro, de tinta).
-import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, telegramMessageUrl, colorFor, initials, countdown } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, lazyFill, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, telegramMessageUrl, colorFor, initials, countdown, steadyAnimations } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsView } from './shared/diagnostics.js';
@@ -945,6 +945,7 @@ async function boot() {
       else renderContent({ keepTop: true });
     } else refreshRail();
   });
+  steadyAnimations(); // andamento sem pisca-pisca: ver shared/renderer/ui.js
   api.on('catalog:status', (s) => {
     const before = S.catStatus;
     S.catStatus = s;

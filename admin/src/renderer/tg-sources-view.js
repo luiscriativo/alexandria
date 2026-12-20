@@ -19,6 +19,7 @@ const T = S.tgs = S.tgs || {
   st: null,           // estado vindo do processo principal (fontes, leitura em andamento, downloads)
   folders: null,      // pastas do Telegram (para escolher)
   q: '', format: '', source: '', sort: 'date', hideOwned: false,
+  seen: 'hide',       // 'hide' = só o que falta verificar · 'only' = só os verificados · 'all' = tudo
   results: [], total: 0, loading: false, seq: 0,
   checked: new Set(),
   loaded: false,
@@ -106,7 +107,7 @@ async function search({ keep = false, more = false } = {}) {
   T.loading = true;
   if (!keep && !more) { api.tgs.coversDrop(); repaintImpl({}); }
   const offset = more ? T.results.length : 0;
-  const r = await api.tgs.search({ q: T.q, format: T.format, source: T.source, sort: T.sort, hideOwned: T.hideOwned, offset, limit: more || !keep ? PAGE : Math.max(PAGE, T.results.length) });
+  const r = await api.tgs.search({ q: T.q, format: T.format, source: T.source, sort: T.sort, hideOwned: T.hideOwned, seen: T.seen, offset, limit: more || !keep ? PAGE : Math.max(PAGE, T.results.length) });
   if (seq !== T.seq) return;
   T.loading = false;
   if (r?.ok) { T.results = more ? [...T.results, ...r.results] : r.results; T.total = r.total; }
@@ -283,6 +284,48 @@ async function identify(r) {
 
 // ── Lista ────────────────────────────────────────────────────────────────
 
+/**
+ * Marca (ou desmarca) como verificado: é o que você já olhou e decidiu não baixar agora. O que
+ * está verificado some da tela e só volta pelo filtro "Verificados" ou "Todos".
+ */
+async function markSeen(refs, on = true) {
+  const r = await api.tgs.seen(refs, on);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível marcar.'); return; }
+  T.st = r.state;
+  const set = new Set(refs);
+  for (const ref of refs) T.checked.delete(ref);
+  if (T.seen === 'all') { for (const x of T.results) if (set.has(x.ref)) x.seen = on; } else {
+    // Saem da lista na hora, sem procurar tudo de novo
+    const before = T.results.length;
+    T.results = T.results.filter((x) => !set.has(x.ref));
+    T.total = Math.max(0, T.total - (before - T.results.length));
+  }
+  // A tela ficou curta: busca mais para completar
+  if (T.results.length < Math.min(PAGE, T.total)) { search({ keep: true }); return; }
+  repaintImpl({ keepTop: true });
+}
+
+/** Marca de uma vez tudo o que a busca e os filtros de agora mostram (depois de você confirmar). */
+async function markSeenAll() {
+  const on = T.seen !== 'only';
+  const n = T.total.toLocaleString('pt-BR');
+  const what = [T.q ? `a busca "${T.q}"` : '', T.format ? 'o formato escolhido' : '', T.source ? 'a fonte escolhida' : ''].filter(Boolean).join(', ');
+  if (!(await confirmDialog({
+    title: on ? `Marcar ${n} como verificados?` : `Voltar ${n} para "A verificar"?`,
+    message: on ? `Tudo o que aparece agora (${what}) some da tela e só volta pelo filtro "Verificados". Nada é apagado e dá para desfazer.` : `Tudo o que aparece agora (${what || 'todos os verificados'}) volta para a lista normal.`,
+    confirmLabel: on ? 'Marcar como verificados' : 'Voltar para a verificar',
+  }))) return;
+  const r = await api.tgs.seenQuery({ q: T.q, format: T.format, source: T.source, hideOwned: T.hideOwned }, on);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível marcar.'); return; }
+  T.st = r.state;
+  T.checked.clear();
+  toast('success', on ? `${r.changed.toLocaleString('pt-BR')} marcados como verificados.` : `${r.changed.toLocaleString('pt-BR')} voltaram para "A verificar".`);
+  search();
+}
+
+/** O botão de um item: "já verifiquei" (ou "voltar para a verificar", quando ele já está verificado). */
+const seenButton = (r, extra = {}) => button(extra.label || '', { size: 'small', kind: 'ghost', iconName: r.seen ? 'undo' : 'eye-off', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', onClick: () => markSeen([r.ref], !r.seen) });
+
 const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['waiting', 'downloading', 'importing'].includes(d.state));
 
 function setChecked(r, on) {
@@ -325,12 +368,13 @@ async function openDetails(r) {
         status)),
     actions: [
       { label: 'Fechar', value: null },
+      busy ? null : { label: r.seen ? 'Voltar para a verificar' : 'Já verifiquei', iconName: r.seen ? 'undo' : 'eye-off', value: 'seen' },
       busy ? null : { label: 'Identificar…', iconName: 'edit', value: 'identify' },
       busy ? null : { label: 'Baixar', kind: 'primary', iconName: 'download', value: 'download', autofocus: true },
     ].filter(Boolean),
   });
   if (gone || !v) return;
-  if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
+  if (v === 'seen') await markSeen([r.ref], !r.seen); else if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
 }
 
 /** O cartão da grade: clicar na capa marca para baixar; clicar no título abre a ficha. */
@@ -346,7 +390,7 @@ function tile(r) {
     const ck = el.querySelector('.tile-ck');
     if (ck) { ck.classList.toggle('on', now); clear(ck, now ? icon('check') : null); }
   };
-  return h(`article.book.tile.dl-tile.tgs-tile${on ? '.checked' : ''}${r.owned ? '.owned' : ''}${busy ? '.live' : ''}`, {
+  return h(`article.book.tile.dl-tile.tgs-tile${on ? '.checked' : ''}${r.owned ? '.owned' : ''}${busy ? '.live' : ''}${r.seen ? '.seen' : ''}`, {
     dataset: { ref: r.ref }, tabindex: 0,
     title: busy ? 'Já está baixando: clique para ver' : 'Clique na capa para marcar; no título, para ver antes de baixar',
     onclick: toggle,
@@ -356,6 +400,7 @@ function tile(r) {
     coverTile(r),
     h('span.cover-badge', (r.ext || '?').toUpperCase()),
     busy ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
+    busy ? null : h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen([r.ref], !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
     h('div.dl-status', busy ? h('span.badge.signal', DL_STATE[busy.state]) : r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}"` }, icon('check'), 'No acervo') : null)),
   h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: (e) => { e.stopPropagation(); openDetails(r); } }, cleanName(r.name)),
   h('div.book-sub.ellipsis', r.source),
@@ -364,7 +409,7 @@ function tile(r) {
 
 function row(r) {
   const busy = busyOf(r);
-  return h('div.dl-row', { dataset: { ref: r.ref } },
+  return h(`div.dl-row${r.seen ? '.tgs-seen-row' : ''}`, { dataset: { ref: r.ref } },
     h('input.check', { type: 'checkbox', checked: T.checked.has(r.ref), 'aria-label': `Marcar ${r.name}`, onchange: (e) => setChecked(r, e.target.checked) }),
     h('button.tgs-open', { type: 'button', title: 'Ver antes de baixar', onclick: () => openDetails(r) }, coverBox(r)),
     h('span.badge.outline', { style: { flex: 'none', minWidth: '44px', justifyContent: 'center' } }, (r.ext || '?').toUpperCase()),
@@ -374,6 +419,7 @@ function row(r) {
       h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · '))),
     busy ? h('span.badge.signal', DL_STATE[busy.state])
       : h('div.row', { style: { gap: '6px', flex: 'none' } },
+        seenButton(r),
         button('Identificar…', { size: 'small', iconName: 'edit', title: 'Corrigir título, autor, série, número e tipo antes de baixar', onClick: () => identify(r) }),
         busyButton('Baixar', { size: 'small', kind: 'primary', iconName: 'download', busyLabel: '' }, () => download([{ ref: r.ref }]))));
 }
@@ -384,6 +430,8 @@ function bulkBar() {
   el.append(h('div.row', { style: { gap: '10px', padding: '8px 2px' } },
     h('span.count-label', `${plural(T.checked.size, 'marcado', 'marcados')}`),
     busyButton(`Baixar ${T.checked.size}`, { size: 'small', kind: 'primary', iconName: 'download', busyLabel: 'Pondo na fila…' }, () => download([...T.checked].map((ref) => ({ ref })))),
+    T.seen === 'only' ? busyButton(`Voltar ${T.checked.size} para a verificar`, { size: 'small', iconName: 'undo', busyLabel: 'Marcando…' }, () => markSeen([...T.checked], false))
+      : busyButton(`Já verifiquei ${T.checked.size}`, { size: 'small', iconName: 'eye-off', busyLabel: 'Marcando…', title: 'Marca como verificados: somem da tela e só voltam pelo filtro' }, () => markSeen([...T.checked], true)),
     button('Desmarcar', { size: 'small', kind: 'ghost', onClick: () => { T.checked.clear(); repaintImpl({ keepTop: true }); } })));
   return el;
 }
@@ -426,6 +474,13 @@ export function tgSourcesView() {
     h('div.page-head', { style: { flexWrap: 'wrap', gap: '10px' } },
       h('div.segmented', FORMATS.map(([v, label]) => h(`button${T.format === v ? '.active' : ''}`, { type: 'button', onclick: () => { T.format = v; search(); } }, label))),
       srcSelect, sortSelect, modeSeg, hide, h('span.spacer'), h('span.count-label', 'baixar para'), targetSeg),
+    h('div.row', { style: { gap: '10px', flexWrap: 'wrap' } },
+      h('div.segmented', { title: 'O que você já verificou fica escondido até você pedir' }, [['hide', 'A verificar'], ['only', `Verificados (${(st.seen || 0).toLocaleString('pt-BR')})`], ['all', 'Todos']].map(([k, label]) =>
+        h(`button${T.seen === k ? '.active' : ''}`, { type: 'button', onclick: () => { T.seen = k; T.checked.clear(); search(); } }, label))),
+      // Marcar tudo de uma vez só vale com uma busca ou um filtro: sem eles seria o acervo inteiro das fontes
+      T.seen !== 'all' && T.total > 0 && (T.q || T.format || T.source)
+        ? button(T.seen === 'only' ? `Voltar ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca para a verificar` : `Já verifiquei ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca`, { size: 'small', kind: 'ghost', iconName: T.seen === 'only' ? 'undo' : 'eye-off', title: 'Vale para tudo o que a busca e os filtros de agora mostram, não só para a página que está na tela', onClick: markSeenAll })
+        : null),
     bulkBar(),
     h('div.panel.pad',
       !live.length ? h('div.empty-line', icon('send'), sources.length ? 'Nenhuma fonte ligada e no ar. Veja em Fontes.' : 'A pasta não tem canais nem grupos. Ponha as fontes nela pelo Telegram e atualize.')
@@ -435,7 +490,7 @@ export function tgSourcesView() {
     list.length < T.total ? h('div.row', { style: { justifyContent: 'center' } }, busyButton(`Mostrar mais (${(T.total - list.length).toLocaleString('pt-BR')} restantes)`, { busyLabel: 'Carregando…' }, () => search({ more: true }))) : null);
   return {
     actions,
-    chips: [h('span.count-label', `${T.total.toLocaleString('pt-BR')} de ${(st.total || 0).toLocaleString('pt-BR')} arquivos · pasta "${st.folderTitle || '—'}"`)],
+    chips: [h('span.count-label', `${T.total.toLocaleString('pt-BR')} de ${(st.total || 0).toLocaleString('pt-BR')} arquivos${T.seen === 'hide' && st.seen ? ` · ${st.seen.toLocaleString('pt-BR')} ${st.seen === 1 ? 'verificado escondido' : 'verificados escondidos'}` : ''} · pasta "${st.folderTitle || '—'}"`)],
     body,
   };
 }

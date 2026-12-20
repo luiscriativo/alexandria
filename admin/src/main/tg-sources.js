@@ -61,6 +61,10 @@ class TelegramSources extends EventEmitter {
     this.indexDir = path.join(this.dir, 'indice');
     this.filesDir = path.join(this.dir, 'baixados');
     this.coversDir = path.join(this.dir, 'capas');
+    this.seenDir = path.join(this.dir, 'verificados');
+    this.seen = new Map();      // chave da fonte → Set dos números das mensagens verificadas
+    this.seenDirty = new Set();
+    this.seenTimer = null;
     this.coverWaiters = new Map(); // ref → promessa da capa em andamento
     this.coverQueue = [];
     this.coverBusy = 0;
@@ -114,6 +118,9 @@ class TelegramSources extends EventEmitter {
     this.index.delete(key);
     fs.rmSync(this._indexFile(key), { force: true });
     fs.rmSync(this._coverDir(key), { recursive: true, force: true });
+    this.seen.delete(key);
+    this.seenDirty.delete(key);
+    fs.rmSync(this._seenFile(key), { force: true });
   }
 
   // ── Capas ────────────────────────────────────────────────────────────────
@@ -196,7 +203,7 @@ class TelegramSources extends EventEmitter {
   state() {
     return {
       ok: true, folderId: this.getFolderId() ?? null, folderTitle: this.folderTitle, sources: this.publicSources(),
-      total: this._live().reduce((n, s) => n + (s.count || 0), 0), syncing: this.syncing, error: this.error, lastRefresh: this.lastRefresh,
+      total: this._live().reduce((n, s) => n + (s.count || 0), 0), seen: this.seenCount(), syncing: this.syncing, error: this.error, lastRefresh: this.lastRefresh,
       downloads: this.downloads.map(({ ac, ...d }) => d),
     };
   }
@@ -398,15 +405,72 @@ class TelegramSources extends EventEmitter {
     this.timer.unref?.();
   }
 
-  shutdown() { clearInterval(this.timer); this.stop(); for (const d of this.downloads) d.ac?.abort(); }
+  shutdown() { clearInterval(this.timer); this.flushSeen(); this.stop(); for (const d of this.downloads) d.ac?.abort(); }
 
   // ── Busca ────────────────────────────────────────────────────────────────
 
+  // ── Verificados: o que você já olhou e decidiu não baixar agora ──────────
+  // Ficam escondidos da busca (a não ser que o filtro peça). Um arquivo pequeno por fonte, só com
+  // os números das mensagens; some junto com a fonte quando ela é apagada de vez.
+
+  _seenFile(key) { return path.join(this.seenDir, `${String(key).replace(/[^a-z0-9]/gi, '')}.json`); }
+
+  _seen(key) {
+    if (!this.seen.has(key)) { const list = readJson(this._seenFile(key), []); this.seen.set(key, new Set(Array.isArray(list) ? list.map(Number) : [])); }
+    return this.seen.get(key);
+  }
+
+  _saveSeenSoon(key) {
+    this.seenDirty.add(key);
+    clearTimeout(this.seenTimer);
+    this.seenTimer = setTimeout(() => this.flushSeen(), 700);
+  }
+
+  flushSeen() {
+    clearTimeout(this.seenTimer);
+    for (const key of this.seenDirty) {
+      const set = this.seen.get(key);
+      if (!set || !set.size) { fs.rmSync(this._seenFile(key), { force: true }); continue; }
+      fs.mkdirSync(this.seenDir, { recursive: true });
+      writeJsonAtomic(this._seenFile(key), [...set]);
+    }
+    this.seenDirty.clear();
+  }
+
+  seenCount() { return this._live().reduce((n, x) => n + this._seen(x.key).size, 0); }
+
+  /** Marca (ou desmarca) estes resultados como verificados. → quantos mudaram */
+  markSeen(refs, on = true) {
+    let changed = 0;
+    for (const ref of refs || []) {
+      const x = this._entry(ref);
+      if (!x) continue;
+      const set = this._seen(x.s.key);
+      if (on ? !set.has(x.e.id) : set.has(x.e.id)) { if (on) set.add(x.e.id); else set.delete(x.e.id); changed++; this._saveSeenSoon(x.s.key); }
+    }
+    if (changed) this._changed();
+    return { ok: true, changed, state: this.state() };
+  }
+
+  /** Marca (ou desmarca) de uma vez tudo o que a busca e os filtros atuais mostram. → quantos mudaram */
+  markSeenQuery(opts = {}, on = true) {
+    let changed = 0;
+    for (const { s: src, e } of this._match({ ...opts, seen: on ? 'hide' : 'only' })) {
+      if (opts.hideOwned && this.ownedOf(e.n)) continue;
+      const set = this._seen(src.key);
+      if (on) set.add(e.id); else set.delete(e.id);
+      changed++;
+      this._saveSeenSoon(src.key);
+    }
+    if (changed) this._changed();
+    return { ok: true, changed, state: this.state() };
+  }
+
   /**
-   * Procura no índice. q: palavras (todas têm de aparecer no nome ou na legenda).
-   * → { total, results: [{ ref, key, id, name, ext, size, caption, date, source, owned }] }
+   * Os arquivos do índice que passam pela busca e pelos filtros (sem ordenar).
+   * seen: 'hide' esconde os verificados (o normal), 'only' mostra só eles, 'all' mostra tudo.
    */
-  search({ q = '', format = '', source = '', hideOwned = false, sort = 'date', offset = 0, limit = 100 } = {}) {
+  _match({ q = '', format = '', source = '', seen = 'hide' } = {}) {
     // Um número na busca vale como número inteiro ("5" não acha "15" nem "2025"), com ou sem zeros à esquerda
     // O "nº" de "Tex nº 12" não conta: muitos arquivos trazem só "Tex 012"
     const words = hay(q).trim().split(' ').filter((w) => w && w !== 'n');
@@ -415,7 +479,9 @@ class TelegramSources extends EventEmitter {
     const out = [];
     for (const s of this._live()) {
       if (source && s.key !== source) continue;
+      const done = this._seen(s.key);
       for (const e of this._entries(s.key)) {
+        if (seen !== 'all' && (seen === 'only') !== done.has(e.id)) continue;
         const ext = extOf(e.n);
         if (fmt && (fmt === 'other' ? KNOWN.includes(ext) : ext !== fmt)) continue;
         if (words.length) {
@@ -425,9 +491,18 @@ class TelegramSources extends EventEmitter {
         out.push({ s, e, ext });
       }
     }
+    return out;
+  }
+
+  /**
+   * Procura no índice. q: palavras (todas têm de aparecer no nome ou na legenda).
+   * → { total, results: [{ ref, key, id, name, ext, size, caption, date, source, owned, seen }] }
+   */
+  search({ q = '', format = '', source = '', hideOwned = false, seen = 'hide', sort = 'date', offset = 0, limit = 100 } = {}) {
+    const out = this._match({ q, format, source, seen });
     const cmp = { date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[sort] || null;
     if (cmp) out.sort(cmp);
-    const shape = ({ s, e, ext }) => ({ ref: `${s.key}:${e.id}`, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n) });
+    const shape = ({ s, e, ext }) => ({ ref: `${s.key}:${e.id}`, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n), seen: this._seen(s.key).has(e.id) });
     if (!hideOwned) return { ok: true, total: out.length, results: out.slice(offset, offset + limit).map(shape) };
     // Esconder o que já está no acervo: a conta só pode ser feita olhando cada um
     const kept = out.map(shape).filter((r) => !r.owned);
@@ -446,6 +521,7 @@ class TelegramSources extends EventEmitter {
     const i = list.findIndex((x) => x.id === Number(id));
     if (i < 0) return;
     list.splice(i, 1);
+    if (this._seen(key).delete(Number(id))) this._saveSeenSoon(key);
     fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg`), { force: true });
     fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg.no`), { force: true });
     if (this.sources[key]) this.sources[key].count = list.length;

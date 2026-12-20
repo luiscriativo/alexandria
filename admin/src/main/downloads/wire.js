@@ -16,6 +16,7 @@ const { parseRelease, parseIssue, key } = require('./release-title');
 const { indexWorks, findOwned, findOwnedIssue, knownAuthor } = require('./owned');
 const { torrentFiles } = require('./torrent-file');
 const { CoverFinder } = require('./cover-finder');
+const { SeenStore } = require('./seen');
 
 const SORTS = ['date', 'seeders', 'size', 'name'];
 const FINAL = new Set(['done', 'error', 'canceled', 'interrupted']);
@@ -103,6 +104,8 @@ function setupDownloads(c) {
   // Resultados que vieram direto de um site baixam pelo próprio site (nunca com a chave do Prowlarr)
   prowlarr.direct = (rel) => { const s = direct[rel.direct]; if (!s) throw Object.assign(new Error('Este resultado não pode ser baixado agora.'), { friendly: true }); return s.torrent(rel); };
   const covers = new CoverFinder({ file: c.userDir('capas-da-busca.json'), lookup: c.lookup });
+  // O que você já olhou na busca e decidiu não baixar agora (some da grade até o filtro pedir)
+  const seen = new SeenStore(c.userDir('busca-verificados.json'));
 
   // ── O que este download virou no acervo ──
 
@@ -303,6 +306,7 @@ function setupDownloads(c) {
       poster: r.poster || covers.cached(p.title, p.author) || '',
       posterFound: !r.poster && !!covers.cached(p.title, p.author),
       owned: has,
+      seen: seen.has(r.guid),
       download: d ? { id: d.id, state: d.state, target: d.target } : null,
     };
   }
@@ -552,6 +556,7 @@ function setupDownloads(c) {
       const r = await c.electron.dialog.showOpenDialog(core.win, { title: 'A pasta "entrada" da biblioteca do Alexandria no Zima', defaultPath: get('zimaInbox') || undefined, properties: ['openDirectory'] });
       return { ok: true, path: r.canceled ? null : r.filePaths[0] };
     });
+    handle('dl:seen', (guids, on) => ({ ok: true, changed: seen.mark(Array.isArray(guids) ? guids.slice(0, 5000) : [], on !== false), total: seen.count() }));
     handle('dl:watch', (on) => { downloads.setWatching(!!on); return { ok: true }; });
     handle('dl:refresh', async () => { await downloads.poll(); return { ok: true }; });
     handle('dl:forget', (id) => { downloads.forget(id); return { ok: true }; });
@@ -635,7 +640,7 @@ function setupDownloads(c) {
   return {
     register, start, changed, copyFor, downloads,
     catalogChanged: () => { ownedIndex = null; changed(); },
-    stop: () => downloads.stop(),
+    stop: () => { if (seen.timer) seen.flush(); downloads.stop(); },
     busy: () => downloads.list().some((r) => r.state === 'importing' && running.has(r.id)),
   };
 }

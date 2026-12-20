@@ -180,6 +180,8 @@ function setupTgSources() {
   core.handle('tgs:search', (opts) => tgSources.search(opts || {}));
   core.handle('tgs:cover', async (ref) => ({ ok: true, file: await tgSources.cover(String(ref)) }));
   core.handle('tgs:coversDrop', () => { tgSources.dropCoverQueue(); return { ok: true }; });
+  core.handle('tgs:seen', (refs, on) => tgSources.markSeen(refs, on !== false));
+  core.handle('tgs:seenQuery', (opts, on) => tgSources.markSeenQuery(opts || {}, on !== false));
   core.handle('tgs:verify', async (refs) => ({ ok: true, gone: await tgSources.verify(refs) }));
   core.handle('tgs:download', (items, target) => tgSources.download(items, target));
   core.handle('tgs:cancel', (ref) => tgSources.cancel(ref));

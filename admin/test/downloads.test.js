@@ -479,3 +479,24 @@ test('destino: só Zima não passa pela importação; mudar o destino depois; ex
     assert.ok(again.list().every((r) => r.target === 'desktop'));
   } finally { await s.close(); }
 });
+
+test('verificados da busca: marca, desmarca, guarda no disco e não cresce sem limite', () => {
+  const { SeenStore } = require('../src/main/downloads/seen');
+  const file = path.join(tmpDir('alexandria-vistos-'), 'busca-verificados.json');
+  const seen = new SeenStore(file, { max: 5, saveDelayMs: 5 });
+  assert.equal(seen.has('g1'), false);
+  assert.equal(seen.mark(['g1', 'g2', '', null, 'g1']), 2, 'vazio e repetido não contam');
+  assert.deepEqual([seen.has('g1'), seen.has('g2'), seen.count()], [true, true, 2]);
+  assert.equal(seen.mark(['g1']), 0, 'marcar de novo não muda nada');
+  assert.equal(seen.mark(['g1', 'g9'], false), 1, 'desmarca só o que estava marcado');
+  seen.flush();
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), ['g2']);
+  // Outro início do Admin lembra
+  const again = new SeenStore(file);
+  assert.equal(again.has('g2'), true);
+  // Passou do limite: saem as marcas mais antigas
+  seen.mark(['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.equal(seen.count(), 5);
+  assert.deepEqual([seen.has('g2'), seen.has('a'), seen.has('f')], [false, false, true]);
+  seen.flush();
+});
