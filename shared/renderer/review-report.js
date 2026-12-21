@@ -31,34 +31,45 @@ export function reportLine(last) {
   return parts.join(' · ');
 }
 
-/** A janela com tudo do último lote. */
-export function openReport(last) {
+const KIND = { comic: 'HQ', manga: 'mangá', book: 'livro', magazine: 'revista' };
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * A janela do último lote: primeiro o que o Claude mudou em cada ficha (campo, como estava e como
+ * ficou; é só para ver, já está gravado) e, recolhido embaixo, quanto a pesquisa gastou.
+ */
+export function openReport(last, { title } = {}) {
   const st = last.stats;
   const t = totalTokens(st);
   const kv = (k, v) => (v ? [h('dt', k), h('dd', v)] : []);
   const changed = last.items.filter((it) => it.fields.length);
-  const row = (it) => h('tr',
-    h('td', h('b', it.title || '—'), it.note ? h('div.small.muted', it.note) : null),
-    h('td', h(`span.badge.${CONF[it.confidence] || 'outline'}`, it.confidence)),
-    h('td.small', it.fields.length ? it.fields.map((f) => FIELD[f] || f).join(', ') : h('span.faint', 'nada mudou')));
+  const same = last.items.filter((it) => !it.fields.length);
+  const val = (f, v) => (f === 'kind' ? KIND[v] || v : v);
+  const change = (c) => h('tr',
+    h('td.label', { style: { whiteSpace: 'nowrap', verticalAlign: 'top', width: '120px' } }, cap(FIELD[c.field] || c.field)),
+    h('td.small', { style: { verticalAlign: 'top' } }, c.now ? [h('span.faint', { style: { textDecoration: 'line-through' } }, val(c.field, c.now)), h('br')] : null, val(c.field, c.next) || h('span.faint', '—')));
+  const card = (it) => h('div.col', { style: { gap: '6px', padding: '12px 0', borderBottom: '1px dashed var(--border)' } },
+    h('div.row', { style: { gap: '8px' } }, h('b.grow', it.title || '—'), h(`span.badge.${CONF[it.confidence] || 'outline'}`, { title: 'Quanto o Claude confia no que achou' }, `confiança ${it.confidence === 'media' ? 'média' : it.confidence}`)),
+    it.note ? h('div.small.muted', it.note) : null,
+    it.changes?.length ? h('table.data', h('tbody', it.changes.map(change))) : h('div.small', it.fields.map((f) => FIELD[f] || f).join(', ')));
   return modal({
-    title: `Último lote revisado pelo Claude · ${plural(last.count, 'obra', 'obras')}`, iconName: 'sparkles', wide: true,
-    body: h('div.col', { style: { gap: '14px' } },
-      last.summary ? h('p.small.muted', last.summary) : null,
-      h('dl.kv', { style: { gridTemplateColumns: '150px 1fr' } },
-        kv('Quando', new Date(last.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })),
-        kv('Fichas atualizadas', `${changed.length} de ${last.count}`),
-        st ? [
-          kv('Tempo', time(st.durationMs)),
-          kv('Pesquisa', `${plural(st.searches, 'busca', 'buscas')} e ${plural(st.fetches, 'página lida', 'páginas lidas')}${st.turns ? `, em ${plural(st.turns, 'rodada', 'rodadas')}` : ''}`),
-          kv('Tokens lidos', `${formatTokens(st.inputTokens)}${st.cachedTokens ? ` (${formatTokens(st.cachedTokens)} do cache, mais baratos)` : ''}`),
-          kv('Tokens escritos', formatTokens(st.outputTokens)),
-          kv('Total', `${formatTokens(t)} tokens${last.count > 1 ? ` · ${formatTokens(t / last.count)} por obra` : ''}`),
-          kv('Preço de API', st.costUsd != null ? `${cost(st.costUsd)}${last.count > 1 ? ` · ${cost(st.costUsd / last.count)} por obra` : ''}` : ''),
-          kv('Modelo', st.model),
-        ] : kv('Gasto', 'O Claude Code não informou o gasto deste lote.')),
-      st ? h('p.small.faint', 'Os tokens lidos incluem o que o próprio Claude Code carrega em toda conversa, além do pedido e das páginas abertas. O preço é o de tabela da API para esse uso; com o login de um plano (Pro, Max…) nada é cobrado à parte: sai da cota do plano.') : null,
-      h('table.data', h('thead', h('tr', h('th', 'Obra'), h('th', 'Confiança'), h('th', 'O que mudou'))), h('tbody', last.items.map(row)))),
+    title: title || `O que o Claude mudou · ${plural(last.count, 'obra pesquisada', 'obras pesquisadas')}`, iconName: 'sparkles', wide: true,
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.small.muted', [`${changed.length ? plural(changed.length, 'ficha foi atualizada', 'fichas foram atualizadas') : 'Nenhuma ficha mudou'} em ${new Date(last.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}. Já está gravado: não é preciso confirmar nada.`, last.summary].filter(Boolean).join(' ')),
+      changed.length ? h('div', changed.map(card)) : null,
+      same.length ? h('p.small.faint', `Sem mudança (o Claude não achou nada melhor do que já estava): ${same.map((it) => it.title || '—').join(' · ')}.`) : null,
+      h('details', h('summary.small', { style: { cursor: 'pointer', color: 'var(--text-2)' } }, 'Quanto esta pesquisa gastou'),
+        h('dl.kv', { style: { gridTemplateColumns: '150px 1fr', marginTop: '10px' } },
+          st ? [
+            kv('Tempo', time(st.durationMs)),
+            kv('Pesquisa', `${plural(st.searches, 'busca', 'buscas')} e ${plural(st.fetches, 'página lida', 'páginas lidas')}${st.turns ? `, em ${plural(st.turns, 'rodada', 'rodadas')}` : ''}`),
+            kv('Tokens lidos', `${formatTokens(st.inputTokens)}${st.cachedTokens ? ` (${formatTokens(st.cachedTokens)} do cache, mais baratos)` : ''}`),
+            kv('Tokens escritos', formatTokens(st.outputTokens)),
+            kv('Total', `${formatTokens(t)} tokens${last.count > 1 ? ` · ${formatTokens(t / last.count)} por obra` : ''}`),
+            kv('Preço de API', st.costUsd != null ? `${cost(st.costUsd)}${last.count > 1 ? ` · ${cost(st.costUsd / last.count)} por obra` : ''}` : ''),
+            kv('Modelo', st.model),
+          ] : kv('Gasto', 'O Claude Code não informou o gasto desta pesquisa.')),
+        st ? h('p.small.faint', { style: { marginTop: '8px' } }, 'Os tokens lidos incluem o que o próprio Claude Code carrega em toda conversa, além do pedido e das páginas abertas. O preço é o de tabela da API para esse uso; com o login de um plano (Pro, Max…) nada é cobrado à parte: sai da cota do plano.') : null)),
     actions: [{ label: 'Fechar', kind: 'primary', value: null }],
   });
 }
@@ -71,11 +82,11 @@ export const MODEL_LABEL = { '': 'Padrão do Claude Code', opus: 'Opus (o mais c
  * Lista para escolher o modelo do Claude. onChange(modelo) grava; se devolver false (não gravou),
  * a lista volta ao que estava. Um modelo configurado que não está na lista aparece como está.
  */
-export function modelSelect({ value = '', disabled = false, onChange }) {
+export function modelSelect({ value = '', disabled = false, onChange, labels = MODEL_LABEL }) {
   let current = value || '';
   const names = Object.keys(MODEL_LABEL).includes(current) ? Object.keys(MODEL_LABEL) : [...Object.keys(MODEL_LABEL), current];
   const sel = h('select.input.facet', { disabled, 'aria-label': 'Modelo do Claude', title: 'Qual modelo do Claude faz a pesquisa. Os mais capazes acertam mais e gastam mais do seu plano.' },
-    names.map((m) => h('option', { value: m, selected: m === current }, MODEL_LABEL[m] || m)));
+    names.map((m) => h('option', { value: m, selected: m === current }, labels[m] || MODEL_LABEL[m] || m)));
   sel.addEventListener('change', async () => {
     const ok = await onChange?.(sel.value);
     if (ok === false) sel.value = current; else current = sel.value;

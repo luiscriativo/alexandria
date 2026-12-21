@@ -50,9 +50,9 @@ test('revisão em lotes: tamanho do lote escolhido, tempo limite e relatório do
   assert.equal(batchTimeout(10), 8 * 60000);
   assert.equal(batchTimeout(30), 23 * 60000, 'lote maior ganha mais tempo');
   const r = buildReport({ at: '2026-12-12T10:00:00Z', summary: 'ok', stats: { inputTokens: 10 }, applied: 1, titleOf: (id) => `Obra ${id}`,
-    items: [{ id: 'a', confidence: 'alta', note: 'edição de 1975', rows: [{ field: 'publisher' }, { field: 'year' }] }, { id: 'b', confidence: 'baixa', note: '', rows: [] }] });
+    items: [{ id: 'a', confidence: 'alta', note: 'edição de 1975', rows: [{ field: 'publisher', now: '', next: 'Vecchi' }, { field: 'year', now: 1975, next: 1977 }, { field: 'authors', now: ['A'], next: ['A', 'B'] }] }, { id: 'b', confidence: 'baixa', note: '', rows: [] }] });
   assert.deepEqual([r.count, r.applied, r.stats.inputTokens], [2, 1, 10]);
-  assert.deepEqual(r.items, [{ id: 'a', title: 'Obra a', confidence: 'alta', note: 'edição de 1975', fields: ['publisher', 'year'] }, { id: 'b', title: 'Obra b', confidence: 'baixa', note: '', fields: [] }]);
+  assert.deepEqual(r.items, [{ id: 'a', title: 'Obra a', confidence: 'alta', note: 'edição de 1975', fields: ['publisher', 'year', 'authors'], changes: [{ field: 'publisher', now: '', next: 'Vecchi' }, { field: 'year', now: '1975', next: '1977' }, { field: 'authors', now: 'A', next: 'A, B' }] }, { id: 'b', title: 'Obra b', confidence: 'baixa', note: '', fields: [], changes: [] }]);
 });
 
 test('gasto de uma pesquisa: tokens lidos (com o cache), escritos, preço, buscas e modelo', () => {

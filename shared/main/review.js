@@ -64,10 +64,13 @@ const batchTimeout = (n) => Math.round((8 + Math.max(0, n - 10) * 0.75) * 60 * 1
  * O que ficou de um lote, para você ver depois: quanto gastou (stats: ver usageOf em claude.js)
  * e, obra a obra, a confiança, a observação do Claude e os campos que mudaram.
  */
+/** Valor de um campo em texto curto, para o relatório ("antes → depois"). */
+const brief = (v) => { const t = v == null || v === '' ? '' : Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'sim' : 'não') : typeof v === 'object' ? JSON.stringify(v) : String(v); return t.length > 400 ? t.slice(0, 399).trimEnd() + '…' : t; };
+
 function buildReport({ at, summary = '', stats = null, items = [], titleOf = () => '', applied = 0 }) {
   return {
     at, summary, stats, count: items.length, applied,
-    items: items.map((it) => ({ id: it.id, title: titleOf(it.id), confidence: it.confidence, note: it.note || '', fields: (it.rows || []).map((r) => r.field) })),
+    items: items.map((it) => ({ id: it.id, title: titleOf(it.id), confidence: it.confidence, note: it.note || '', fields: (it.rows || []).map((r) => r.field), changes: (it.rows || []).map((r) => ({ field: r.field, now: brief(r.now), next: brief(r.next) })) })),
   };
 }
 

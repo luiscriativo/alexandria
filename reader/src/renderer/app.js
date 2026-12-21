@@ -5,7 +5,7 @@ import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './sh
 import { diagnosticsLedger } from './shared/diagnostics.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
-import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
+import { reportLine, modelSelect, openReport } from './shared/review-report.js';
 import { readerMark } from './shared/logos.js';
 import { REQUEST_KIND_LABEL } from './shared/requests.js';
 import {
@@ -679,7 +679,7 @@ function workView() {
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }),
           ...offlineControls(w),
           w.mine ? button('Editar ficha', { size: 'large', iconName: 'edit', onClick: () => editShelfWork(w) }) : null,
-          w.mine && hasClaude() ? busyButton('Buscar dados com o Claude', { size: 'large', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa esta obra na internet e você escolhe o que aproveitar' }, () => suggestShelfWork(w)) : null,
+          w.mine && hasClaude() ? busyButton('Buscar dados com o Claude', { size: 'large', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa esta obra na internet, preenche a ficha e mostra o que mudou' }, () => confirmClaude(shelfWorks(), [w.id])) : null,
           w.mine ? busyButton('Remover da minha estante', { size: 'large', kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, () => removeFromShelf(w)) : null),
         st === 'reading' ? h('div.hero-progress', { style: { marginTop: '18px' } }, h('div.progress.signal', h('div', { style: { width: `${pct}%` } })), h('span.label', `${pct}%${p.pages ? ` · página ${(p.page ?? 0) + 1} de ${p.pages}` : ''} · ${relativeTime(p.updatedAt)}`)) : null,
         h('dl.facts', facts.map(([k, v]) => h('div', h('dt', k), h('dd', Array.isArray(v) && v.every((x) => typeof x === 'string') ? v.join(', ') : v)))),
@@ -1018,8 +1018,8 @@ function shelfPanel() {
       h('p.muted.grow', works.length ? `${plural(works.length, 'obra sua', 'obras suas')} num canal privado do Telegram que só você vê. Também ${works.length === 1 ? 'aparece' : 'aparecem'} em HQs, Livros e Revistas.${canDropOnShelf() ? ' Para adicionar várias de uma vez, arraste arquivos ou pastas para esta tela.' : ''}` : `Suas HQs e livros ficam num canal privado do Telegram que só você vê, e aparecem em todo aparelho em que você entrar com a mesma conta.${canDropOnShelf() ? ' Arraste arquivos ou pastas para esta tela, ou use o botão.' : ''}`),
       busyButton('Adicionar obra', { kind: 'primary', iconName: 'plus', busyLabel: 'Abrindo…' }, () => addToShelf())),
     jobs.length ? section('Enviando', h('div.dl-list', jobs.map(shelfJobRow))) : null,
-    claudeStrip(works),
-    works.length ? bookGrid(sortWorks(works, 'recent')) : h('div.empty-line', icon('bookmark'), 'Nenhuma obra sua ainda. Use "Adicionar obra" e escolha um arquivo CBZ, CBR, PDF, EPUB…'));
+    claudePanel(works),
+    works.length ? mineBody(works) : h('div.empty-line', icon('bookmark'), 'Nenhuma obra sua ainda. Use "Adicionar obra" e escolha um arquivo CBZ, CBR, PDF, EPUB…'));
 }
 
 /** Atualiza só o andamento dos envios (os avisos chegam várias vezes por segundo). */
@@ -1293,8 +1293,6 @@ async function editShelfWork(w) {
 // ── Pesquisar os dados com o Claude (só no desktop) ──────────────────────
 
 const hasClaude = () => hasShelf() && !!api.shelf.claude;
-const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
-const showValue = (k, v) => (v == null || v === '' ? '' : Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'sim' : 'não') : k === 'kind' ? KIND_LABEL[v] || String(v) : String(v));
 
 async function loadClaude() {
   const [st, found] = await Promise.all([api.shelf.claude.state(), api.shelf.claude.find()]);
@@ -1302,108 +1300,172 @@ async function loadClaude() {
   if (S.view.name === 'reading' && S.view.params.tab === 'mine') renderContent({ keepTop: true });
 }
 
-/** Faixa do Claude em Minhas obras: quantas já foram revisadas, o modelo, quantas por vez e os botões. */
-function claudeStrip(works) {
+// O modelo aparece pelo nome, com o que muda na prática ao lado
+const QUALITY_LABEL = { '': 'Padrão do Claude Code', sonnet: 'Sonnet · equilibrado (recomendado)', opus: 'Opus · o mais capaz (gasta mais do plano)', haiku: 'Haiku · o mais rápido (gasta menos)' };
+// O que está digitado na busca, o filtro e as obras marcadas em Minhas obras
+const M = { q: '', filter: 'all', checked: new Set() };
+let paintClaudeAction = () => {};
+const normText = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** O painel do Claude em Minhas obras: o que ele faz, quantas fichas já pesquisou e o botão. */
+function claudePanel(works) {
+  paintClaudeAction = () => {};
   if (!hasClaude() || !works.length) return null;
   if (S.claude === undefined) { S.claude = null; loadClaude(); }
   if (!S.claude) return null;
+  const line = (...kids) => h('div.claude-panel', h('div.row.wrap', { style: { gap: '12px' } }, icon('sparkles'), h('b', 'Completar as fichas com o Claude'), ...kids));
   if (!S.claude.path) {
-    return h('div.row.wrap.review-strip', icon('sparkles'),
-      h('span.small.grow', 'O Claude pode pesquisar na internet os dados das suas obras (autores, editora, ano, sinopse). Para isso, instale o Claude Code neste computador e entre nele uma vez.'),
+    return line(h('span.small.muted.grow', 'Para usar, instale o Claude Code neste computador e entre na sua conta uma vez.'),
       button('Como instalar', { size: 'small', iconName: 'external', onClick: () => api.openExternal('https://docs.claude.com/en/docs/claude-code/setup') }),
-      busyButton('Procurar de novo', { size: 'small', kind: 'ghost', iconName: 'refresh' }, () => loadClaude()));
+      busyButton('Já instalei: procurar de novo', { size: 'small', kind: 'ghost', iconName: 'refresh' }, () => loadClaude()));
   }
   const done = works.filter((w) => w.claudeReview).length;
   const left = works.length - done;
   const batch = S.claude.batch || 10;
   const pct = (done / Math.max(1, works.length)) * 100;
-  const model = modelSelect({ value: S.claude.model || '', onChange: async (m) => {
+  const max = S.claude.batchMax || 50;
+  const last = S.claude.last;
+  // Um botão só: com obras marcadas nas capas ele pesquisa as marcadas; sem nenhuma, as próximas.
+  // O clique abre a confirmação, onde ficam a explicação, o modelo e (só sem seleção) quantas.
+  const action = h('span.claude-action');
+  paintClaudeAction = () => {
+    const n = M.checked.size;
+    action.replaceChildren(...(n
+      ? [button(`Pesquisar ${n === 1 ? 'o item selecionado' : `os ${n} itens selecionados`} com o Claude`, { size: 'small', kind: 'primary', iconName: 'sparkles', disabled: n > max, title: n > max ? `O máximo por vez é ${max}: desmarque alguns` : 'Vale também para obras já pesquisadas: o Claude pesquisa de novo', onClick: () => confirmClaude(works, [...M.checked]) })]
+      : left ? [button(`Pesquisar as próximas ${Math.min(batch, left)} com o Claude`, { size: 'small', kind: 'primary', iconName: 'sparkles', title: 'Para escolher quais, marque as obras nas capas, aqui embaixo', onClick: () => confirmClaude(works, null) })] : []));
+  };
+  paintClaudeAction();
+  return line(
+    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
+    h('span.small.muted', left ? `${done} de ${works.length} já pesquisadas` : `as ${works.length} já pesquisadas`),
+    h('span.spacer'),
+    last ? button('Última pesquisa', { size: 'small', kind: 'ghost', iconName: 'clock', title: `Ver o que o Claude mudou na última pesquisa (${reportLine(last)})`, onClick: () => openReport(last) }) : null,
+    action);
+}
+
+/**
+ * A confirmação antes de pesquisar: o que o Claude vai fazer, em quais obras, e com qual modelo.
+ * Com itens selecionados (ids), a quantidade é a da seleção; sem seleção, a pessoa diz quantas.
+ */
+async function confirmClaude(works, ids) {
+  const picked = ids ? ids.map((id) => works.find((w) => w.id === id)).filter(Boolean) : null;
+  const left = works.filter((w) => !w.claudeReview).length;
+  const max = Math.min(S.claude.batchMax || 50, left || 1);
+  const start = Math.min(S.claude.batch || 10, max);
+  const many = h('input.input', { type: 'number', min: 1, max, step: 1, value: start, 'aria-label': 'Quantas fichas pesquisar agora', style: { width: '72px' } });
+  const model = modelSelect({ value: S.claude.model || '', labels: QUALITY_LABEL, onChange: async (m) => {
     const r = await api.settings.set({ claudeModel: m });
     if (r?.error) { toast('error', r.error); return false; }
     S.settings = r.settings;
     S.claude.model = m;
     return true;
   } });
-  const size = batchInput({ value: batch, max: S.claude.batchMax || 50, onChange: async (n) => {
-    const r = await api.settings.set({ reviewBatch: n });
-    if (r?.error) { toast('error', r.error); return false; }
+  model.style.minWidth = 'min(340px, 100%)'; // o nome inteiro do modelo, sem cortar
+  const go = button('Pesquisar com o Claude', { kind: 'primary', iconName: 'sparkles' });
+  const amount = () => Math.round(Number(many.value));
+  const valid = () => picked || (Number.isFinite(amount()) && amount() >= 1 && amount() <= max);
+  const hint = h('span.small.faint');
+  const paint = () => { go.disabled = !valid(); hint.textContent = valid() ? `de ${left} ainda não pesquisadas, começando pelas que têm menos dados` : `Escolha de 1 a ${max}.`; };
+  many.addEventListener('input', paint);
+  const ok = await modal({
+    title: picked ? `Pesquisar ${picked.length === 1 ? 'o item selecionado' : `os ${picked.length} itens selecionados`} com o Claude` : 'Pesquisar com o Claude', iconName: 'sparkles', dismissValue: false,
+    body: (close) => {
+      go.addEventListener('click', () => { if (valid()) close(true); });
+      paint();
+      return h('div.col', { style: { gap: '14px' } },
+        h('p.small.muted', 'O Claude é uma inteligência artificial. Ele pesquisa cada obra na internet e preenche a ficha sozinho: autores, editora, ano, gênero e sinopse. O que você escreveu à mão fica como está.'),
+        picked
+          ? h('div.col', { style: { gap: '4px' } }, h('span.label', picked.length === 1 ? 'Vai pesquisar' : `Vai pesquisar estas ${picked.length}`),
+            h('div.small', picked.slice(0, 8).map((w) => h('div.ellipsis', displayTitle(w))), picked.length > 8 ? h('div.faint', `e mais ${picked.length - 8}`) : null))
+          : h('div.row.wrap', { style: { gap: '10px' } }, h('span.label', 'Quantas fichas agora'), many, hint),
+        h('div.row.wrap', { style: { gap: '10px' } }, h('span.label', 'Modelo'), model),
+        h('p.small.faint', 'Pode levar alguns minutos e gasta do seu plano do Claude. No fim, você vê o que mudou em cada ficha.'),
+        h('div.row', { style: { justifyContent: 'flex-end', gap: '8px' } }, button('Cancelar', { onClick: () => close(false) }), go));
+    },
+  });
+  if (!ok) return;
+  if (!picked && amount() !== (S.claude.batch || 10)) {
+    const r = await api.settings.set({ reviewBatch: amount() });
+    if (r?.error) { toast('error', r.error); return; }
     S.settings = r.settings;
-    S.claude.batch = n;
-    renderContent({ keepTop: true });
-    return true;
-  } });
-  return [h('div.row.wrap.review-strip',
-    icon('sparkles'),
-    h('span.small', `Revisadas pelo Claude: ${done} de ${works.length}`),
-    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
-    h('span.spacer'),
-    h('span.small.muted', 'Modelo'), model,
-    left ? h('span.small.muted', 'Obras por vez') : null,
-    left ? size : null,
-    left ? busyButton(`Buscar dados (próximas ${Math.min(batch, left)})`, { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runClaudeBatch())
-      : h('span.small.faint', 'Todas já foram revisadas'),
-    button('Escolher obras…', { size: 'small', title: 'Marque as obras que o Claude deve pesquisar (mesmo as já revisadas)', onClick: () => chooseForClaude(works) })),
-  lastReportRow(S.claude.last)];
+    S.claude.batch = amount();
+  }
+  await runClaudeBatch(picked ? picked.map((w) => w.id) : null);
 }
 
+/** O cartão de uma obra sua: o cartão de sempre, mais a caixa de marcar e o selo de "já pesquisada". */
+function mineCard(w, pick, onPick) {
+  const card = bookCard(w);
+  if (!pick) return card;
+  const box = h('input.check', { type: 'checkbox', checked: M.checked.has(w.id), 'aria-label': `Marcar ${displayTitle(w)}` });
+  box.addEventListener('change', () => { if (box.checked) M.checked.add(w.id); else M.checked.delete(w.id); card.classList.toggle('picked', box.checked); onPick(); });
+  card.classList.toggle('picked', box.checked);
+  card.querySelector('.cover-wrap').append(...[
+    h('label.mine-ck', { title: 'Marcar para o Claude pesquisar', onclick: (e) => e.stopPropagation() }, box),
+    w.claudeReview ? h('span.mine-reviewed', { title: 'Ficha já pesquisada pelo Claude' }, icon('sparkles')) : null].filter(Boolean));
+  return card;
+}
+
+/**
+ * A lista das suas obras: busca só nelas, filtro (todas, não revisadas, revisadas) e, com o Claude
+ * instalado, a caixa de marcar em cada capa para escolher o que ele pesquisa.
+ */
+function mineBody(works) {
+  const pick = hasClaude() && !!S.claude?.path;
+  for (const id of [...M.checked]) if (!works.some((w) => w.id === id)) M.checked.delete(id);
+  if (!pick) M.filter = 'all';
+  const max = S.claude?.batchMax || 50;
+  const done = works.filter((w) => w.claudeReview).length;
+  const gridHost = h('div');
+  const selHost = h('div.mine-sel');
+  const count = h('span.small.faint');
+  const visible = () => {
+    const q = normText(M.q.trim());
+    return sortWorks(works, 'recent').filter((w) => (M.filter === 'all' || (M.filter === 'done') === !!w.claudeReview)
+      && (!q || normText([displayTitle(w), w.series, w.publisher, ...(w.authors || []), ...(w.artists || [])].join(' ')).includes(q)));
+  };
+  const paintSel = () => {
+    if (!pick) { selHost.replaceChildren(); paintClaudeAction(); return; }
+    const n = M.checked.size;
+    const list = visible();
+    const free = list.filter((w) => !M.checked.has(w.id));
+    paintClaudeAction();
+    selHost.replaceChildren(...[
+      n ? h('span.small', n > max ? `${n} selecionados: o máximo por vez é ${max}` : plural(n, 'item selecionado', 'itens selecionados')) : h('span.small.faint', 'Marque a caixinha nas capas para escolher quais obras o Claude pesquisa.'),
+      free.length ? button(n ? 'Marcar também as que estão à vista' : `Marcar ${list.length === 1 ? 'a que está' : `as ${Math.min(list.length, max)} que estão`} à vista`, { size: 'small', kind: 'ghost', iconName: 'check', onClick: () => { for (const w of list) { if (M.checked.size >= max) break; M.checked.add(w.id); } paint(); } }) : null,
+      n ? button('Desmarcar', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => { M.checked.clear(); paint(); } }) : null].filter(Boolean));
+  };
+  const paint = () => {
+    const list = visible();
+    count.textContent = list.length === works.length ? '' : `${list.length} de ${works.length}`;
+    if (!list.length) gridHost.replaceChildren(h('div.empty-line', icon('search'), M.q.trim() ? `Nada nas suas obras para “${M.q.trim()}”.` : M.filter === 'done' ? 'Nenhuma ficha foi pesquisada pelo Claude ainda.' : 'Todas as suas fichas já foram pesquisadas pelo Claude.'));
+    else { const grid = h('div.book-grid'); lazyFill(grid, list, (w) => mineCard(w, pick, paintSel), { batch: 48, scrollRoot: '.content' }); gridHost.replaceChildren(grid); }
+    paintSel();
+  };
+  const input = h('input.input', { type: 'search', placeholder: 'Buscar nas minhas obras…', value: M.q, autocomplete: 'off', 'aria-label': 'Buscar nas minhas obras' });
+  let timer = 0;
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { M.q = input.value; paint(); }, 120); });
+  const seg = pick ? h('div.segmented', { role: 'tablist', 'aria-label': 'Quais obras mostrar' }) : null;
+  const paintSeg = () => seg?.replaceChildren(...[['all', `Todas (${works.length})`], ['todo', `Não revisadas (${works.length - done})`], ['done', `Revisadas (${done})`]].map(([k, label]) =>
+    h(`button${M.filter === k ? '.active' : ''}`, { type: 'button', title: k === 'all' ? 'Todas as suas obras' : k === 'done' ? 'Fichas que o Claude já pesquisou' : 'Fichas que o Claude ainda não pesquisou', onclick: () => { M.filter = k; paintSeg(); paint(); } }, label)));
+  paintSeg();
+  paint();
+  return h('div.col', { style: { gap: '14px' } },
+    h('div.row.wrap.mine-tools', h('div.input-wrap', icon('search'), input), seg, count),
+    selHost, gridHost);
+}
+
+/** Pesquisa com o Claude (as próximas não revisadas, ou exatamente as obras dadas) e mostra o que mudou. */
 async function runClaudeBatch(ids = null) {
   const r = await api.shelf.claude.run(ids ? { ids } : undefined);
   if (r?.canceled) { toast('info', 'Pesquisa parada. Nada foi gravado.'); return; }
   if (r?.error) { toast('error', r.error); return; }
   S.claude = { ...S.claude, ...r };
+  if (ids) M.checked.clear();
   renderContent({ keepTop: true });
   if (r.empty) { toast('info', 'Não há obras para pesquisar.'); return; }
-  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra pesquisada', 'obras pesquisadas')}.`);
-}
-
-/** Escolher à mão quais obras o Claude pesquisa. */
-async function chooseForClaude(works) {
-  const max = S.claude?.batchMax || 50;
-  const boxes = sortWorks(works, 'title').map((w) => ({ w, box: h('input.check', { type: 'checkbox' }) }));
-  const count = h('span.small.muted');
-  const go = button('Buscar dados das marcadas', { kind: 'primary', iconName: 'sparkles' });
-  const paint = () => { const n = boxes.filter((b) => b.box.checked).length; count.textContent = n > max ? `${n} marcadas: o máximo por vez é ${max}` : plural(n, 'obra marcada', 'obras marcadas'); go.disabled = !n || n > max; };
-  boxes.forEach((b) => b.box.addEventListener('change', paint));
-  const ids = await modal({
-    title: 'Escolher obras para o Claude', iconName: 'sparkles', wide: true, dismissValue: null,
-    body: (close) => {
-      go.addEventListener('click', () => close(boxes.filter((b) => b.box.checked).map((b) => b.w.id)));
-      paint();
-      return h('div.col', { style: { gap: '12px' } },
-        h('div.row.wrap', { style: { gap: '8px' } },
-          button('Marcar as não revisadas', { size: 'small', onClick: () => { let n = 0; boxes.forEach((b) => { b.box.checked = !b.w.claudeReview && n < max; if (b.box.checked) n++; }); paint(); } }),
-          button('Desmarcar todas', { size: 'small', kind: 'ghost', onClick: () => { boxes.forEach((b) => { b.box.checked = false; }); paint(); } }),
-          h('span.spacer'), count),
-        h('div.ledger', boxes.map(({ w, box }) => h('label.check-line', { style: { cursor: 'pointer' } }, box,
-          h('div.grow', { style: { minWidth: 0 } }, h('div.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', bookSub(w) || (FORMAT_NAME[w.format] || w.format))),
-          w.claudeReview ? h('span.badge.ok', 'Revisada') : h('span.badge.outline', 'Não revisada')))),
-        h('div.row', { style: { justifyContent: 'flex-end', gap: '8px' } }, button('Cancelar', { onClick: () => close(null) }), go));
-    },
-  });
-  if (ids && ids.length) await runClaudeBatch(ids);
-}
-
-/** Uma obra: o Claude pesquisa e a pessoa escolhe, campo a campo, o que aproveitar. */
-async function suggestShelfWork(w) {
-  const r = await api.shelf.claude.suggest(w.id);
-  if (r?.canceled) return;
-  if (r?.error) { toast('error', r.error); return; }
-  const rows = (r.rows || []).filter((x) => FIELD_LABEL[x.field] && showValue(x.field, x.next));
-  if (!rows.length) { toast('info', `O Claude não achou nada para mudar nesta ficha (confiança ${r.confidence}).`); return; }
-  const boxes = {};
-  const ok = await modal({
-    title: 'Sugestões do Claude', iconName: 'sparkles', wide: true, dismissValue: false,
-    body: h('div.col', { style: { gap: '10px' } },
-      h('p.small.muted', [r.summary, r.note, `Confiança: ${r.confidence}.`, 'O que você editou à mão não entra aqui.'].filter(Boolean).join(' ')),
-      h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))),
-        h('tbody', rows.map((x) => h('tr', h('td', (boxes[x.field] = h('input.check', { type: 'checkbox', checked: x.checked || (x.fill && r.confidence !== 'baixa') }))), h('td.label', FIELD_LABEL[x.field]), h('td.small.faint', showValue(x.field, x.now) || '—'), h('td.small', showValue(x.field, x.next))))))),
-    actions: [{ label: 'Cancelar', value: false }, { label: 'Usar os marcados', kind: 'primary', value: true }],
-  });
-  if (!ok) return;
-  const patch = Object.fromEntries(rows.filter((x) => boxes[x.field].checked).map((x) => [x.field, x.next]));
-  if (!Object.keys(patch).length) return;
-  const res = await api.shelf.update(w.id, patch, { source: 'claude' });
-  if (res?.error) toast('error', res.error); else toast('success', 'Ficha atualizada com o que o Claude achou.');
+  if (r.last) openReport(r.last);
+  else toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou.`);
 }
 
 /** O Claude trabalhando: cobre a tela, mostra o que ele está fazendo e deixa parar. */
@@ -1416,11 +1478,11 @@ function paintClaudeBusy(b) {
     const el = h('div.modal-backdrop', h('div.modal', { role: 'alertdialog', 'aria-busy': 'true', 'aria-live': 'polite' },
       h('div.body', h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)),
         h('div.progress.signal.indeterminate', h('div')),
-        h('div.row', h('span.small.faint.grow', 'Pode levar alguns minutos. Só os nomes dos arquivos e os dados já conhecidos vão para o Claude.'), button('Parar', { size: 'small', iconName: 'x', onClick: () => api.shelf.claude.stop() })))));
+        h('div.row', h('span.small.faint.grow', 'O Claude está procurando na internet e vai preencher as fichas. Pode levar alguns minutos. Só os nomes dos arquivos e os dados já conhecidos vão para ele.'), button('Parar', { size: 'small', iconName: 'x', onClick: () => api.shelf.claude.stop() })))));
     claudeCover = { el, text, sub };
     document.body.append(el);
   }
-  claudeCover.text.textContent = b.message || 'Pesquisando com o Claude…';
+  claudeCover.text.textContent = b.message || 'O Claude está pesquisando…';
   claudeCover.sub.textContent = b.detail || '';
 }
 
