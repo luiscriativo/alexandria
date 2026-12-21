@@ -3,7 +3,7 @@
   "productName": "Alexandria Admin",
   "desktopName": "alexandria-admin.desktop",
   "description": "Catalogação de HQs e livros num canal privado do Telegram, com metadados automáticos e sugestões do Claude.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "main": "src/main/index.js",
   "author": {
     "name": "Luis Criativo",
