@@ -98,7 +98,7 @@ test('erros do Claude viram mensagens claras (login, sem resposta, sem programa)
   const dir2 = tmp();
   const mute = fakeClaude(dir2, `process.stderr.write('falhou feio\\n'); process.exit(3);`);
   await assert.rejects(claude.runClaude({ exe: mute, prompt: 'x', workDir: dir2 }), /não respondeu: falhou feio/);
-  await assert.rejects(claude.runClaude({ exe: '', prompt: 'x', workDir: dir }), /Não encontrei o Claude Code/);
+  await assert.rejects(claude.runClaude({ exe: '', prompt: 'x', workDir: dir }), /preciso ter o Claude Code neste computador/);
 });
 
 test('Claude pode ser cancelado e tem tempo limite', async () => {
@@ -200,4 +200,22 @@ test('zip: só os arquivos escolhidos, na raiz e na ordem dada (pasta de página
   const ac = new AbortController(); ac.abort();
   await assert.rejects(zipFolder(pages, path.join(dir, 'b.cbz'), { signal: ac.signal }), /CANCELED/);
   assert.equal(fs.existsSync(path.join(dir, 'b.cbz')), false, 'cancelado não deixa arquivo pela metade');
+});
+
+test('Claude instalado pelo npm no Windows: o caminho sem extensão vira o .cmd e a pesquisa roda', { skip: process.platform !== 'win32' }, async () => {
+  // A pasta fica como a do npm/nvm: "claude" (para o Git Bash), "claude.cmd" e "claude.ps1"
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\nexit 0\n');
+  fs.writeFileSync(path.join(dir, 'claude.ps1'), 'exit 0\r\n');
+  fs.writeFileSync(path.join(dir, 'claude.cmd'), '@echo off\r\necho {"type":"result","structured_output":{"works":[],"summary":"ok"}}\r\n');
+  const cmd = path.join(dir, 'claude.cmd');
+  assert.equal(claude.runnablePath(path.join(dir, 'claude')), cmd, 'o "where" devolve este, sem extensão');
+  assert.equal(claude.runnablePath(path.join(dir, 'claude.ps1')), cmd);
+  assert.equal(claude.runnablePath(cmd), cmd);
+  assert.equal(claude.runnablePath(path.join(dir, 'outro')), '', 'nada para iniciar');
+  // Antes: "spawn …\claude ENOENT". Agora roda pelo .cmd
+  const data = await claude.runClaude({ exe: path.join(dir, 'claude'), prompt: 'teste', workDir: path.join(dir, 'trabalho'), timeoutMs: 20000 });
+  assert.deepEqual(data, { works: [], summary: 'ok' });
+  // Sem nada instalado: a mensagem diz o que fazer, sem "spawn" nem "ENOENT"
+  await assert.rejects(claude.runClaude({ exe: path.join(dir, 'outro'), prompt: 'teste', workDir: path.join(dir, 'trabalho') }), (e) => e.code === 'NO_CLI' && /claude\.com\/claude-code/.test(e.message) && !/ENOENT|spawn/.test(e.message));
 });

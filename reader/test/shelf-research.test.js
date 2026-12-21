@@ -188,5 +188,5 @@ test('Claude não instalado ou pesquisa parada: explica e não deixa nada pendur
   const semClaude = new ShelfResearch({ shelf, dir: path.join(root, 'estante'), getSettings: () => ({ model: '', batch: 5, path: '' }) });
   semClaude.exe = () => '';
   assert.equal(semClaude.find().path, null);
-  await assert.rejects(() => semClaude.suggest(id), /Não encontrei o Claude Code/);
+  await assert.rejects(() => semClaude.suggest(id), /preciso ter o Claude Code neste computador/);
 });

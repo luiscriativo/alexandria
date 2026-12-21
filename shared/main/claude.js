@@ -33,8 +33,25 @@ const SCHEMA = {
 
 // ── Localizar o CLI ──────────────────────────────────────────────────────
 
+/**
+ * No Windows, o caminho que dá para iniciar. A instalação pelo npm deixa três arquivos na mesma
+ * pasta: "claude" (para o Git Bash, que o Windows não sabe abrir), "claude.cmd" e "claude.ps1".
+ * O "where" devolve o primeiro, sem extensão, e iniciar por ele dava "spawn … ENOENT". Aqui o
+ * caminho sem extensão (ou .ps1) vira o .exe ou o .cmd que está ao lado; '' se não há nenhum.
+ */
+function runnablePath(p, platform = process.platform) {
+  if (!p) return '';
+  if (platform !== 'win32') return fs.existsSync(p) ? p : '';
+  const ext = path.extname(p).toLowerCase();
+  if (['.exe', '.cmd', '.bat'].includes(ext)) return fs.existsSync(p) ? p : '';
+  const base = ext === '.ps1' ? p.slice(0, -4) : p;
+  for (const e of ['.exe', '.cmd', '.bat']) if (fs.existsSync(base + e)) return base + e;
+  return '';
+}
+
 function findClaude(configured = '') {
-  if (configured && fs.existsSync(configured)) return configured;
+  const chosen = runnablePath(configured);
+  if (chosen) return chosen;
   const home = os.homedir();
   const candidates = process.platform === 'win32'
     ? [path.join(home, '.local', 'bin', 'claude.exe'), path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'), path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude', 'claude.exe')]
@@ -43,8 +60,7 @@ function findClaude(configured = '') {
   // No PATH (o app aberto pelo Finder/menu não herda o PATH do terminal, por isso por último)
   try {
     const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
-    const first = (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-    if (first && fs.existsSync(first)) return first;
+    for (const line of (r.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) { const ok = runnablePath(line); if (ok) return ok; }
   } catch { /* sem where/which */ }
   return '';
 }
@@ -127,7 +143,7 @@ class ClaudeError extends Error {
   constructor(message, code) { super(message); this.friendly = true; this.code = code; }
 }
 
-const NO_CLI = 'Não encontrei o Claude Code (claude) neste computador. Instale e entre na sua conta, ou indique o caminho em Configurações › Claude.';
+const NO_CLI = 'Para pesquisar os dados é preciso ter o Claude Code neste computador, e não o encontrei. Instale por claude.com/claude-code, abra um terminal, rode "claude" e entre na sua conta. Depois feche e abra o Alexandria.';
 const LOGIN_HINT = 'abra um terminal e rode "claude" para entrar na sua conta.';
 /** O erro fala de login/credencial? (o texto vem do Claude, em inglês) */
 const isAuthError = (msg) => /log ?in|authenticat|unauthori[sz]ed|credential|api key|oauth|auth token|\b401\b/i.test(String(msg || ''));
@@ -144,6 +160,7 @@ const isAuthError = (msg) => /log ?in|authenticat|unauthori[sz]ed|credential|api
  */
 function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgress, onStats, signal, timeoutMs = TIMEOUT_MS, env = null, loginHint = LOGIN_HINT, noCliMessage = NO_CLI }) {
   return new Promise((resolve, reject) => {
+    exe = runnablePath(exe);
     if (!exe) { reject(new ClaudeError(noCliMessage, 'NO_CLI')); return; }
     const startedAt = Date.now();
     const tools = { searches: 0, fetches: 0 };
@@ -189,7 +206,7 @@ function runClaude({ exe, prompt, schema = SCHEMA, model = '', workDir, onProgre
     child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-8000); });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt, 'utf8');
-    child.on('error', (err) => finish(() => reject(new ClaudeError(`Não foi possível iniciar o Claude: ${err.message}`, 'SPAWN'))));
+    child.on('error', (err) => finish(() => reject(err.code === 'ENOENT' ? new ClaudeError(noCliMessage, 'NO_CLI') : new ClaudeError(`Não foi possível iniciar o Claude Code (${exe}): ${err.message}. Feche e abra o app; se continuar, reinstale o Claude Code.`, 'SPAWN'))));
     child.on('close', (code) => finish(() => {
       if (result) { try { onStats?.(usageOf(result, { startedAt, ...tools })); } catch { /* quem ouve é que trata */ } }
       if (signal?.aborted) { reject(Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' })); return; }
@@ -319,4 +336,4 @@ function cleanCoverAnswer(data) {
 /** Modelos oferecidos nas telas ('' = o padrão do Claude Code). São os nomes curtos que o Claude Code aceita em --model. */
 const MODELS = ['', 'opus', 'sonnet', 'haiku'];
 
-module.exports = { MODELS, SCHEMA, COVER_SCHEMA, findClaude, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };
+module.exports = { MODELS, SCHEMA, COVER_SCHEMA, findClaude, runnablePath, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };
