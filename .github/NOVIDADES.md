@@ -1,4 +1,20 @@
-# 🔧 Alexandria 0.5.2 — pesquisa com o Claude no Windows
+# ✨ Alexandria 0.6.0 — Minhas obras e o Claude, mais simples
+
+### 📚 Minhas obras (Alexandria)
+- **Busca só nas suas obras**, por título, série, editora e autores. No Android também.
+- **Filtro na própria grade**: Todas, Não revisadas e Revisadas, com a contagem de cada uma.
+- **Marque as obras na capa** para escolher o que o Claude pesquisa. As que ele já pesquisou ganham um selo.
+
+### ✨ Claude (Alexandria)
+- **Um botão só.** Sem nada marcado, ele pesquisa as próximas fichas; com obras marcadas, vira "Pesquisar os itens selecionados com o Claude".
+- **Confirmação antes de pesquisar**: explica o que o Claude faz (pesquisa na internet e preenche autores, editora, ano, gênero e sinopse), mostra o modelo pelo nome (Sonnet, Opus, Haiku) e, sem seleção, pergunta quantas fichas.
+- **No fim, a janela "O que o Claude mudou"** mostra cada ficha com o campo, como estava e como ficou. É só para ver: já está gravado. O gasto fica recolhido embaixo.
+- Saíram a janela de escolher obras numa lista e a de aceitar campo a campo.
+
+### 🗂️ Admin e servidor
+- O relatório da revisão com o Claude também passa a mostrar o antes e o depois de cada campo.
+
+## Na 0.5.2 — pesquisa com o Claude no Windows
 
 ### ✨ Claude (Alexandria, Admin e servidor)
 - **"Buscar dados" funciona com o Claude Code instalado pelo npm no Windows.** Nessa instalação o app tentava abrir um arquivo que o Windows não reconhece e mostrava "spawn … ENOENT". Agora ele usa o arquivo certo, sem precisar reinstalar nada.
