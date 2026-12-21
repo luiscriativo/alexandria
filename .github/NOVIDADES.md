@@ -1,4 +1,10 @@
-# 🔧 Alexandria 0.5.1 — correção na escolha do canal
+# 🔧 Alexandria 0.5.2 — pesquisa com o Claude no Windows
+
+### ✨ Claude (Alexandria, Admin e servidor)
+- **"Buscar dados" funciona com o Claude Code instalado pelo npm no Windows.** Nessa instalação o app tentava abrir um arquivo que o Windows não reconhece e mostrava "spawn … ENOENT". Agora ele usa o arquivo certo, sem precisar reinstalar nada.
+- **Quando o Claude Code não está no computador, o aviso diz o que fazer**: instalar por claude.com/claude-code, abrir um terminal, rodar "claude", entrar na conta e reabrir o Alexandria.
+
+## Na 0.5.1 — correção na escolha do canal
 
 ### 📚 Alexandria e Android
 - **O acervo aparece na lista de canais mesmo para quem já tem "Minhas obras".** Quem tinha adicionado uma obra própria e instalava o app em outro aparelho via só os canais que criou e não achava o acervo para o qual foi convidado. Agora a lista mostra os canais criados e os canais privados de que a pessoa participa.
