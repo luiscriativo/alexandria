@@ -13,6 +13,8 @@ const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
 const { RequestsClient } = require('./shared/requests-client');
 const { ShelfResearch, MODELS } = require('./shared/shelf-research');
+const { CoverPicks } = require('./shared/cover-picks');
+const { keepAsIs } = require('./shared/image-size');
 const review = require('./shared/review');
 const { EXT_FORMAT } = require('./shared/formats');
 const kindle = require('./kindle');
@@ -88,6 +90,7 @@ let downloads;
 let opener;
 let sender;
 let research; // pesquisa dos dados das obras da estante com o Claude Code
+let coverPicks; // capas que o Claude achou, numa pasta temporária, até a pessoa escolher
 let requests; // pedidos de obras a quem administra o acervo
 let shelf; // a estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js)
 
@@ -175,8 +178,13 @@ app.whenReady().then(async () => {
   shelf.on('fetch', (p) => core.send('book:fetch', p));
   shelf.on('pages', (p) => core.send('book:pages', p));
   shelf.on('toast', (kind, message) => core.toast(kind, message));
+  // As capas achadas ficam como vieram da internet (o leitor não tem conversor de imagens no
+  // processo principal): a tela mostra e, na escolhida, faz o JPEG de envio
+  coverPicks = new CoverPicks({ dir: () => path.join(ud, 'estante', 'capas-achadas'), imaging: keepAsIs, exposeFiles: true, keep: review.BATCH_MAX + 2 });
+  try { fs.rmSync(path.join(ud, 'estante', 'capas-achadas'), { recursive: true, force: true, maxRetries: 3 }); } catch { /* sobra de uma sessão anterior: sai na próxima pesquisa */ }
   research = new ShelfResearch({
     shelf, dir: path.join(ud, 'estante'), otherWorks: works,
+    picks: coverPicks, fileUrl: (file) => core.stream.registerLocal(file, 'image/*'),
     getSettings: () => ({ model: core.settings.get('claudeModel') || '', batch: core.settings.get('reviewBatch') || review.BATCH_DEFAULT, path: (!app.isPackaged && process.env.ALEXANDRIA_CLAUDE) || '' }), // em desenvolvimento, ALEXANDRIA_CLAUDE aponta outro executável (testes)
   });
   research.on('busy', (b) => core.send('shelf:busy', b));
@@ -315,6 +323,7 @@ app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   progress?.flush();
+  coverPicks?.clear();
   shelf?.flush();
   catalog?.stop();
   opener?.closeAll();

@@ -75,6 +75,9 @@ const Work = z.object({
   rtl: z.boolean().default(false),
   pages: z.number().int().nonnegative().default(0),
   cover: ImageRef.nullable().default(null),
+  // A capa que veio do arquivo, guardada quando a pessoa troca a capa de uma obra da estante
+  // pessoal (para dar para voltar a ela). null: a capa nunca foi trocada
+  coverOriginal: ImageRef.nullable().default(null),
   // null enquanto o arquivo ainda não chegou ao canal
   file: FileRef.nullable().default(null),
   // Outros formatos da mesma obra (só para baixar; a leitura usa `file`)

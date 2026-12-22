@@ -16,6 +16,7 @@ const CATALOG_FILENAME = 'alexandria-catalogo.json.gz';
 const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30 min
 const COVER_SIZE = 'x'; // tamanho de foto do Telegram com até 800 px no lado maior
 const IMAGE_DOWNLOADS = 4; // capas baixando ao mesmo tempo, no máximo
+const CONNECT_TIMEOUT_MS = 40 * 1000; // abrir a conexão: passou disso, é falha de rede
 
 let tg; // carregado sob demanda (a biblioteca é pesada)
 function lib() {
@@ -73,6 +74,7 @@ class TelegramService extends EventEmitter {
     this.floodUntil = 0;           // até quando o Telegram pediu pausa (pausas longas, acima de 30 s)
     this.imageSlots = { free: IMAGE_DOWNLOADS, waiting: [] };
     this.connecting = null;
+    this.connectTimeoutMs = CONNECT_TIMEOUT_MS;
     this.loginAbort = null;
     this.phoneLogin = null;
   }
@@ -98,10 +100,10 @@ class TelegramService extends EventEmitter {
     const cfg = this.getConfig();
     if (!cfg.apiId || !cfg.apiHash) { this._set({ state: 'no-credentials', user: null, error: null }); return this.status; }
     if (this.client?.connected && this.status.state === 'ready') return this.status;
-    const { TelegramClient, StringSession, Logger, LogLevel } = lib();
     this._set({ state: 'connecting', error: null });
     try {
       if (!this.client) {
+        const { TelegramClient, StringSession, Logger, LogLevel } = lib();
         this.client = new TelegramClient(new StringSession(cfg.session || ''), Number(cfg.apiId), cfg.apiHash, {
           connectionRetries: 5,
           retryDelay: 1500,
@@ -115,7 +117,7 @@ class TelegramService extends EventEmitter {
           baseLogger: new Logger(LogLevel.NONE),
         });
       }
-      await this.client.connect();
+      await this._openConnection();
       const authorized = await this.client.checkAuthorization();
       if (!authorized) { this._set({ state: 'logged-out', user: null }); return this.status; }
       await this._afterLogin();
@@ -130,6 +132,32 @@ class TelegramService extends EventEmitter {
       }
       this._set({ state: 'error', error: err });
       throw err;
+    }
+  }
+
+  /**
+   * Abre a conexão do cliente, com tempo limite.
+   *
+   * Sem internet a biblioteca não avisa: depois das tentativas, o connect() dela volta sem erro e
+   * sem conexão, e o pedido seguinte ficaria esperando para sempre. O app parava em "Conectando"
+   * e só voltava ao ser fechado e aberto, mesmo com a internet de volta. Aqui isso vira um erro
+   * de rede, e o cliente é descartado: quem chamou tenta de novo (com um cliente novo).
+   */
+  async _openConnection() {
+    const client = this.client;
+    const offline = () => Object.assign(new Error('ENETUNREACH: sem conexão com o Telegram'), { code: 'ENETUNREACH' });
+    const attempt = Promise.resolve().then(() => client.connect());
+    let timer;
+    try {
+      await Promise.race([attempt, new Promise((_, reject) => { timer = setTimeout(() => reject(offline()), this.connectTimeoutMs); })]);
+      if (!client.connected) throw offline();
+    } catch (err) {
+      if (this.client === client) { this.client = null; this.channel = null; this.messageCache.clear(); }
+      // As tentativas da biblioteca podem ainda estar em andamento: fecha de vez quando acabarem
+      attempt.catch(() => {}).then(() => client.destroy()).catch(() => {});
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

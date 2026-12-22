@@ -118,9 +118,15 @@ class Shelf extends EventEmitter {
       status: this.status,
       error: this.error,
       title: this.tg.channelInfo?.title || TITLE,
-      works: this.works().map((w) => ({ ...w, mine: true, cover: w.cover ? { ...w.cover, messageId: `${MARK}${w.cover.messageId}` } : null })),
+      works: this.works().map((w) => this._publicWork(w)),
       jobs: this.queue.list().filter((j) => !['done', 'canceled'].includes(j.stage)).map((j) => ({ id: j.id, workId: j.target?.workId, label: j.label, stage: j.stage, percent: j.percent || 0, detail: j.detail || '', error: j.error || null, size: j.size || 0 })),
     };
+  }
+
+  /** A obra como as telas a recebem: marcada como "minha" e com as capas apontando para este canal. */
+  _publicWork(w) {
+    const mark = (c) => (c ? { ...c, messageId: `${MARK}${c.messageId}` } : null);
+    return { ...w, mine: true, cover: mark(w.cover), coverOriginal: mark(w.coverOriginal) };
   }
 
   // ── Abrir, achar e criar o canal ─────────────────────────────────────────
@@ -320,6 +326,57 @@ class Shelf extends EventEmitter {
     return { ok: true, work };
   }
 
+  // ── Capa ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Troca a capa de uma obra (uma imagem do computador ou uma que o Claude achou). A imagem já
+   * chega pronta da tela: JPEG de até 1400 px. A capa que veio do arquivo continua guardada no
+   * canal (coverOriginal), para dar para voltar a ela com resetCover().
+   * @param {string} workId
+   * @param {{ cover: Buffer, width: number, height: number }} p
+   */
+  async setCover(workId, p = {}) {
+    this._requireReady();
+    const w = this.getWork(workId);
+    if (!w) throw userError('Esta obra não está mais na sua estante.', 'NOT_FOUND');
+    const jpeg = Buffer.isBuffer(p.cover) && p.cover.length > 100 && p.cover[0] === 0xff && p.cover[1] === 0xd8;
+    if (!jpeg) throw userError('Esta imagem não pôde ser usada como capa. Tente um JPG ou PNG.', 'INVALID');
+    if (p.cover.length > COVER_MAX_BYTES) throw userError('Esta imagem é grande demais para ser a capa.', 'INVALID');
+    const sent = (await this.tg.sendPhoto(p.cover, `Capa — ${displayTitle(w)}`)).messageId;
+    let work;
+    try {
+      const now = this.getWork(workId); // a obra pode ter mudado enquanto a imagem subia
+      if (!now) throw userError('Esta obra não está mais na sua estante.', 'NOT_FOUND');
+      work = this.store.updateWork(workId, { cover: { messageId: sent, width: Math.round(p.width) || 0, height: Math.round(p.height) || 0 }, coverOriginal: now.coverOriginal || now.cover || null });
+      this._forgetCover(now.cover);
+    } catch (err) {
+      this.tg.deleteMessages([sent]).catch(() => {}); // sem a obra, a imagem ficaria sobrando no canal
+      throw err;
+    }
+    this._changed(0);
+    return { ok: true, work: this._publicWork(work) };
+  }
+
+  /** Volta à capa que veio do arquivo; a que estava no lugar sai do canal. */
+  resetCover(workId) {
+    this._requireReady();
+    const w = this.getWork(workId);
+    if (!w) throw userError('Esta obra não está mais na sua estante.', 'NOT_FOUND');
+    if (!w.coverOriginal) throw userError('Esta obra já está com a capa inicial.', 'INVALID');
+    const work = this.store.updateWork(workId, { cover: w.coverOriginal, coverOriginal: null });
+    this._forgetCover(w.cover);
+    this._changed(0);
+    return { ok: true, work: this._publicWork(work) };
+  }
+
+  /** Uma capa que nenhuma obra usa mais (nem como capa inicial): sai do canal e do cache em disco. */
+  _forgetCover(ref) {
+    const id = ref?.messageId;
+    if (!id || referencedMessageIds(this.store.catalog).has(id)) return;
+    this.tg.deleteMessages([id]).catch(() => {});
+    if (this.o.imageDir) fs.rm(path.join(this.o.imageDir, `${this.o.getChannelId() || 'estante'}-${id}.jpg`), { force: true }, () => {});
+  }
+
   cancelJob(id) { this.queue.cancel(id); return { ok: true }; }
   retryJob(id) { this.queue.retry(id); return { ok: true }; }
   /** Tira da lista um envio que falhou ou foi cancelado; a obra que ficou sem arquivo sai junto. */
@@ -399,6 +456,8 @@ class Shelf extends EventEmitter {
       'shelf:add': (draftId, p = {}) => this.add(String(draftId), { ...p, cover: p.cover ? Buffer.from(String(p.cover), 'base64') : null }),
       'shelf:remove': (workId) => this.remove(String(workId)),
       'shelf:update': (workId, patch, opts) => this.update(String(workId), patch, { source: opts?.source }),
+      'shelf:cover:set': (workId, p = {}) => this.setCover(String(workId), { ...p, cover: p.cover ? Buffer.from(String(p.cover), 'base64') : null }),
+      'shelf:cover:reset': (workId) => this.resetCover(String(workId)),
       'shelf:job:cancel': (id) => this.cancelJob(String(id)),
       'shelf:job:retry': (id) => this.retryJob(String(id)),
       'shelf:job:dismiss': (id) => this.dismissJob(String(id)),

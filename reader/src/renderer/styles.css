@@ -251,6 +251,9 @@ html.viewer-open #app { visibility: hidden; }
 .app-pass-steps a { cursor: pointer; }
 .app-pass-steps .icon { width: 12px; height: 12px; vertical-align: -1px; }
 
+/* Página de uma obra da estante: trocar a capa e voltar à que veio do arquivo */
+.cover-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.cover-tools .btn { margin-left: 0; }
 /* Minhas obras: o painel do Claude, a busca, o filtro e a marcação nas capas */
 .claude-panel { display: flex; flex-direction: column; gap: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .claude-panel > .row > .icon { width: 16px; height: 16px; flex: none; color: var(--signal); }

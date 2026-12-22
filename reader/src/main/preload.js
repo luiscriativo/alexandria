@@ -79,6 +79,9 @@ contextBridge.exposeInMainWorld('api', {
     retryJob: (id) => invoke('shelf:job:retry', id),
     dismissJob: (id) => invoke('shelf:job:dismiss', id),
     update: (workId, patch, opts) => invoke('shelf:update', workId, patch, opts),
+    // Capa: trocar por uma imagem (do computador ou achada pelo Claude) e voltar à que veio do arquivo
+    setCover: (workId, payload) => invoke('shelf:cover:set', workId, payload),
+    resetCover: (workId) => invoke('shelf:cover:reset', workId),
     // Só no desktop: arquivos e pastas soltos na tela, e a pesquisa dos dados com o Claude Code
     drop: (paths) => invoke('shelf:drop', paths),
     claude: {
@@ -87,6 +90,7 @@ contextBridge.exposeInMainWorld('api', {
       suggest: (workId) => invoke('shelf:claude:suggest', workId),
       run: (opts) => invoke('shelf:claude:run', opts),
       stop: () => invoke('shelf:claude:stop'),
+      coversDone: () => invoke('shelf:claude:coversDone'),
     },
   },
   kindle: {

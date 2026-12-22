@@ -133,6 +133,7 @@ class AppCore extends EventEmitter {
       }
     } catch (err) {
       this.sendTelegramStatus();
+      clearTimeout(this.reconnectTimer); // uma só espera por vez, mesmo com várias chamadas juntas
       this.reconnectTimer = setTimeout(() => this.ensureConnected(), 20000);
       return false;
     }

@@ -39,7 +39,7 @@ class FakeTelegramService extends EventEmitter {
 
   async connect() {
     if (!this.hasCredentials()) { this._set({ state: 'no-credentials' }); return this.status; }
-    this._set({ state: 'connecting' });
+    this._set({ state: 'connecting', error: null });
     await sleep(300);
     if (!this.getConfig().session) { this._set({ state: 'logged-out', user: null }); return this.status; }
     this._set({ state: 'ready', user: { id: '1', name: 'Luis (demonstração)', username: 'acervo_demo', phone: '+55 11 90000-0000', premium: process.argv.includes('--demo-premium') } });

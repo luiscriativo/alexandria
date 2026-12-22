@@ -120,6 +120,7 @@ function referencedMessageIds(catalogOrWorks) {
   const ids = new Set();
   for (const w of works) {
     if (w.cover) ids.add(w.cover.messageId);
+    if (w.coverOriginal) ids.add(w.coverOriginal.messageId);
     if (w.file) ids.add(w.file.messageId);
     for (const a of w.alternates || []) ids.add(a.messageId);
   }

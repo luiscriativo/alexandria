@@ -36,6 +36,7 @@ const { RequestsClient } = require('./shared/requests-client');
 
 const GB = 1024 ** 3;
 const DEVICE = 'Este aparelho';
+const RETRY_MS = 20000; // sem conexão com o Telegram: nova tentativa a cada 20 s
 const oneOf = (list, label) => (v) => { if (!list.includes(v)) throw new Error(`${label} inválido`); return v; };
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
@@ -77,6 +78,7 @@ class AndroidCore extends EventEmitter {
     this.imageLoads = new Map();
     this.passwordWaiter = null;
     this.reconnectTimer = null;
+    this.retryMs = RETRY_MS;
     this.server = null;
     this.port = 0;
   }
@@ -210,10 +212,21 @@ class AndroidCore extends EventEmitter {
       if (st.state === 'ready' && this.settings.get('channelId')) await this.openChannel(this.settings.get('channelId'));
     } catch {
       this.sendTelegramStatus();
-      this.reconnectTimer = setTimeout(() => this.ensureConnected(), 20000);
+      // Uma só espera por vez: várias chamadas juntas (voltar ao app, a rede voltar) não se somam
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = setTimeout(() => this.ensureConnected(), this.retryMs);
       return false;
     }
     return true;
+  }
+
+  /**
+   * O app voltou para a frente ou a internet voltou: sem conexão (ou sem o canal aberto), tenta
+   * agora em vez de esperar a próxima tentativa; com tudo no lugar, só confere o catálogo.
+   */
+  wake() {
+    if (this.telegram.status.state !== 'ready' || (this.settings.get('channelId') && !this.telegram.channel)) this.ensureConnected().catch(() => {});
+    else this.catalog.refresh();
   }
 
   async openChannel(channelId) {
@@ -513,12 +526,9 @@ class AndroidCore extends EventEmitter {
     this.handle('setup:importData', (text) => this.importSetup(text));
     this.handle('diag:run', () => this.diagnostics());
     this.handle('cache:clear', () => { fs.rmSync(path.join(this.cacheDir, 'images'), { recursive: true, force: true, maxRetries: 3 }); return { ok: true }; });
-    // O app voltou para a frente: o sistema pode ter derrubado a conexão enquanto estava guardado
-    this.handle('app:resume', () => {
-      if (this.telegram.status.state !== 'ready' || (this.settings.get('channelId') && !this.telegram.channel)) this.ensureConnected().catch(() => {});
-      else this.catalog.refresh();
-      return { ok: true };
-    });
+    // O app voltou para a frente (o sistema pode ter derrubado a conexão enquanto estava guardado)
+    // ou a internet voltou (android/web/api.js avisa nos dois casos)
+    this.handle('app:resume', () => { this.wake(); return { ok: true }; });
 
     this.handle('catalog:get', () => {
       if (this.catalog.state.status === 'empty') this.catalog.loadCached();

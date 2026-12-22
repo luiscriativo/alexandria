@@ -87,7 +87,7 @@ function describeWork(d, ref) {
   return `${ref} · arquivo "${d.name}" · ${String(d.format || '').toUpperCase()}${d.pages ? ` · ${d.pages} páginas` : ''} · parece ${KIND_PT[m.kind] || 'obra'}${known ? ` · já sei: ${known}` : ''}`;
 }
 
-function buildPrompt(drafts, { categories = [], tags = [], publishers = [], series = [], descriptionMax = 600, instructions = '' } = {}) {
+function buildPrompt(drafts, { categories = [], tags = [], publishers = [], series = [], descriptionMax = 600, instructions = '', covers = 0 } = {}) {
   const lines = drafts.map((d, i) => describeWork(d, `W${i + 1}`));
   return [
     'Você ajuda a catalogar um acervo pessoal de HQs antigas (gibis, álbuns, mangás, revistas) e livros num app de leitura.',
@@ -108,6 +108,8 @@ function buildPrompt(drafts, { categories = [], tags = [], publishers = [], seri
     `- description: sinopse em português do Brasil, objetiva, NO MÁXIMO ${descriptionMax} caracteres, sem spoilers do final, sem links.`,
     '- rtl: true só para mangá lido da direita para a esquerda. links: até 3 URLs de páginas de referência sobre ESTA edição.',
     '- confidence: alta (achou a edição exata), media (achou a obra mas não a edição) ou baixa (não achou: devolva o que já se sabe, sem inventar). note: uma frase se algo merecer atenção.',
+    // Só quando pedido (covers = quantas por obra): a imagem da capa, achada na mesma pesquisa
+    covers ? `- covers: até ${covers} opções da IMAGEM DA CAPA desta edição, a melhor primeiro, tiradas das páginas que você já abriu (site da editora, livrarias como a Amazon, Guia dos Quadrinhos, Comic Vine, Skoob, Goodreads, Open Library…). type "image": o endereço DIRETO da imagem (termina em .jpg/.png/.webp ou é de um servidor de imagens; prefira a maior versão: na Amazon, tire o trecho de tamanho do nome, como "._AC_SY300_"). type "page": o endereço de uma página que mostra essa capa, quando você não tiver o endereço direto. site: o nome do site. note: se merecer atenção (ex.: "capa da 1ª edição", "capa em inglês"). Precisa ser a capa DESTA edição; nunca invente endereços. Se não achar, devolva a lista vazia.` : null,
     publishers.length ? `Grafias de editoras já usadas no acervo (use a mesma grafia quando for a mesma editora): ${publishers.slice(0, 40).join(', ')}.` : '',
     series.length ? `Séries que já existem no acervo (use exatamente o mesmo nome quando for a mesma série): ${series.slice(0, 60).join(', ')}.` : '',
     '',
@@ -257,15 +259,23 @@ function usageOf(result, { startedAt = Date.now(), searches = 0, fetches = 0 } =
   };
 }
 
-/** Limpa a resposta (tipos, tamanhos, URLs) antes de usar. Devolve { works: Map(ref → dados), seriesNotes, summary }. */
+/**
+ * Limpa a resposta (tipos, tamanhos, URLs) antes de usar. Devolve { works: Map(ref → dados),
+ * covers: Map(ref → { images, pages }) só das obras para as quais vieram capas, seriesNotes, summary }.
+ */
 function cleanSuggestion(data, { descriptionMax = 600 } = {}) {
   const t = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   const list = (v, max, len = 160) => [...new Set((Array.isArray(v) ? v : []).map((x) => t(x, len)).filter(Boolean))].slice(0, max);
   const int = (v, min, max) => (Number.isInteger(v) && v >= min && v <= max ? v : null);
   const works = new Map();
+  const covers = new Map();
   for (const w of Array.isArray(data?.works) ? data.works : []) {
     const ref = t(w?.ref, 10).toUpperCase();
     if (!/^W\d+$/.test(ref)) continue;
+    if (Array.isArray(w.covers) && w.covers.length) {
+      const found = cleanCoverAnswer({ covers: w.covers });
+      if (found.images.length || found.pages.length) covers.set(ref, { images: found.images, pages: found.pages });
+    }
     works.set(ref, {
       kind: KINDS.includes(w.kind) ? w.kind : null,
       title: t(w.title, 300), originalTitle: t(w.originalTitle, 300), series: t(w.series, 200), number: t(w.number, 24), volume: int(w.volume, 0, 9999),
@@ -278,19 +288,24 @@ function cleanSuggestion(data, { descriptionMax = 600 } = {}) {
     });
   }
   const seriesNotes = (Array.isArray(data?.seriesNotes) ? data.seriesNotes : []).map((x) => ({ name: t(x?.name, 200), description: t(x?.description, 1000), publisher: t(x?.publisher, 160) })).filter((x) => x.name && x.description);
-  return { works, seriesNotes, summary: t(data?.summary, 600) };
+  return { works, covers, seriesNotes, summary: t(data?.summary, 600) };
 }
 
 // ── Capa ─────────────────────────────────────────────────────────────────
 
+const COVER_ITEM = { type: 'object', properties: { url: str, type: { type: 'string', enum: ['image', 'page'] }, site: str, note: str }, required: ['url', 'type'] };
 const COVER_SCHEMA = {
   type: 'object',
-  properties: {
-    covers: { type: 'array', items: { type: 'object', properties: { url: str, type: { type: 'string', enum: ['image', 'page'] }, site: str, note: str }, required: ['url', 'type'] } },
-    summary: str,
-  },
+  properties: { covers: { type: 'array', items: COVER_ITEM }, summary: str },
   required: ['covers', 'summary'],
 };
+
+/** O formato da resposta da pesquisa dos dados; com `covers`, cada obra traz também as capas achadas. */
+function schemaFor({ covers = false } = {}) {
+  if (!covers) return SCHEMA;
+  const work = { ...WORK_SCHEMA, properties: { ...WORK_SCHEMA.properties, covers: { type: 'array', items: COVER_ITEM } }, required: [...WORK_SCHEMA.required, 'covers'] };
+  return { ...SCHEMA, properties: { ...SCHEMA.properties, works: { type: 'array', items: work } } };
+}
 
 /** Pedido para achar a capa de UMA obra: endereços de imagens (melhor) ou de páginas que a mostram. */
 function buildCoverPrompt(d, { instructions = '' } = {}) {
@@ -336,4 +351,4 @@ function cleanCoverAnswer(data) {
 /** Modelos oferecidos nas telas ('' = o padrão do Claude Code). São os nomes curtos que o Claude Code aceita em --model. */
 const MODELS = ['', 'opus', 'sonnet', 'haiku'];
 
-module.exports = { MODELS, SCHEMA, COVER_SCHEMA, findClaude, runnablePath, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };
+module.exports = { MODELS, SCHEMA, COVER_SCHEMA, schemaFor, findClaude, runnablePath, claudeVersion, describeWork, buildPrompt, buildCoverPrompt, cleanCoverAnswer, runClaude, usageOf, cleanSuggestion, ClaudeError, killTree, isAuthError };

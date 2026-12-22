@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -51,6 +53,18 @@ class MainActivity : ComponentActivity() {
     private var immersive = false
     private var darkTheme = false
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    /**
+     * A rede do aparelho mudou (o Wi-Fi conectou, os dados móveis voltaram): avisa as telas, que
+     * pedem à parte principal para reconectar ao Telegram na hora. Sem isto, quem abria o app sem
+     * internet só voltava a sincronizar fechando e abrindo o app.
+     */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runOnUiThread { if (loaded) web.evaluateJavascript("window.alexandriaOnline && window.alexandriaOnline()", null) }
+        }
+    }
+    private var watchingNetwork = false
 
     /** Seletor de arquivos do sistema: um arquivo (a configuração gerada pelo Admin)… */
     private val pickFile = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -142,6 +156,11 @@ class MainActivity : ComponentActivity() {
         }
         applyBars()
 
+        try {
+            getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback)
+            watchingNetwork = true
+        } catch (_: Exception) { /* sem o aviso do sistema, a parte principal tenta de novo sozinha a cada 20 s */ }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (!loaded) { moveTaskToBack(true); return }
@@ -230,6 +249,14 @@ class MainActivity : ComponentActivity() {
                 show(WindowInsetsCompat.Type.systemBars())
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (watchingNetwork) {
+            try { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) } catch (_: Exception) { /* já saiu */ }
+            watchingNetwork = false
+        }
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

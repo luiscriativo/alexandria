@@ -171,3 +171,69 @@ test('estante pessoal: sem conta conectada fica desligada e não cria nada', asy
   assert.equal((await a.shelf.open()).status, 'off');
   await assert.rejects(() => a.shelf.create(), /Entre na sua conta/);
 });
+
+// JPEG mínimo para os testes (a estante só confere que é JPEG e o tamanho em bytes)
+const jpeg = (mark) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(120, 1), Buffer.from(mark), Buffer.from([0xff, 0xd9])]);
+const channelMessages = (account) => JSON.parse(fs.readFileSync(path.join(account, 'channel-2', 'messages.json'), 'utf8'));
+
+test('capa: trocar por outra imagem, trocar de novo, voltar à inicial e remover a obra', async (t) => {
+  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-conta-'));
+  t.after(() => fs.rmSync(account, { recursive: true, force: true, maxRetries: 5 }));
+  const a = await device(t, account, 'a');
+  await a.shelf.create();
+  const [offer] = a.shelf.offer([{ path: await makeComic(a.profile, 'Tex 100') }]);
+  const draft = await a.shelf.analyze(offer.token);
+  const { workId } = await a.shelf.add(draft.id, { meta: { title: 'Tex 100', kind: 'comic' }, cover: jpeg('inicial'), width: 600, height: 900 });
+  await until(() => { const s = a.shelf.publicState(); return s.works[0]?.file && !s.jobs.length; });
+  const first = a.shelf.getWork(workId).cover.messageId;
+  const photos = () => channelMessages(account).filter((m) => m.type === 'photo').map((m) => m.id).sort((x, y) => x - y);
+  assert.deepEqual(photos(), [first]);
+
+  // Trocar: a capa nova vale e a inicial continua guardada no canal
+  const r1 = await a.shelf.handlers()['shelf:cover:set'](workId, { cover: jpeg('do computador').toString('base64'), width: 800, height: 1200 });
+  assert.equal(r1.ok, true);
+  assert.match(String(r1.work.cover.messageId), /^e\d+$/, 'para a tela, a capa aponta para o canal da estante');
+  assert.equal(r1.work.coverOriginal.messageId, `e${first}`);
+  let w = a.shelf.getWork(workId);
+  const second = w.cover.messageId;
+  assert.notEqual(second, first);
+  assert.deepEqual(w.cover, { messageId: second, width: 800, height: 1200 });
+  assert.equal(w.coverOriginal.messageId, first);
+  assert.equal(w.sources.cover, undefined, 'a capa não é um "dado da ficha"');
+  assert.deepEqual(photos(), [first, second]);
+  assert.equal(String(await a.shelf.image(`e${second}`)).includes('do computador'), true);
+
+  // Trocar de novo: a do meio sai do canal, a inicial continua lá
+  await a.shelf.setCover(workId, { cover: jpeg('achada pelo Claude'), width: 500, height: 750 });
+  w = a.shelf.getWork(workId);
+  const third = w.cover.messageId;
+  assert.equal(w.coverOriginal.messageId, first);
+  await until(() => photos().length === 2);
+  assert.deepEqual(photos(), [first, third]);
+
+  // Outro aparelho, mesma conta: vê a capa nova e sabe voltar à inicial
+  const b = await device(t, account, 'b');
+  await until(async () => { const s = await b.shelf.open(); return s.status === 'ready' && s.works[0]?.cover?.messageId === `e${third}`; });
+  assert.equal(b.shelf.getWork(workId).coverOriginal.messageId, first);
+
+  // Voltar à inicial: a trocada sai do canal
+  const back = await a.shelf.handlers()['shelf:cover:reset'](workId);
+  assert.equal(back.work.cover.messageId, `e${first}`);
+  assert.equal(back.work.coverOriginal, null);
+  w = a.shelf.getWork(workId);
+  assert.deepEqual(w.cover, { messageId: first, width: 600, height: 900 });
+  await until(() => photos().length === 1);
+  assert.deepEqual(photos(), [first]);
+  assert.throws(() => a.shelf.resetCover(workId), /já está com a capa inicial/);
+
+  // O que não serve de capa é recusado sem mexer em nada
+  await assert.rejects(() => a.shelf.setCover(workId, { cover: PNG }), /não pôde ser usada como capa/);
+  await assert.rejects(() => a.shelf.setCover('nao-existe', { cover: jpeg('x') }), /não está mais na sua estante/);
+  assert.deepEqual(photos(), [first]);
+
+  // Remover a obra com a capa trocada: não fica nenhuma imagem sobrando no canal
+  await a.shelf.setCover(workId, { cover: jpeg('outra'), width: 500, height: 750 });
+  assert.equal(photos().length, 2);
+  await a.shelf.remove(workId);
+  assert.deepEqual(photos(), []);
+});

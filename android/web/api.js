@@ -48,6 +48,17 @@ function startEvents() {
 startEvents();
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) invoke('app:resume'); });
+// A internet voltou: a parte principal reconecta ao Telegram na hora, sem esperar a próxima
+// tentativa. O aviso vem do próprio WebView ("online") e do app (MainActivity chama
+// window.alexandriaOnline quando o Android informa uma rede nova); os dois juntos não atrapalham.
+let lastOnline = 0;
+function backOnline() {
+  if (Date.now() - lastOnline < 1500) return;
+  lastOnline = Date.now();
+  invoke('app:resume');
+}
+window.addEventListener('online', backOnline);
+window.alexandriaOnline = backOnline;
 
 // ── Aparência ────────────────────────────────────────────────────────────
 

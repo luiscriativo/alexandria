@@ -24,10 +24,12 @@ class CoverPicks {
    * @param {() => string | null} o.dir pasta onde ficam os lotes (null: biblioteca desligada)
    * @param {object} o.imaging
    * @param {boolean} [o.exposeFiles] devolver também o caminho de cada imagem (o Admin mostra direto do disco)
+   * @param {number} [o.keep] quantos lotes guardar ao mesmo tempo (o leitor pesquisa várias obras de uma vez)
    * @param {(m: string) => void} [o.log]
    */
-  constructor({ dir, imaging, exposeFiles = false, log = () => {} }) {
+  constructor({ dir, imaging, exposeFiles = false, keep = KEEP, log = () => {} }) {
     this.exposeFiles = exposeFiles;
+    this.keep = keep;
     this.dirFn = dir;
     this.imaging = imaging;
     this.log = log;
@@ -69,7 +71,7 @@ class CoverPicks {
     const now = Date.now();
     for (const [id, s] of this.sets) if (now - s.at > MAX_AGE) this._drop(id);
     const old = [...this.sets.values()].sort((a, b) => a.at - b.at);
-    while (old.length >= KEEP) this._drop(old.shift().id);
+    while (old.length >= this.keep) this._drop(old.shift().id);
   }
 
   _public(set) { return { set: set.id, items: set.items.map(({ name, file, width, height, label, source }) => (this.exposeFiles ? { name, file, width, height, label, source } : { name, width, height, label, source })) }; }
@@ -104,14 +106,14 @@ class CoverPicks {
   }
 
   /** Baixa as imagens/páginas achadas na internet. Devolve { set, items } (items vazio: nada baixou). */
-  async fromUrls({ images = [], pages = [] }, { signal, log } = {}) {
+  async fromUrls({ images = [], pages = [] }, { signal, log, limit = 16 } = {}) {
     const set = this._newSet();
     const raw = path.join(set.dir, 'baixadas');
     try {
       await covers.fetchCandidates({
         images, pages, dir: raw, imaging: this.imaging, signal, log: log || this.log,
         onFound: (c) => {
-          if (set.items.length >= 16) return;
+          if (set.items.length >= 16) { fs.rm(c.file, { force: true }, () => {}); return; }
           const name = `${set.items.length + 1}.jpg`;
           fs.renameSync(c.file, path.join(set.dir, name));
           set.items.push({ name, file: path.join(set.dir, name), width: c.width, height: c.height, label: c.source || 'internet', source: c.url });
@@ -121,6 +123,7 @@ class CoverPicks {
     fs.rm(raw, { recursive: true, force: true }, () => {});
     // Capas em pé primeiro (as deitadas costumam ser banners), depois as maiores
     set.items.sort((a, b) => (b.height >= b.width) - (a.height >= a.width) || b.width * b.height - a.width * a.height);
+    for (const extra of set.items.splice(Math.max(1, limit))) fs.rm(extra.file, { force: true }, () => {});
     if (!set.items.length) this._drop(set.id);
     return this._public(set);
   }
@@ -139,6 +142,9 @@ class CoverPicks {
     if (!f) throw userError('Essa imagem não está mais disponível. Procure de novo.', 'GONE');
     return f;
   }
+
+  /** Um lote que não vai mais ser usado (a escolha foi feita ou desistiram dela). */
+  drop(setId) { this._drop(setId); }
 
   clear() {
     for (const id of [...this.sets.keys()]) this._drop(id);

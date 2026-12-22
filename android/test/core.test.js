@@ -35,7 +35,7 @@ function makeChannel(dir) {
   ]));
 }
 
-async function startCore(t, { demo = true } = {}) {
+async function startCore(t, { demo = true, beforeStart = null } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-android-'));
   if (demo) makeChannel(tmp);
   const web = path.join(tmp, 'web');
@@ -46,6 +46,7 @@ async function startCore(t, { demo = true } = {}) {
   fs.writeFileSync(path.join(pdfjs, 'build', 'pdf.mjs'), 'export {};');
   const core = new AndroidCore({ appName: 'Alexandria', version: '9.9.9', dataDir: path.join(tmp, 'data'), webDir: web, pdfjsDir: pdfjs, token: TOKEN, device: 'teste', demoDir: demo ? tmp : null, key: Buffer.alloc(32, 7), keySecure: true });
   core.init();
+  beforeStart?.(core);
   const port = await core.start();
   t.after(async () => { await core.shutdown(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); });
   const base = `http://127.0.0.1:${port}`;
@@ -176,4 +177,56 @@ test('diagnóstico fala do aparelho, não do computador', async (t) => {
   assert.ok(!groups.has('Este computador'));
   assert.equal(checks.find((c) => c.id === 'storage').state, 'ok');
   assert.ok(!checks.some((c) => c.id === 'downloads-dir'));
+});
+
+/** O aparelho sem internet: toda tentativa de conectar ao Telegram falha, como no app de verdade. */
+function unplug(core) {
+  const net = { offline: true, attempts: 0 };
+  const real = core.telegram.connect.bind(core.telegram);
+  core.telegram.connect = async () => {
+    net.attempts++;
+    if (!net.offline) return real();
+    core.telegram._set({ state: 'connecting', error: null });
+    await new Promise((r) => setTimeout(r, 15));
+    const err = Object.assign(new Error('ENETUNREACH: sem conexão com o Telegram'), { code: 'ENETUNREACH' });
+    core.telegram._set({ state: 'error', error: err });
+    throw err;
+  };
+  return net;
+}
+
+test('aberto sem internet: quando a rede volta, conecta e sincroniza sem fechar o app', async (t) => {
+  let net;
+  const { rpc } = await startCore(t, { beforeStart: (core) => { net = unplug(core); core.retryMs = 60 * 1000; } });
+  const st = await until(async () => { const s = await rpc('tg:status'); return s.state === 'error' ? s : null; });
+  assert.match(st.error, /Sem conexão com a internet/);
+  assert.notEqual((await rpc('catalog:get')).status, 'ready');
+
+  // O Wi-Fi conectou: as telas avisam (android/web/api.js) e o núcleo tenta na hora
+  net.offline = false;
+  assert.deepEqual(await rpc('app:resume'), { ok: true });
+  const ready = await until(async () => { const s = await rpc('tg:status'); return s.state === 'ready' && s.channel ? s : null; });
+  assert.equal(ready.error, null);
+  const cat = await until(async () => { const s = await rpc('catalog:get'); return s.status === 'ready' ? s : null; });
+  assert.equal(cat.catalog.works.length, 1, 'o acervo sincronizou depois que a rede voltou');
+});
+
+test('aberto sem internet: tenta de novo sozinho, numa cadeia só, até conectar', async (t) => {
+  let net;
+  const { core, rpc } = await startCore(t, { beforeStart: (c) => { net = unplug(c); c.retryMs = 50; } });
+  await until(() => net.attempts >= 3);
+  // Vários avisos juntos (voltar ao app, a rede piscar) não multiplicam as tentativas
+  await Promise.all([rpc('app:resume'), rpc('app:resume'), rpc('app:resume'), rpc('app:resume')]);
+  await new Promise((r) => setTimeout(r, 120));
+  const before = net.attempts;
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(net.attempts - before <= 9, `uma tentativa por vez (${net.attempts - before} em 400 ms)`);
+
+  net.offline = false; // ninguém avisa: a próxima tentativa conecta
+  await until(async () => (await rpc('tg:status')).state === 'ready');
+  await until(async () => (await rpc('catalog:get')).status === 'ready');
+  const after = net.attempts;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(net.attempts, after, 'conectado, para de tentar');
+  assert.equal(core.telegram.status.state, 'ready');
 });

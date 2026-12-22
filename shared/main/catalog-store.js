@@ -28,7 +28,7 @@ const { plural } = require('./format');
 const PUBLISH_DELAY_MS = 2500;
 const CONFIRM_DELAY_MS = 4000;
 const RETRY_MS = 30000;
-const NOT_META = new Set(['cover', 'claudeReview', 'pages']); // campos que não são "dados da obra"
+const NOT_META = new Set(['cover', 'coverOriginal', 'claudeReview', 'pages']); // campos que não são "dados da obra"
 
 /** Identifica uma publicação: a mesma revisão pode ter sido gravada por dois apps. */
 const stampOf = (c) => `${c?.revision || 0}:${c?.publishId || ''}:${c?.updatedAt || ''}`;
