@@ -23,10 +23,9 @@ const { displayTitle, categories, tagsOf, publishers, seriesList } = require('./
 const { userError } = require('./errors');
 const { plural } = require('./format');
 
+const { PendingCovers, keepFoundCovers, undoFields, undoneWork, COVERS_ASKED, COVERS_ASKED_ONE, COVERS_SHOWN } = require('./research-kit');
+
 const { MODELS } = claude;
-const COVERS_ASKED = 4;     // capas pedidas ao Claude por obra, numa pesquisa de várias
-const COVERS_ASKED_ONE = 6; // …e quando a pesquisa é de uma obra só
-const COVERS_SHOWN = 8;     // no máximo, quantas imagens baixadas a tela mostra por obra
 
 class ShelfResearch extends EventEmitter {
   /**
@@ -48,67 +47,28 @@ class ShelfResearch extends EventEmitter {
     // Como estava cada ficha antes da última pesquisa, para dar para desfazer: { obra: [{ field, now, next, source }] }
     this.undoFile = path.join(o.dir, 'pesquisa-desfazer.json');
     this.undoData = readJson(this.undoFile, {}) || {};
-    // As capas achadas que ainda esperam a escolha: { obra: { set, at, items } }
-    this.pendingFile = path.join(o.dir, 'capas-pendentes.json');
-    this.pending = new Map();
-    this._restorePending();
+    // As capas achadas que ainda esperam a escolha, por obra (research-kit.js)
+    this.pending = o.picks ? new PendingCovers({
+      file: () => path.join(o.dir, 'capas-pendentes.json'), picks: o.picks, urlOf: o.fileUrl || null,
+      getWork: (id) => this.shelf.getWork(id), titleOf: displayTitle, ready: () => this.shelf.status === 'ready',
+    }).open() : null;
     this.ac = null;
   }
 
   // ── Capas achadas, guardadas até a pessoa decidir ────────────────────────
 
-  /** Ao abrir o app: as capas que esperavam a escolha voltam a valer; o resto da pasta é apagado. */
-  _restorePending() {
-    if (!this.o.picks) return;
-    const saved = readJson(this.pendingFile, {}) || {};
-    try {
-      const alive = new Map(this.o.picks.restore(Object.values(saved)).map((r) => [r.set, r.items]));
-      for (const [id, p] of Object.entries(saved)) if (alive.has(p?.set)) this.pending.set(id, { set: p.set, at: p.at, items: alive.get(p.set) });
-    } catch { /* sem as capas de antes: a pesquisa seguinte acha de novo */ }
-  }
-
-  _savePending() {
-    const out = {};
-    for (const [id, p] of this.pending) out[id] = { set: p.set, at: p.at, items: p.items.map(({ name, width, height, label, source }) => ({ name, width, height, label, source })) };
-    try { fs.mkdirSync(this.dir, { recursive: true }); writeJsonAtomic(this.pendingFile, out); } catch { /* na pior das hipóteses, as capas não voltam depois de reabrir */ }
-  }
-
-  /** Guarda as capas achadas para uma obra, no lugar das que esperavam antes. */
-  _setPending(workId, r) {
-    const old = this.pending.get(workId);
-    if (old && old.set !== r.set) this.o.picks.drop(old.set);
-    this.pending.set(workId, { set: r.set, at: Date.now(), items: r.items });
-  }
+  _pendingIds() { return this.pending ? this.pending.ids() : []; }
 
   /**
-   * As capas que esperam a escolha: [{ id, title, items: [{ name, url, width, height, label, source }] }].
-   * ids: só destas obras. O que não existe mais (obra removida, imagens apagadas) sai da lista.
+   * As capas que esperam a escolha: [{ id, title, set, items: [{ name, url, width, height, label, source }] }].
+   * ids: só destas obras.
    */
-  pendingCovers(ids = null) {
-    const picks = this.o.picks;
-    if (!picks || !this.o.fileUrl) return [];
-    let changed = false;
-    const out = [];
-    for (const [id, p] of [...this.pending]) {
-      const w = this.shelf.status === 'ready' ? this.shelf.getWork(id) : null;
-      const items = p.items.filter((it) => picks.file(p.set, it.name));
-      if ((this.shelf.status === 'ready' && !w) || !items.length) { picks.drop(p.set); this.pending.delete(id); changed = true; continue; }
-      if (!w || (ids && !ids.includes(id))) continue;
-      out.push({ id, title: displayTitle(w), items: items.map(({ name, file, width, height, label, source }) => ({ name, url: this.o.fileUrl(file), width, height, label, source })) });
-    }
-    if (changed) this._savePending();
-    return out;
-  }
+  pendingCovers(ids = null) { return this.pending && this.o.fileUrl ? this.pending.list(ids) : []; }
 
   /** Exclui uma das imagens guardadas para uma obra (a pessoa viu que não serve). Devolve as que ficaram. */
   dropCover(workId, name) {
-    const p = this.pending.get(workId);
-    if (p) {
-      const left = this.o.picks.remove(p.set, String(name));
-      if (left.length) p.items = p.items.filter((it) => it.name !== String(name)); else this.pending.delete(workId);
-      this._savePending();
-    }
-    return { ok: true, covers: this.pendingCovers([workId]), pendingIds: [...this.pending.keys()] };
+    this.pending?.drop(workId, name);
+    return { ok: true, covers: this.pendingCovers([workId]), pendingIds: this._pendingIds() };
   }
 
   /**
@@ -116,15 +76,8 @@ class ShelfResearch extends EventEmitter {
    * Sem ids: todas as que esperavam.
    */
   coversDone(ids = null) {
-    const list = Array.isArray(ids) ? ids.map(String) : [...this.pending.keys()];
-    for (const id of list) {
-      const p = this.pending.get(id);
-      if (!p) continue;
-      this.o.picks?.drop(p.set);
-      this.pending.delete(id);
-    }
-    this._savePending();
-    return { ok: true, pendingIds: [...this.pending.keys()] };
+    this.pending?.done(ids);
+    return { ok: true, pendingIds: this._pendingIds() };
   }
 
   exe() { return claude.findClaude(this.o.getSettings().path || ''); }
@@ -138,7 +91,7 @@ class ShelfResearch extends EventEmitter {
   state() {
     const works = this.shelf.works();
     const s = this.o.getSettings();
-    return { ok: true, total: works.length, reviewed: works.filter((w) => w.claudeReview).length, batch: s.batch, batchMax: review.BATCH_MAX, model: s.model || '', models: MODELS, last: this.last, busy: !!this.ac, pendingIds: [...this.pending.keys()] };
+    return { ok: true, total: works.length, reviewed: works.filter((w) => w.claudeReview).length, batch: s.batch, batchMax: review.BATCH_MAX, model: s.model || '', models: MODELS, last: this.last, busy: !!this.ac, pendingIds: this._pendingIds() };
   }
 
   stop() { this.ac?.abort(); return { ok: true }; }
@@ -190,25 +143,9 @@ class ShelfResearch extends EventEmitter {
     });
   }
 
-  /**
-   * Baixa as capas que o Claude achou, uma obra por vez, e as guarda até a pessoa escolher.
-   * Devolve [{ id, title, items: [{ name, url, width, height, label, source }] }] só das obras
-   * em que alguma imagem serviu. Se a pessoa mandar parar, devolve o que já tinha baixado.
-   */
+  /** Baixa as capas que o Claude achou e as guarda até a pessoa escolher. Devolve as das obras em que alguma serviu. */
   async _fetchCovers(works, answer, { signal, say }) {
-    const picks = this.o.picks;
-    const wanted = works.map((w, i) => ({ w, found: answer.covers.get(`W${i + 1}`) })).filter((x) => x.found);
-    const got = [];
-    for (let i = 0; i < wanted.length && !signal.aborted; i++) {
-      const { w, found } = wanted[i];
-      say(wanted.length === 1 ? 'Baixando as capas que o Claude achou…' : `Baixando as capas que o Claude achou (${i + 1} de ${wanted.length})…`, displayTitle(w));
-      try {
-        const r = await picks.fromUrls(found, { signal, limit: COVERS_SHOWN });
-        if (signal.aborted) { picks.drop(r.set); break; }
-        if (r.items.length) { this._setPending(w.id, r); got.push(w.id); }
-      } catch { /* sem capas para esta obra: os dados dela já foram gravados */ }
-    }
-    this._savePending();
+    const got = await keepFoundCovers({ picks: this.o.picks, pending: this.pending, works, covers: answer.covers, signal, say, titleOf: displayTitle });
     return this.pendingCovers(got);
   }
 
@@ -225,12 +162,13 @@ class ShelfResearch extends EventEmitter {
       const ans = claude.cleanCoverAnswer(data);
       if (!(ans.images.length + ans.pages.length)) throw userError(`O Claude não achou a capa na internet.${ans.summary ? ` ${ans.summary}` : ''}`, 'NOT_FOUND');
       say('Baixando as capas que o Claude achou…', displayTitle(w));
+      this.pending.open();
       const r = await picks.fromUrls(ans, { signal, limit: COVERS_SHOWN });
       if (signal.aborted) { picks.drop(r.set); throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); }
       if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou envie uma imagem do computador.', 'NOT_FOUND');
-      this._setPending(w.id, r);
-      this._savePending();
-      return { ok: true, covers: this.pendingCovers([w.id]), summary: ans.summary || '', pendingIds: [...this.pending.keys()] };
+      this.pending.set(w.id, r);
+      this.pending.save();
+      return { ok: true, covers: this.pendingCovers([w.id]), summary: ans.summary || '', pendingIds: this._pendingIds() };
     });
   }
 
@@ -270,7 +208,7 @@ class ShelfResearch extends EventEmitter {
       after: async (result, busy) => {
         const saved = this._save(works, result);
         const covers = withCovers ? await this._fetchCovers(works, result.answer, busy) : [];
-        return { ...saved, busy: false, covers, pendingIds: [...this.pending.keys()] };
+        return { ...saved, busy: false, covers, pendingIds: this._pendingIds() };
       },
     });
   }
@@ -280,7 +218,6 @@ class ShelfResearch extends EventEmitter {
     const at = new Date().toISOString();
     const items = [];
     const undo = {};
-    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
     let applied = 0;
     works.forEach((w, i) => {
       const data = answer.works.get(`W${i + 1}`);
@@ -291,8 +228,7 @@ class ShelfResearch extends EventEmitter {
         // Mesmo sem nada para mudar, a obra fica marcada como revisada (não entra no próximo lote)
         const saved = this.shelf.store.updateWork(w.id, { ...wm.cleanMeta(patch, all), claudeReview: { at, confidence } }, { source: 'claude' });
         if (rows.length) applied++;
-        // Para desfazer: o valor de antes e o que ficou gravado de verdade (já arrumado), campo a campo
-        const back = rows.map((r) => ({ field: r.field, now: r.now ?? null, next: saved[r.field] ?? null, source: w.sources?.[r.field] ?? null })).filter((r) => !same(r.now, r.next));
+        const back = undoFields(w, rows, saved); // para dar para desfazer
         if (back.length) undo[w.id] = back;
         items.push({ id: w.id, confidence, note: data?.note || '', rows });
       } catch (err) {
@@ -328,22 +264,10 @@ class ShelfResearch extends EventEmitter {
     if (!fields?.length || !item || item.undone) throw userError('Não há o que desfazer nesta ficha.', 'INVALID');
     const w = this.shelf.getWork(workId);
     if (!w) throw userError('Esta obra não está mais na sua estante.', 'NOT_FOUND');
-    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-    const next = { ...w, sources: { ...w.sources } };
-    const back = [];
-    const kept = [];
-    for (const f of fields) {
-      if (!same(w[f.field], f.next)) { kept.push(f.field); continue; }
-      if (f.now == null) delete next[f.field]; else next[f.field] = f.now;
-      if (f.source) next.sources[f.field] = f.source; else delete next.sources[f.field];
-      back.push(f.field);
-    }
+    const { next, back, kept, cleared } = undoneWork(w, fields);
     if (back.length) {
       // saveWork junta com o que está gravado: campo que estava vazio precisa sair de lá também
-      this.shelf.store.mutate((cat) => {
-        const i = cat.works.findIndex((x) => x.id === workId);
-        if (i >= 0) for (const f of fields) if (back.includes(f.field) && f.now == null) delete cat.works[i][f.field];
-      });
+      if (cleared.length) this.shelf.store.mutate((cat) => { const x = cat.works.find((y) => y.id === workId); if (x) for (const k of cleared) delete x[k]; });
       this.shelf.store.saveWork(next);
     }
     item.undone = true;

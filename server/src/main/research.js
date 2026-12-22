@@ -25,6 +25,8 @@ const { friendlyError, userError } = require('./shared/errors');
 const REVIEW_BATCH = review.BATCH_DEFAULT;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+const { PendingCovers, keepFoundCovers, undoFields, undoneWork, COVERS_ASKED, COVERS_ASKED_ONE, COVERS_SHOWN } = require('./shared/research-kit');
+
 class Research extends EventEmitter {
   /**
    * @param {object} o
@@ -41,6 +43,13 @@ class Research extends EventEmitter {
     this.picks = picks;
     this.configDir = configDir;
     this.log = log;
+    // As capas que o Claude achou, guardadas por obra até a pessoa decidir (uma lista por biblioteca)
+    this.covers = new PendingCovers({
+      file: () => (store.libraryId ? path.join(configDir, `capas-pendentes-${String(store.libraryId).slice(0, 8)}.json`) : null),
+      picks, getWork: (id) => store.getWork(id), titleOf: displayTitle, ready: () => store.loaded,
+    });
+    this.undoData = undefined; // como estava cada ficha antes do último lote (undefined: ainda não lido do disco)
+    this.undoFor = null;
     this.job = null;          // a pesquisa em andamento
     this.pending = undefined; // lote de revisão esperando a conferência (undefined: ainda não lido do disco)
     this.pendingFor = null;
@@ -122,9 +131,14 @@ class Research extends EventEmitter {
       const total = ans.images.length + ans.pages.length;
       if (!total) throw userError(`O Claude não achou a capa na internet.${ans.summary ? ` ${ans.summary}` : ''}`, 'NOT_FOUND');
       progress(`Baixando ${plural(total, 'capa encontrada', 'capas encontradas')}…`);
-      const r = await this.picks.fromUrls(ans, { signal });
+      this.covers.open();
+      const r = await this.picks.fromUrls(ans, { signal, limit: COVERS_SHOWN });
+      if (signal.aborted) { this.picks.drop(r.set); throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); }
       if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou envie a imagem.', 'NOT_FOUND');
-      return { ok: true, ...r, summary: ans.summary };
+      // As imagens ficam guardadas até a pessoa escolher (ou dispensar)
+      this.covers.set(id, r);
+      this.covers.save();
+      return { ok: true, ...r, summary: ans.summary, pendingIds: this.covers.ids() };
     });
   }
 
@@ -133,6 +147,54 @@ class Research extends EventEmitter {
   _reviewFile() { return path.join(this.configDir, `revisao-${String(this.store.libraryId).slice(0, 8)}.json`); }
 
   _lastFile() { return path.join(this.configDir, `revisao-ultima-${String(this.store.libraryId).slice(0, 8)}.json`); }
+
+  _undoFile() { return path.join(this.configDir, `revisao-desfazer-${String(this.store.libraryId).slice(0, 8)}.json`); }
+
+  /** Como estava cada ficha antes do último lote desta biblioteca: { obra: [{ field, now, next, source }] }. */
+  _undo() {
+    const id = this.store.libraryId || null;
+    if (this.undoData === undefined || this.undoFor !== id) {
+      this.undoFor = id;
+      this.undoData = (id ? readJson(this._undoFile(), {}) : {}) || {};
+    }
+    return this.undoData;
+  }
+
+  _saveLast() {
+    try { writeJsonAtomic(this._lastFile(), this.last); writeJsonAtomic(this._undoFile(), this.undoData || {}); } catch (err) { this.log(`revisão: o relatório do lote não pôde ser gravado: ${friendlyError(err)}`); }
+  }
+
+  // ── Capas achadas, guardadas até a pessoa decidir ────────────────────────
+
+  /** As capas que esperam a escolha: [{ id, title, set, items }]. ids: só destas obras. */
+  pendingCovers(ids = null) { return { ok: true, covers: this.covers.list(Array.isArray(ids) ? ids.map(String) : null) }; }
+
+  /** Exclui uma das imagens guardadas para uma obra (a pessoa viu que não serve). */
+  dropCover(id, name) { this.covers.drop(String(id), name); return { ok: true, pendingIds: this.covers.ids() }; }
+
+  /** A escolha foi feita (ou dispensada) para estas obras: as imagens delas saem do disco. */
+  coversDone(ids = null) { this.covers.done(Array.isArray(ids) ? ids : null); return { ok: true, pendingIds: this.covers.ids() }; }
+
+  /**
+   * Desfaz o que o último lote gravou na ficha de uma obra: cada campo volta ao valor (e à origem)
+   * de antes. Um campo que a pessoa mudou depois da pesquisa fica como ela deixou.
+   * Devolve { ok, last, back, kept, saved (a obra de volta) }.
+   */
+  undoReview(id) {
+    if (this.job) throw userError('O Claude está pesquisando. Espere terminar ou pare a pesquisa.', 'BUSY');
+    const fields = this._undo()[id];
+    const item = this._last()?.items.find((it) => it.id === id);
+    if (!fields?.length || !item || item.undone) throw userError('Não há o que desfazer nesta ficha.', 'INVALID');
+    const w = this.store.getWork(id);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    const { next, back, kept } = undoneWork(w, fields);
+    const saved = back.length ? this.store.restoreMeta(id, next) : w;
+    item.undone = true;
+    delete item.canUndo;
+    delete this.undoData[id];
+    this._saveLast();
+    return { ok: true, last: this.last, back, kept, saved };
+  }
 
   /** Relatório do último lote desta biblioteca. */
   _last() {
@@ -157,7 +219,7 @@ class Research extends EventEmitter {
 
   reviewState() {
     const all = this.store.works;
-    return { ok: true, total: all.length, reviewed: all.filter((w) => w.claudeReview).length, batch: this.claude.reviewBatch(), batchMax: review.BATCH_MAX, pending: this._pending(), last: this._last() };
+    return { ok: true, total: all.length, reviewed: all.filter((w) => w.claudeReview).length, batch: this.claude.reviewBatch(), batchMax: review.BATCH_MAX, pending: this._pending(), last: this._last(), pendingIds: this.covers.ids() };
   }
 
   /** Sem ids: as próximas obras ainda não revisadas. Com ids: exatamente as obras marcadas. */
@@ -174,9 +236,11 @@ class Research extends EventEmitter {
     if (!targets.length) return { ...this.reviewState(), empty: true, saved: before };
     const ids = new Set(targets.map((w) => w.id));
     const others = all.filter((x) => !ids.has(x.id));
-    return this._job({ kind: 'review', title: `Revisando ${plural(targets.length, 'obra', 'obras')} do acervo`, count: targets.length }, async (run) => {
+    return this._job({ kind: 'review', title: `Pesquisando ${plural(targets.length, 'obra', 'obras')} do acervo`, count: targets.length }, async (run, { signal, progress }) => {
       let stats = null;
-      const sug = this._clean(await run(claude.buildPrompt(targets.map((w) => this._asDraft(w)), this._context(others)), { timeoutMs: review.batchTimeout(targets.length), onStats: (s) => { stats = s; } }));
+      // Na mesma pesquisa ele procura a capa de cada obra (por isso o tempo limite maior)
+      const sug = this._clean(await run(claude.buildPrompt(targets.map((w) => this._asDraft(w)), { ...this._context(others), covers: targets.length === 1 ? COVERS_ASKED_ONE : COVERS_ASKED }),
+        { schema: claude.schemaFor({ covers: true }), timeoutMs: Math.round(review.batchTimeout(targets.length) * 1.5), onStats: (s) => { stats = s; } }));
       const items = targets.map((w, i) => {
         const data = sug.works.get(`W${i + 1}`);
         const confidence = data?.confidence || 'baixa';
@@ -189,8 +253,18 @@ class Research extends EventEmitter {
       const done = this.applyReview(null, { all: true });
       this.last = review.buildReport({ at: new Date().toISOString(), summary: sug.summary, stats, items, titleOf: (id) => titles.get(id) || '', applied: done.applied });
       this.lastFor = this.store.libraryId || null;
-      try { writeJsonAtomic(this._lastFile(), this.last); } catch (err) { this.log(`revisão: o relatório do lote não pôde ser gravado: ${friendlyError(err)}`); }
-      return { ...done, last: this.last, saved: [...before, ...done.saved], count: items.length, summary: sug.summary };
+      // Para dar para desfazer: como estava cada ficha (targets guarda as obras de antes de gravar)
+      this.undoData = {};
+      this.undoFor = this.store.libraryId || null;
+      for (const [i, item] of items.entries()) {
+        const saved = this.store.getWork(item.id);
+        const back = saved ? undoFields(targets[i], item.rows, saved) : [];
+        if (back.length) { this.undoData[item.id] = back; this.last.items[i].canUndo = true; }
+      }
+      this._saveLast();
+      // As capas que ele achou: baixadas e guardadas, para a pessoa escolher (nada é trocado aqui)
+      const got = await keepFoundCovers({ picks: this.picks, pending: this.covers, works: targets, covers: sug.covers, signal, titleOf: displayTitle, say: (message, detail) => progress(detail ? `${message} ${detail}` : message) });
+      return { ...done, ...this.reviewState(), last: this.last, saved: [...before, ...done.saved], count: items.length, summary: sug.summary, covers: this.covers.list(got) };
     });
   }
 

@@ -7,7 +7,7 @@ import { formatBytes, plural } from './shared/format.js';
 import { coverEl, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
-import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME } from './state.js';
+import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME, pickImageFile, imageChoice } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending, paintScan } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
@@ -16,8 +16,8 @@ import { requestsView, requestsCount, setRequestsRepaint, onRequestsSummary } fr
 import { tgSourcesView, tgsCount, setTgsRepaint, onTgsState } from './tg-sources-view.js';
 import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
-import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
-import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
+import { modelSelect } from './shared/review-report.js';
+import { createResearch } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
@@ -412,9 +412,8 @@ function libraryView() {
       h('span.spacer'), h('span.small.faint.sync-label', syncText(st)), h(`span.led.sync-led.${led}`), sort, viewToggle),
     reviewStrip(all),
     checked.length ? h('div.toolbar-row.selection',
-      h('b', `${checked.length} marcada(s)`),
+      h('span', h('b', `${checked.length} marcada(s)`), research.selectionNote()),
       button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkWorks(checked) }),
-      S.settings?.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: checked.length > 50, title: checked.length > 50 ? 'Marque até 50 obras por vez' : 'O Claude pesquisa na internet só as obras marcadas (mesmo as já revisadas) e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runReviewBatch(checked)) : null,
       checked.some((id) => !workById(id)?.file) ? busyButton('Reenviar os sem arquivo', { size: 'small', iconName: 'refresh' }, () => retry(checked)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks(checked) }),
       h('span.spacer'),
@@ -437,47 +436,79 @@ function claudeModelSelect() {
   } });
 }
 
-function reviewStrip(all) {
-  if (!S.settings?.claudeOn) return null;
-  if (S.review === undefined) {
-    S.review = null;
-    api.review.state().then((r) => { if (r?.ok) { S.review = r; if (S.view.name === 'library') renderContent({ keepTop: true }); } });
-  }
-  const done = all.filter((w) => w.claudeReview).length;
-  const left = all.length - done;
-  const batch = S.review?.batch || 10;
-  const pct = (done / Math.max(1, all.length)) * 100;
-  const size = batchInput({ value: batch, max: S.review?.batchMax || 50, onChange: async (n) => {
+/** As capas que o Claude achou e que ainda esperam a escolha mudaram: a tela guarda de quais obras são. */
+const setPendingCovers = (r) => { if (S.review && Array.isArray(r?.pendingIds)) S.review.pendingIds = r.pendingIds; };
+const repaintLibrary = () => { if (S.view.name === 'library') renderContent({ keepTop: true }); };
+
+/**
+ * A pesquisa com o Claude no Acervo: a faixa, a janela única (Conferir · Pesquisar · Rever) e a
+ * janela da capa. As telas são as mesmas do leitor e do servidor (shared/renderer/claude-research.js).
+ * As gravações de capa daqui têm a própria espera: vão direto ao processo principal, sem a trava de ações.
+ */
+const research = createResearch({
+  where: 'Acervo',
+  works: () => works(),
+  workById,
+  title: displayTitle,
+  subtitle: subtitleOf,
+  coverSrc: (w) => imageUrl(w.cover),
+  claude: () => (!S.settings?.claudeOn ? { hidden: true } : S.review ? { usable: true, batch: S.review.batch, batchMax: S.review.batchMax, model: S.settings.claudeModel || '', last: S.review.last, pendingIds: S.review.pendingIds } : null),
+  saveModel: async (m) => {
+    const r = await api.settings.set({ claudeModel: m });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    return true;
+  },
+  saveBatch: async (n) => {
     const r = await api.settings.set({ reviewBatch: n });
     if (r?.error) { toast('error', r.error); return false; }
     S.settings = r.settings;
     if (S.review) S.review.batch = n;
-    renderContent({ keepTop: true });
     return true;
-  } });
-  return [h('div.toolbar-row.review-strip',
-    icon('sparkles'),
-    h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
-    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
-    h('span.spacer'),
-    h('span.small.muted', 'Modelo'), claudeModelSelect(),
-    left ? h('span.small.muted', 'Obras por vez') : null,
-    left ? size : null,
-    left
-      ? busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha tudo o que achar. Só o que você editou à mão fica como está.' }, runReviewBatch)
-      : h('span.small.faint', 'Todo o acervo já foi revisado')),
-  lastReportRow(S.review?.last)];
+  },
+  run: async (ids) => {
+    const r = await api.review.run(ids ? { ids } : undefined);
+    if (!r || r.canceled || r.error) return r;
+    const { covers, ...state } = r;
+    S.review = state;
+    return r.empty ? r : { last: r.last, covers: covers || [] };
+  },
+  stop: () => api.work.stopSuggest(),
+  undo: async (id) => { const r = await api.review.undo(id); if (r?.last && S.review) S.review.last = r.last; return r; },
+  covers: async (ids) => (await api.review.covers(ids))?.covers || [],
+  dropCover: async (id, name) => { const r = await api.review.dropCover(id, name); setPendingCovers(r); return r; },
+  coversDone: async (ids) => setPendingCovers(await api.review.coversDone(ids)),
+  findCover: async (w) => {
+    const r = await api.work.findCover(w.id);
+    if (!r || r.canceled || r.error) return r;
+    setPendingCovers(r);
+    return { set: r.set, items: r.items, summary: r.summary };
+  },
+  insideCovers: (w) => api.work.coverPicks(w.id),
+  canRemoveCover: true,
+  canAskCover: () => !!S.settings?.claudeOn,
+  itemSrc: (set, item) => fileUrl(item.file),
+  pickImage: () => pickImageFile(),
+  dropImage: async (file) => imageChoice(file),
+  applyCover: (w, v) => window.api.work.setCover(w.id, v.kind === 'remove' ? { kind: 'remove' } : v.kind === 'file' ? { kind: 'path', path: v.ref } : { kind: 'pick', set: v.set, name: v.item.name }),
+  unmark: (ids) => { for (const id of ids) S.checked.delete(id); },
+  repaint: repaintLibrary,
+});
+
+/** A faixa do Claude no Acervo. */
+function reviewStrip(all) {
+  if (!S.settings?.claudeOn) return null;
+  if (S.review === undefined) {
+    S.review = null;
+    api.review.state().then((r) => { if (r?.ok) { S.review = r; repaintLibrary(); } });
+  }
+  return research.panel({ works: all, checked: S.checked });
 }
 
-/** Sem ids: as próximas não revisadas. Com ids: as obras marcadas no Acervo. */
-async function runReviewBatch(ids = null) {
-  const r = await api.review.run(Array.isArray(ids) && ids.length ? { ids } : undefined);
-  if (r?.canceled) return;
-  if (r?.error) { toast('error', r.error); return; }
-  S.review = r;
-  renderContent({ keepTop: true });
-  if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
-  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra revisada', 'obras revisadas')}.`);
+/** "Pesquisar com o Claude" na ficha de uma obra: a mesma janela, com essa obra só. */
+async function researchWork(w) {
+  if (!S.review) { const r = await api.review.state(); if (r?.ok) S.review = r; }
+  research.start([w.id]);
 }
 
 async function retry(ids) {
@@ -556,37 +587,6 @@ function bulkWorks(ids) {
 
 // ── Ficha da obra (acervo) ───────────────────────────────────────────────
 
-const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
-const show = (v) => (Array.isArray(v) ? v.join(', ') : v === true ? 'sim' : v === false ? 'não' : v == null ? '' : String(v));
-
-async function suggestWork(w) {
-  const r = await api.work.suggest(w.id);
-  if (r?.error) { toast('error', r.error); return; }
-  if (r?.canceled) return;
-  const sug = r.suggestion;
-  const rows = Object.keys(FIELD_LABEL).filter((k) => k in sug && show(sug[k]) && show(sug[k]) !== show(w[k]) && !(k === 'kind' && !sug[k]));
-  if (!rows.length) { toast('info', `O Claude não achou nada para mudar.${sug.confidence ? ` (confiança ${sug.confidence})` : ''}`); return; }
-  const boxes = {};
-  const ok = await modal({
-    title: 'Sugestões do Claude', iconName: 'sparkles', wide: true,
-    body: h('div.col', { style: { gap: '10px' } },
-      h('p.small.muted', [r.summary, sug.note, `Confiança: ${sug.confidence}.`].filter(Boolean).join(' ')),
-      h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))),
-        h('tbody', rows.map((k) => h('tr', h('td', (boxes[k] = h('input.check', { type: 'checkbox', checked: !show(w[k]) || sug.confidence !== 'baixa' }))), h('td.label', FIELD_LABEL[k]), h('td.small.faint', show(w[k]) || '—'), h('td.small', show(sug[k]))))))),
-    actions: [{ label: 'Cancelar', value: false }, { label: 'Usar os marcados', kind: 'primary', value: true }],
-    dismissValue: false,
-  });
-  if (!ok) return;
-  const patch = {};
-  for (const k of rows) if (boxes[k].checked) patch[k] = sug[k];
-  if (!Object.keys(patch).length) return;
-  const res = await api.work.update(w.id, patch, { source: 'claude' });
-  if (res?.error) toast('error', res.error); else toast('success', 'Dados atualizados.');
-}
-
-/** As imagens candidatas a capa ficam em arquivos na pasta de dados do app: a tela mostra direto do disco. */
-const pickSrc = (set, it) => fileUrl(it.file);
-
 /** Varredura do acervo: confere se os arquivos abrem e deixa apagar os que não abrem. */
 function checkFiles() {
   const all = works().filter((w) => w.file);
@@ -648,16 +648,7 @@ function workInspector() {
         h('div.small.faint', subtitleOf(w)),
         h('div.row', { style: { gap: '8px' } }, h('span.mono.small', code), barcode(code, { width: 90 })),
         h('div.row.wrap', { style: { gap: '6px' } },
-          busyButton('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher uma imagem do seu computador' }, async () => { const r = await api.work.setCover(w.id, { kind: 'file' }); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'Capa trocada.'); }),
-          busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo original (capa do EPUB, primeiras páginas da HQ ou do PDF). Se o original não estiver mais neste computador, o arquivo é baixado do canal só para isso.' },
-            () => chooseCover(fromFileOptions({ load: () => api.work.coverPicks(w.id), apply: (source) => api.work.setCover(w.id, source), srcOf: pickSrc }))),
-          S.settings.claudeOn ? busyButton('Procurar com o Claude', { size: 'small', iconName: 'sparkles', title: 'O Claude procura a capa desta edição na internet (editora, livrarias, Skoob, Amazon…) e você escolhe uma. Leva até um minuto.' },
-            () => chooseCover({
-              load: () => api.work.findCover(w.id), apply: (source) => api.work.setCover(w.id, source), srcOf: pickSrc,
-              title: 'Capas achadas pelo Claude',
-              intro: (r) => [r.summary, 'Clique na capa desta edição. Passe o mouse para ver de que site veio.'].filter(Boolean).join(' '),
-              empty: 'O Claude não achou nenhuma capa que desse para baixar.',
-            })) : null))),
+          button('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher a capa: uma imagem deste computador, uma de dentro do arquivo ou uma que o Claude achar', onClick: () => research.coverDialog(w) })))),
     h('div.row.wrap', { style: { gap: '6px' } }, workStatus(w), h('span.badge.outline', KIND_LABEL[w.kind]), h('span.badge.outline', FORMAT_NAME[w.format] || w.format),
       (w.alternates || []).map((a) => h('span.badge.info', { title: 'Outro formato: o Alexandria oferece para baixar' }, `+ ${FORMAT_NAME[a.format] || a.format}`))),
     job?.error ? h('div.banner.error', icon('alert'), h('div.text', job.error)) : null,
@@ -665,7 +656,7 @@ function workInspector() {
       !w.file && !(job && isActiveJob(job)) ? busyButton('Reenviar', { size: 'small', iconName: 'refresh' }, () => retry([w.id])) : null,
       busyButton('Visualizar', { size: 'small', iconName: 'book-open', title: 'Abre o arquivo na tela de leitura, só para conferir se está tudo certo. Nada é guardado (nem a página em que você parou).' }, () => preview('work', w.id)),
       busyButton('Trocar arquivo', { size: 'small', iconName: 'file-in' }, async () => { const r = await api.work.replaceFile(w.id); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'O novo arquivo entrou na fila de envio.'); }),
-      S.settings.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles' }, () => suggestWork(w)) : null,
+      S.settings.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Abrindo…', title: 'O Claude pesquisa esta obra na internet, preenche a ficha e procura a capa. No fim você revê o que mudou e escolhe a capa.' }, () => researchWork(w)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks([w.id]) })),
     h('div.insp-section', h('div.label', 'Arquivo no canal'),
       h('div.kv-lines',
@@ -999,7 +990,12 @@ async function boot() {
     const strip = root.querySelector('.import-list .progress > div');
     if (strip && p?.total) strip.style.width = `${Math.round((p.done / p.total) * 100)}%`;
   });
-  api.on('busy', (b) => { S.busy = b; paintBusy(); });
+  api.on('busy', (b) => {
+    if (b?.cancel === 'claude') { S.claudeBusy = true; research.busy({ message: b.message, detail: b.detail || '' }); return; }
+    if (!b && S.claudeBusy) { S.claudeBusy = false; research.busy(null); }
+    S.busy = b;
+    paintBusy();
+  });
   api.on('toast', ({ kind, message }) => toast(kind, message));
 
   document.addEventListener('keydown', (e) => {

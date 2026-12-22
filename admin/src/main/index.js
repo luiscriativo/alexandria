@@ -28,6 +28,7 @@ const covers = require('./covers');
 const cleanup = require('./channel-cleanup');
 const duplicates = require('./duplicates');
 const { CoverPicks } = require('./shared/cover-picks');
+const { PendingCovers, keepFoundCovers, undoFields, undoneWork, COVERS_ASKED, COVERS_ASKED_ONE, COVERS_SHOWN, COVERS_KEEP_MS } = require('./shared/research-kit');
 const coverCompare = require('./shared/cover-compare');
 const { BookOpener } = require('./shared/books');
 const fileCheck = require('./shared/file-check');
@@ -999,7 +1000,9 @@ function showPreview(kind, id, format) {
 
 // ── Capas para escolher: de dentro do arquivo, ou achadas pelo Claude ────
 
-let picks; // lotes de imagens candidatas (pasta temporária na pasta de dados do app, esvaziada a cada abertura)
+let picks; // lotes de imagens candidatas (na pasta de dados do app; ao abrir, só ficam os das capas que esperam a escolha)
+let pendingCovers; // as capas que o Claude achou, guardadas por obra até você decidir (shared/research-kit.js)
+const pendingCoverIds = () => (pendingCovers ? pendingCovers.ids() : []);
 
 /** As imagens de dentro do arquivo original de uma obra do acervo (se ele ainda estiver neste computador). */
 async function workCoverPicks(id) {
@@ -1044,29 +1047,33 @@ async function workCoverPicks(id) {
   }
 }
 
-/** O Claude procura a capa desta edição na internet; as imagens que baixarem vêm para você escolher. */
+/** O Claude procura a capa desta edição na internet; as imagens que baixarem ficam guardadas até você escolher. */
 async function findCover(id) {
   const w = store.getWork(id);
   if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
   if (workClaudeAc) throw userError('O Claude já está pesquisando.', 'BUSY');
   const draft = { name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w };
   const head = `Procurando a capa de "${displayTitle(w)}" com o Claude`;
-  core.send('busy', { message: `${head}…`, cancel: 'claude' });
+  core.send('busy', { message: `${head}…`, detail: 'Começando…', cancel: 'claude' });
   const ac = new AbortController();
   workClaudeAc = ac;
   try {
     const raw = await claude.runClaude({
       exe: claudeExe(), prompt: claude.buildCoverPrompt(draft, { instructions: core.settings.get('claudeInstructions') }), schema: claude.COVER_SCHEMA,
       model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, timeoutMs: 5 * 60 * 1000,
-      onProgress: (text) => core.send('busy', { message: `${head} · ${text}`, cancel: 'claude' }),
+      onProgress: (text) => core.send('busy', { message: `${head}…`, detail: text, cancel: 'claude' }),
     });
     const ans = claude.cleanCoverAnswer(raw);
     const total = ans.images.length + ans.pages.length;
     if (!total) throw userError(`O Claude não achou a capa na internet.${ans.summary ? ` ${ans.summary}` : ''}`, 'NOT_FOUND');
-    core.send('busy', { message: `Baixando ${plural(total, 'capa encontrada', 'capas encontradas')}…`, cancel: 'claude' });
-    const r = await picks.fromUrls(ans, { signal: ac.signal });
-    if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou use "Trocar capa".', 'NOT_FOUND');
-    return { ok: true, ...r, summary: ans.summary };
+    core.send('busy', { message: 'Baixando as capas que o Claude achou…', detail: displayTitle(w), cancel: 'claude' });
+    pendingCovers.open();
+    const r = await picks.fromUrls(ans, { signal: ac.signal, limit: COVERS_SHOWN });
+    if (ac.signal.aborted) { picks.drop(r.set); throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' }); }
+    if (!r.items.length) throw userError('O Claude achou endereços de capas, mas nenhum deixou baixar a imagem (alguns sites bloqueiam). Tente de novo ou envie uma imagem do computador.', 'NOT_FOUND');
+    pendingCovers.set(id, r);
+    pendingCovers.save();
+    return { ok: true, ...r, summary: ans.summary, pendingIds: pendingCoverIds() };
   } finally {
     workClaudeAc = null;
     core.send('busy', null);
@@ -1347,50 +1354,31 @@ async function replaceFile(id) {
   return { ok: true };
 }
 
-/** Sugestão do Claude para uma obra já cadastrada (a interface mostra e você decide o que usar). */
-async function suggestForWork(id) {
-  const w = store.getWork(id);
-  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
-  const draft = { name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w };
-  const list = works().filter((x) => x.id !== id);
-  const prompt = claude.buildPrompt([draft], {
-    categories: categories(list).map((c) => c.name), tags: tagsOf(list).map((t) => t.name), publishers: publishers(list).map((p) => p.name),
-    series: seriesList(list).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
-  });
-  core.send('busy', { message: 'Pesquisando com o Claude…', cancel: 'claude' });
-  const ac = new AbortController();
-  workClaudeAc = ac;
-  try {
-    const raw = await claude.runClaude({ exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, onProgress: (text) => core.send('busy', { message: text, cancel: 'claude' }) });
-    const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
-    const data = sug.works.get('W1');
-    if (!data) throw userError('O Claude não encontrou esta obra.', 'NOT_FOUND');
-    return { ok: true, suggestion: canonicalMeta(data), summary: sug.summary };
-  } finally {
-    workClaudeAc = null;
-    core.send('busy', null);
-  }
-}
 let workClaudeAc = null;
 
 // ── Revisão do acervo em lotes ───────────────────────────────────────────
 //
-// Cada clique manda as próximas obras não revisadas ao Claude e grava direto na ficha tudo o
-// que ele achou (só o que você editou à mão fica como está). As obras ganham a marca
-// claudeReview no catálogo e não entram de novo nos próximos lotes. Um lote que ficou guardado
+// Cada pesquisa manda as próximas obras não pesquisadas (ou as marcadas) ao Claude e grava direto
+// na ficha tudo o que ele achou (só o que você editou à mão fica como está); cada ficha pode ser
+// desfeita depois. Na mesma pesquisa ele procura a capa: as imagens ficam guardadas até você
+// escolher (nenhuma capa muda sozinha). As obras ganham a marca claudeReview no catálogo e não
+// entram de novo nos próximos lotes. Um lote que ficou guardado
 // por uma versão anterior (review.json, quando ainda era preciso conferir) é gravado no
 // próximo clique.
 
 const reviewBatch = () => { try { return review.cleanBatch(core.settings.get('reviewBatch')); } catch { return review.BATCH_DEFAULT; } };
 const lastReviewFile = () => userDir('review-last.json');
 let lastReview = null; // relatório do último lote: quanto gastou e o que mudou (shared/review.js buildReport)
+const undoFile = () => userDir('review-undo.json');
+let undoData = {}; // como estava cada ficha antes do último lote: { obra: [{ field, now, next, source }] }
+const saveLastReview = () => { try { writeJsonAtomic(lastReviewFile(), lastReview); writeJsonAtomic(undoFile(), undoData); } catch { /* o relatório é só para consulta */ } };
 const reviewFile = () => userDir('review.json');
 let pendingReview = null; // { at, summary, items: [{ id, confidence, note, rows }] }
 
 function reviewState() {
   const all = works();
   const reviewed = all.filter((w) => w.claudeReview).length;
-  return { total: all.length, reviewed, batch: reviewBatch(), batchMax: review.BATCH_MAX, pending: pendingReview, last: lastReview };
+  return { total: all.length, reviewed, batch: reviewBatch(), batchMax: review.BATCH_MAX, pending: pendingReview, last: lastReview, pendingIds: pendingCoverIds() };
 }
 
 /** Sem ids: as próximas obras ainda não revisadas (quantas por vez estiver definido). Com ids: exatamente as obras marcadas. */
@@ -1400,7 +1388,7 @@ async function runReview(onlyIds = null) {
   const all = works();
   const chosen = Array.isArray(onlyIds) && onlyIds.length ? [...new Set(onlyIds.map(String))] : null;
   if (chosen && chosen.length > review.BATCH_MAX) throw userError(`Marque até ${review.BATCH_MAX} obras por vez.`, 'INVALID');
-  const targets = chosen ? chosen.map((id) => workById(id)).filter(Boolean) : review.pickForReview(all, reviewBatch());
+  const targets = chosen ? chosen.map((id) => store.getWork(id)).filter(Boolean) : review.pickForReview(all, reviewBatch());
   if (!targets.length) return { ok: true, ...reviewState(), empty: true };
   const drafts = targets.map((w) => ({ name: w.sourceName || `${displayTitle(w)}.${w.format}`, format: w.format, pages: w.pages, meta: w }));
   const ids = new Set(targets.map((w) => w.id));
@@ -1408,18 +1396,20 @@ async function runReview(onlyIds = null) {
   const prompt = claude.buildPrompt(drafts, {
     categories: categories(others).map((c) => c.name), tags: tagsOf(others).map((t) => t.name), publishers: publishers(others).map((p) => p.name),
     series: seriesList(others).map((x) => x.name), descriptionMax: core.settings.get('descriptionMax'), instructions: core.settings.get('claudeInstructions'),
+    covers: targets.length === 1 ? COVERS_ASKED_ONE : COVERS_ASKED,
   });
-  const head = `Revisando ${plural(targets.length, 'obra', 'obras')} com o Claude`;
-  core.send('busy', { message: `${head}…`, cancel: 'claude' });
+  const head = `Pesquisando ${plural(targets.length, 'obra', 'obras')} com o Claude…`;
+  core.send('busy', { message: head, detail: 'Começando…', cancel: 'claude' });
   const ac = new AbortController();
   workClaudeAc = ac;
   let stats = null;
   try {
     const raw = await claude.runClaude({
-      exe: claudeExe(), prompt, model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal, timeoutMs: review.batchTimeout(targets.length),
+      exe: claudeExe(), prompt, schema: claude.schemaFor({ covers: true }), model: core.settings.get('claudeModel'), workDir: userDir('claude'), signal: ac.signal,
+      timeoutMs: Math.round(review.batchTimeout(targets.length) * 1.5), // procurar as capas junto leva mais tempo
       onStats: (s) => { stats = s; },
       // Na tela de espera: quantas buscas e páginas até agora, e o que ele está fazendo
-      onProgress: (text, n) => core.send('busy', { message: `${head} · ${plural(n?.searches || 0, 'busca', 'buscas')}, ${plural(n?.fetches || 0, 'página lida', 'páginas lidas')} · ${text}`, cancel: 'claude' }),
+      onProgress: (text, n) => core.send('busy', { message: head, detail: [n?.searches || n?.fetches ? `${plural(n?.searches || 0, 'busca', 'buscas')}, ${plural(n?.fetches || 0, 'página lida', 'páginas lidas')}` : '', text].filter(Boolean).join(' · '), cancel: 'claude' }),
     });
     const sug = claude.cleanSuggestion(raw, { descriptionMax: core.settings.get('descriptionMax') });
     const items = targets.map((w, i) => {
@@ -1432,8 +1422,17 @@ async function runReview(onlyIds = null) {
     const titles = new Map(targets.map((w) => [w.id, displayTitle(w)]));
     const done = applyReview(null, { all: true });
     lastReview = review.buildReport({ at: new Date().toISOString(), summary: sug.summary, stats, items, titleOf: (id) => titles.get(id) || '', applied: done.applied });
-    writeJsonAtomic(lastReviewFile(), lastReview);
-    return { ...done, last: lastReview, count: items.length, summary: sug.summary };
+    // Para dar para desfazer: como estava cada ficha (targets guarda as obras de antes de gravar)
+    undoData = {};
+    for (const [i, item] of items.entries()) {
+      const saved = store.getWork(item.id);
+      const back = saved ? undoFields(targets[i], item.rows, saved) : [];
+      if (back.length) { undoData[item.id] = back; lastReview.items[i].canUndo = true; }
+    }
+    saveLastReview();
+    // As capas que ele achou: baixadas e guardadas, para você escolher (nada é trocado aqui)
+    const got = await keepFoundCovers({ picks, pending: pendingCovers, works: targets, covers: sug.covers, signal: ac.signal, titleOf: displayTitle, say: (message, detail) => core.send('busy', { message, detail, cancel: 'claude' }) });
+    return { ...done, ...reviewState(), last: lastReview, count: items.length, summary: sug.summary, covers: pendingCovers.list(got) };
   } finally {
     workClaudeAc = null;
     core.send('busy', null);
@@ -1458,6 +1457,30 @@ function applyReview(choices = {}, { all = false } = {}) {
   }
   discardReview();
   return { ok: true, ...reviewState(), applied };
+}
+
+/**
+ * Desfaz o que o último lote gravou na ficha de uma obra: cada campo volta ao valor (e à origem)
+ * de antes. Um campo que você mudou depois da pesquisa fica como você deixou.
+ */
+function undoReview(id) {
+  if (workClaudeAc) throw userError('O Claude está pesquisando. Espere terminar ou pare a pesquisa.', 'BUSY');
+  const fields = undoData[id];
+  const item = lastReview?.items.find((it) => it.id === id);
+  if (!fields?.length || !item || item.undone) throw userError('Não há o que desfazer nesta ficha.', 'INVALID');
+  const w = store.getWork(id);
+  if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+  const { next, back, kept, cleared } = undoneWork(w, fields);
+  if (back.length) {
+    // saveWork junta com o que está gravado: campo que estava vazio precisa sair de lá também
+    if (cleared.length) store.mutate((cat) => { const x = cat.works.find((y) => y.id === id); if (x) for (const k of cleared) delete x[k]; });
+    store.saveWork(next);
+  }
+  item.undone = true;
+  delete item.canUndo;
+  delete undoData[id];
+  saveLastReview();
+  return { ok: true, last: lastReview, back, kept };
 }
 
 /** Joga fora o resultado do lote sem marcar as obras (elas voltam a entrar nos próximos lotes). */
@@ -1584,10 +1607,13 @@ function registerIpc() {
     if (old && !referencedMessageIds(store.catalog).has(old)) core.telegram.deleteMessages([old]).catch(() => {});
     return { ok: true, work: store.getWork(id) };
   });
-  handle('work:suggest', (id) => suggestForWork(id));
   handle('work:stopSuggest', () => { workClaudeAc?.abort(); return { ok: true }; });
   handle('review:state', () => ({ ok: true, ...reviewState() }));
   handle('review:run', (opts) => runReview(opts?.ids));
+  handle('review:undo', (id) => undoReview(String(id)));
+  handle('review:covers', (ids) => ({ ok: true, covers: pendingCovers.list(Array.isArray(ids) ? ids.map(String) : null) }));
+  handle('review:coverDrop', (id, name) => { pendingCovers.drop(String(id), name); return { ok: true, pendingIds: pendingCoverIds() }; });
+  handle('review:coversDone', (ids) => { pendingCovers.done(Array.isArray(ids) ? ids : null); return { ok: true, pendingIds: pendingCoverIds() }; });
   handle('review:apply', (choices) => applyReview(choices));
   handle('review:discard', () => discardReview());
   handle('work:source', (id) => ({ ok: true, path: sources[id]?.path || null, exists: !!(sources[id] && fs.existsSync(sources[id].path)) }));
@@ -1623,6 +1649,7 @@ app.whenReady().then(async () => {
   sources = readJson(path.join(ud, 'sources.json'), {});
   lastReview = readJson(path.join(ud, 'review-last.json'), null);
   if (!Array.isArray(lastReview?.items)) lastReview = null;
+  undoData = readJson(path.join(ud, 'review-undo.json'), {}) || {};
   pendingReview = readJson(path.join(ud, 'review.json'), null);
   if (!Array.isArray(pendingReview?.items)) pendingReview = null;
   store = new CatalogStore({
@@ -1709,7 +1736,9 @@ app.whenReady().then(async () => {
   core.createWindow();
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   imaging = new Imaging({ stream: core.stream, pdfjsBase: () => `${core.stream.base()}/s/${core.stream.token}/pdfjs/` });
-  picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true });
+  // As capas achadas esperam a sua escolha, mesmo depois de fechar o Admin: no máximo as de 52 obras, por 30 dias
+  picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true, keep: review.BATCH_MAX + 2, maxAge: COVERS_KEEP_MS });
+  pendingCovers = new PendingCovers({ file: () => userDir('capas-pendentes.json'), picks, getWork: (id) => store.getWork(id), titleOf: displayTitle, ready: () => !!store.catalog, withFile: true }).open();
   fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); // sobras de uma visualização que não fechou direito
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
   // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo

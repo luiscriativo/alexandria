@@ -83,6 +83,8 @@ class ServerCore extends EventEmitter {
     this.picks = new CoverPicks({
       dir: () => (this.library.current().state === 'ok' ? path.join(this.libraryDir, '.tmp', 'capas-escolha') : path.join(this.configDir, 'capas-escolha')),
       imaging: this.imaging, log: (m) => this.log(m),
+      // As capas achadas esperam a escolha: no máximo as de 52 obras, por 30 dias
+      keep: 52, maxAge: 30 * 24 * 60 * 60 * 1000,
     });
     this.research = new Research({ claude: this.claude, store: this.store, picks: this.picks, configDir: this.configDir, log: (m) => this.log(m) });
     this.research.on('job', (j) => this.send('claude:job', j));
@@ -427,6 +429,14 @@ class ServerCore extends EventEmitter {
       return r;
     });
     this.handle('review:discard', () => research.discardReview());
+    this.handle('review:undo', (id) => {
+      const { saved, ...r } = research.undoReview(String(id));
+      if (saved) this.send('work:saved', saved);
+      return r;
+    });
+    this.handle('review:covers', (ids) => research.pendingCovers(ids));
+    this.handle('review:coverDrop', (id, name) => research.dropCover(id, name));
+    this.handle('review:coversDone', (ids) => research.coversDone(ids));
 
     // Telegram: a conta e o canal (as telas comuns de login chamam estas mesmas funções nos apps de desktop)
     const ch = this.channel;

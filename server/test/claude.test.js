@@ -377,3 +377,55 @@ test('Diagnóstico: diz o que falta para o Claude funcionar', async (t) => {
   await s.rpc('claude:settings', { claudeOn: false });
   assert.match((await check(s.core)).detail, /Desligada em Configurações/);
 });
+
+test('pesquisa em lotes: as capas achadas ficam guardadas por obra e cada ficha pode ser desfeita', async (t) => {
+  const sharp = require('sharp');
+  const jpg = await sharp({ create: { width: 400, height: 600, channels: 3, background: '#a33' } }).jpeg().toBuffer();
+  const site = http.createServer((req, res) => { if (req.url === '/capa.jpg') { res.writeHead(200, { 'Content-Type': 'image/jpeg' }); res.end(jpg); } else { res.writeHead(404); res.end(); } });
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  t.after(() => site.close());
+  const url = `http://127.0.0.1:${site.address().port}/capa.jpg`;
+  const s = server(t, { mode: { base: { ...BASE, series: '', number: '', title: '', confidence: 'alta', covers: [{ url, type: 'image', site: 'editora' }] }, summary: 'Lote com capas.' } });
+  await draftsFrom(s, ['Serie 001.cbz', 'Serie 002.cbz']);
+  await s.core.inbox.commit([]);
+  const ids = s.core.store.works.map((w) => w.id);
+  const before = JSON.parse(JSON.stringify(s.core.store.getWork(ids[1])));
+  const covers = () => s.core.store.works.map((w) => JSON.stringify(w.local?.cover || null));
+  const coversBefore = covers();
+  const events = [];
+  s.core.on('event', (channel, data) => events.push({ channel, data }));
+
+  const st = await s.rpc('review:run', { ids });
+  assert.equal(st.ok, true, st.error);
+  assert.match(s.fake.calls().at(-1).prompt, /covers: até 4 opções da IMAGEM DA CAPA/, 'a mesma pesquisa pede as capas');
+  assert.deepEqual(st.covers.map((c) => [c.id, c.items.map((i) => [i.width, i.height])]), ids.map((id) => [id, [[400, 600]]]));
+  assert.deepEqual(st.pendingIds, ids, 'a tela sabe quais obras têm capa esperando a escolha');
+  assert.deepEqual(covers(), coversBefore, 'nenhuma capa muda sozinha: quem escolhe é a pessoa');
+  assert.ok(st.last.items.every((it) => it.canUndo), 'as fichas que mudaram podem ser desfeitas');
+  assert.ok(s.core.picks.file(st.covers[0].set, st.covers[0].items[0].name), 'a imagem guardada está no disco, para a tela mostrar');
+
+  // Uma imagem que não serve é excluída das guardadas; decidir a outra obra esvazia a lista
+  assert.deepEqual((await s.rpc('review:coverDrop', ids[0], st.covers[0].items[0].name)).pendingIds, [ids[1]]);
+  assert.equal(s.core.picks.file(st.covers[0].set, st.covers[0].items[0].name), null, 'a imagem excluída saiu do disco');
+  assert.deepEqual((await s.rpc('review:covers')).covers.map((c) => c.id), [ids[1]]);
+  assert.deepEqual((await s.rpc('review:coversDone', [ids[1]])).pendingIds, []);
+  assert.deepEqual((await s.rpc('review:state')).pendingIds, []);
+
+  // Desfazer: a ficha volta ao que era, menos o campo que a pessoa mudou depois da pesquisa
+  assert.equal(s.core.store.getWork(ids[1]).publisher, BASE.publisher);
+  s.core.store.updateWork(ids[1], { year: 1971 }, { source: 'manual' });
+  events.length = 0;
+  const u = await s.rpc('review:undo', ids[1]);
+  assert.equal(u.ok, true, u.error);
+  assert.ok(u.back.includes('publisher') && !u.back.includes('year'));
+  assert.deepEqual(u.kept, ['year']);
+  assert.equal('saved' in u, false);
+  const w = s.core.store.getWork(ids[1]);
+  assert.equal(w.publisher || '', before.publisher || '');
+  assert.equal(w.sources?.publisher, before.sources?.publisher, 'a origem do dado também volta');
+  assert.equal(w.year, 1971);
+  assert.ok(w.claudeReview, 'continua marcada como pesquisada');
+  assert.ok(events.some((e) => e.channel === 'work:saved' && e.data.id === ids[1]), 'as outras abas recebem a ficha de volta');
+  assert.equal(u.last.items.find((it) => it.id === ids[1]).undone, true);
+  assert.match((await s.rpc('review:undo', ids[1])).error, /Não há o que desfazer/);
+});

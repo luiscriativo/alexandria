@@ -2,12 +2,11 @@
 // a barra de andamento da pesquisa, os botões do acervo (dados e capa) e as caixas de
 // conferência (sugestões para uma obra e o lote de revisão) — o mesmo desenho do Admin.
 import { api } from './api.js';
-import { h, icon, button, busyButton, toast, banner, confirmDialog, modal } from './shared/ui.js';
-import { batchInput, lastReportRow, reportLine, modelSelect } from './shared/review-report.js';
-import { coverEl } from './shared/widgets.js';
-import { displayTitle } from './shared/catalog-view.js';
+import { h, icon, button, busyButton, toast, banner, confirmDialog } from './shared/ui.js';
+import { modelSelect } from './shared/review-report.js';
+import { createResearch } from './shared/claude-research.js';
+import { displayTitle, subtitleOf } from './shared/catalog-view.js';
 import { plural } from './shared/format.js';
-import { chooseCover } from './cover-picker.js';
 
 /** Estado do Claude nesta aba. */
 export const K = {
@@ -17,7 +16,7 @@ export const K = {
   changing: false,    // trocando o código de login (mostra o campo mesmo já havendo um)
 };
 
-let host = { repaint: () => {}, go: () => {}, view: () => null, libraryOk: () => false, workById: () => null, coverUrl: () => null, putWork: () => {} };
+let host = { repaint: () => {}, go: () => {}, view: () => null, libraryOk: () => false, workById: () => null, works: () => [], coverUrl: () => null, putWork: () => {}, unmark: () => {} };
 export function setClaudeHost(x) { host = { ...host, ...x }; }
 
 function take(r) {
@@ -55,7 +54,8 @@ const jobLine = (j) => `${j.searches || j.fetches ? `${plural(j.searches || 0, '
 
 export function jobBar() {
   const j = K.job;
-  if (!j) return h('div.claude-bar');
+  // A pesquisa desta aba mostra o andamento na própria janela (ou na faixa do Acervo, se foi recolhida)
+  if (!j || research.running()) return h('div.claude-bar');
   return h('div.claude-bar.on', { role: 'status' },
     icon('sparkles'), h('span.led.busy'),
     h('div.grow', { style: { minWidth: 0 } }, h('div.t.ellipsis', `Claude · ${j.title}`), h('div.small.mono.faint.ellipsis', { id: 'claude-log' }, jobLine(j))),
@@ -71,6 +71,8 @@ export function wireClaudeEvents() {
   api.on('claude:job', (x) => {
     const was = K.job;
     K.job = x.job || null;
+    // O andamento vai para a janela da pesquisa (ou para o aviso de "procurando a capa")
+    research.busy(K.job && ['review', 'cover'].includes(K.job.kind) ? { message: `${K.job.title}…`, detail: jobLine(K.job) } : null);
     const el = document.getElementById('claude-log');
     // Só mudou o passo: troca o texto sem mexer no resto da tela
     if (was && K.job && was.id === K.job.id && el) { el.textContent = jobLine(K.job); return; }
@@ -218,112 +220,104 @@ export function claudeCard(repaint) {
     h('div.small.faint', `Claude Code ${s.version || '(versão não informada)'} · ${s.path || ''}`));
 }
 
-// ── Uma obra do acervo ───────────────────────────────────────────────────
+// ── Pesquisar com o Claude no Acervo ─────────────────────────────────────
+//
+// A faixa, a janela única (Conferir · Pesquisar · Rever) e a janela da capa são as mesmas do
+// leitor e do Admin (shared/renderer/claude-research.js): aqui fica só a ligação com o servidor.
+// As gravações de capa daqui têm a própria espera: vão direto, sem a trava de ações (window.api).
 
-const FIELD_LABEL = { kind: 'Tipo', title: 'Título', originalTitle: 'Título original', series: 'Série', number: 'Nº', volume: 'Volume', authors: 'Autoria', artists: 'Arte', translators: 'Tradução', publisher: 'Editora', year: 'Ano', month: 'Mês', language: 'Idioma', isbn: 'ISBN', category: 'Gênero', tags: 'Tags', description: 'Sinopse', rtl: 'Direita → esquerda', links: 'Links' };
-const KIND_PT = { comic: 'HQ', manga: 'Mangá', book: 'Livro', magazine: 'Revista' };
-const show = (v, k) => (k === 'kind' ? KIND_PT[v] || '' : Array.isArray(v) ? v.join(', ') : v === true ? 'sim' : v === false ? 'não' : v == null ? '' : String(v));
+const setPendingCovers = (r) => { if (K.review && Array.isArray(r?.pendingIds)) K.review.pendingIds = r.pendingIds; };
+const repaintLibrary = () => { if (host.view() === 'library') host.repaint({ keepPanel: true, keepScroll: true }); };
 
-const suggestTable = (rows) => h('table.data.suggest-table', h('thead', h('tr', h('th', ''), h('th', 'Campo'), h('th', 'Agora'), h('th', 'Sugerido'))), h('tbody', rows));
+/** Uma imagem do computador escolhida (ou arrastada) para ser a capa: como mostrar e o arquivo a enviar. */
+export const imageChoice = (file) => { const url = URL.createObjectURL(file); return { url, name: file.name, ref: file, release: () => URL.revokeObjectURL(url) }; };
 
-/** Botão da ficha: pesquisa esta obra e mostra as sugestões para você escolher. */
-export function suggestWorkButton(w, onApplied) {
-  if (hidden()) return null;
-  if (!usable()) return button('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', title: `${claudeBlock()} Clique para configurar.`, onClick: () => host.go('settings') });
-  return busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: !!K.job || !host.libraryOk(), title: 'O Claude pesquisa esta obra na internet; você escolhe o que usar' }, async () => {
-    const r = await api.work.suggest(w.id);
-    if (r?.canceled) return;
-    if (!r?.ok) { toast('error', r?.error || 'O Claude não conseguiu pesquisar.'); return; }
-    const cur = host.workById(w.id) || w;
-    const sug = r.suggestion;
-    const rows = Object.keys(FIELD_LABEL).filter((k) => k in sug && show(sug[k], k) && show(sug[k], k) !== show(cur[k], k));
-    if (!rows.length) { toast('info', `O Claude não achou nada para mudar.${sug.confidence ? ` (confiança ${sug.confidence})` : ''}`); return; }
-    const boxes = {};
-    const ok = await modal({
-      title: 'Sugestões do Claude', iconName: 'sparkles', wide: true,
-      body: h('div.col', { style: { gap: '10px' } },
-        h('p.small.muted', [r.summary, sug.note, `Confiança: ${sug.confidence}.`, 'O que você editou à mão vem desmarcado.'].filter(Boolean).join(' ')),
-        suggestTable(rows.map((k) => h('tr', h('td', (boxes[k] = h('input.check', { type: 'checkbox', checked: cur.sources?.[k] !== 'manual' && (!show(cur[k], k) || sug.confidence !== 'baixa') }))), h('td.label', FIELD_LABEL[k]), h('td.small.faint', show(cur[k], k) || '—'), h('td.small', show(sug[k], k)))))),
-      actions: [{ label: 'Cancelar', value: false }, { label: 'Usar os marcados', kind: 'primary', value: true }],
-      dismissValue: false,
-    });
-    if (!ok) return;
-    const patch = {};
-    for (const k of rows) if (boxes[k].checked) patch[k] = sug[k];
-    if (!Object.keys(patch).length) return;
-    const res = await api.work.update(w.id, patch, { source: 'claude' });
-    if (!res?.ok) { toast('error', res?.error || 'Não foi possível salvar.'); return; }
-    host.putWork(res.work);
-    toast('success', 'Dados atualizados.');
-    onApplied?.(res.work);
+/** O seletor de arquivos do navegador, só para imagens. Devolve { url, name, ref, release() }, ou null. */
+export function pickImageFile() {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
+    const done = (file) => { input.remove(); resolve(file ? imageChoice(file) : null); };
+    input.addEventListener('change', () => done(input.files?.[0] || null));
+    input.addEventListener('cancel', () => done(null));
+    document.body.append(input);
+    input.click();
   });
 }
 
-// ── Capa de uma obra do acervo ───────────────────────────────────────────
+/** Endereço de uma imagem candidata a capa (de dentro do arquivo ou achada pelo Claude). */
+export const pickUrl = (set, item) => `/media/escolha/${encodeURIComponent(set)}/${encodeURIComponent(item.name)}`;
 
-/** Botão da ficha: o Claude procura a capa na internet e você escolhe entre as que baixaram. apply(origem) troca a capa. */
-export function findCoverButton(w, apply) {
-  if (hidden()) return null;
-  if (!usable()) return button('Procurar com o Claude', { size: 'small', iconName: 'sparkles', title: `${claudeBlock()} Clique para configurar.`, onClick: () => host.go('settings') });
-  return busyButton('Procurar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Procurando a capa…', disabled: !!K.job || !host.libraryOk() || !!w.missing,
-    title: 'O Claude procura a capa desta edição na internet (editora, livrarias, Skoob, Amazon…) e você escolhe uma. Leva até um minuto.' }, () => chooseCover({
-    load: () => api.work.findCover(w.id),
-    apply,
-    title: 'Capas achadas pelo Claude',
-    intro: (r) => [r.summary, 'Clique na capa desta edição. Passe o mouse para ver de que site veio.'].filter(Boolean).join(' '),
-    empty: 'O Claude não achou nenhuma capa que desse para baixar.',
-  }));
-}
-
-// ── Revisão do acervo em lotes ───────────────────────────────────────────
-
-export function reviewStrip(all) {
-  if (hidden() || !all.length) return null;
-  if (K.review === undefined) {
-    K.review = null;
-    api.review.state().then((r) => { if (r?.ok) { K.review = r; if (host.view() === 'library') host.repaint({ keepPanel: true, keepScroll: true }); } });
-  }
-  const done = all.filter((w) => w.claudeReview).length;
-  const left = all.length - done;
-  const batch = K.review?.batch || 10;
-  const pct = (done / Math.max(1, all.length)) * 100;
-  const size = batchInput({ value: batch, max: K.review?.batchMax || 50, disabled: !!K.job, onChange: async (n) => {
+export const research = createResearch({
+  where: 'Acervo',
+  works: () => host.works(),
+  workById: (id) => host.workById(id),
+  title: displayTitle,
+  subtitle: subtitleOf,
+  coverSrc: (w) => host.coverUrl(w),
+  claude: () => {
+    if (hidden()) return { hidden: true };
+    if (!K.status) return null;
+    if (!usable()) return { usable: false, setup: [h('span.small.muted.grow', claudeBlock()), button('Configurar o Claude', { size: 'small', iconName: 'settings', onClick: () => host.go('settings') })] };
+    return K.review ? { usable: true, batch: K.review.batch, batchMax: K.review.batchMax, model: K.status.claudeModel || '', last: K.review.last, pendingIds: K.review.pendingIds } : null;
+  },
+  saveModel: async (m) => { const r = await api.claude.settings({ claudeModel: m }); if (!take(r)) { toast('error', r?.error || 'Não foi possível salvar.'); return false; } return true; },
+  saveBatch: async (n) => {
     const r = await api.claude.settings({ reviewBatch: n });
     if (!take(r)) { toast('error', r?.error || 'Não foi possível salvar.'); return false; }
     if (K.review) K.review.batch = n;
-    host.repaint({ keepPanel: true, keepScroll: true });
     return true;
-  } });
-  let action;
-  if (!left) action = h('span.small.faint', 'Todo o acervo já foi revisado');
-  else if (!usable()) action = button('Configurar o Claude', { size: 'small', iconName: 'sparkles', title: claudeBlock(), onClick: () => host.go('settings') });
-  else action = busyButton(`Revisar com o Claude (próximas ${Math.min(batch, left)})`, { size: 'small', kind: 'signal-line', iconName: 'sparkles', busyLabel: 'Revisando…', disabled: !!K.job || !host.libraryOk(),
-    title: 'O Claude pesquisa na internet as obras ainda não revisadas, começando pelas que têm menos dados, e grava na ficha tudo o que achar. Só o que você editou à mão fica como está.' }, runReviewBatch);
-  return [h('div.toolbar-row.review-strip',
-    icon('sparkles'),
-    h('span.small', `Revisadas pelo Claude: ${done} de ${all.length}`),
-    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
-    h('span.spacer'),
-    usable() ? [h('span.small.muted', 'Modelo'), modelSelect({ value: K.status?.claudeModel || '', disabled: !!K.job, onChange: async (m) => { const r = await api.claude.settings({ claudeModel: m }); if (!take(r)) { toast('error', r?.error || 'Não foi possível salvar.'); return false; } return true; } })] : null,
-    left && usable() ? [h('span.small.muted', 'Obras por vez'), size] : null,
-    action),
-  lastReportRow(K.review?.last)];
+  },
+  run: async (ids) => {
+    if (!host.libraryOk()) return { error: 'A biblioteca não está ligada: nada pode ser alterado até o HD voltar.' };
+    const r = await api.review.run(ids ? { ids } : undefined);
+    if (!r || r.canceled || r.ok === false || r.error) return r?.canceled ? r : { error: r?.error || 'O Claude não conseguiu pesquisar.' };
+    const { covers, ...state } = r;
+    K.review = state;
+    return r.empty ? r : { last: r.last, covers: covers || [] };
+  },
+  stop: () => api.claude.stop(),
+  undo: async (id) => { const r = await api.review.undo(id); if (r?.last && K.review) K.review.last = r.last; return r?.ok === false && !r.error ? { error: 'Não foi possível desfazer.' } : r; },
+  covers: async (ids) => (await api.review.covers(ids))?.covers || [],
+  dropCover: async (id, name) => { const r = await api.review.dropCover(id, name); setPendingCovers(r); return r; },
+  coversDone: async (ids) => setPendingCovers(await api.review.coversDone(ids)),
+  findCover: async (w) => {
+    const r = await api.work.findCover(w.id);
+    if (!r || r.canceled) return r;
+    if (!r.ok) return { error: r.error || 'O Claude não conseguiu procurar a capa.' };
+    setPendingCovers(r);
+    return { set: r.set, items: r.items, summary: r.summary };
+  },
+  insideCovers: async (w) => { const r = await api.work.coverPicks(w.id); return r?.ok === false && !r.canceled ? { error: r.error || 'Não foi possível abrir as imagens do arquivo.' } : r; },
+  canRemoveCover: true,
+  canAskCover: () => usable() && !K.job && host.libraryOk(),
+  itemSrc: pickUrl,
+  pickImage: () => pickImageFile(),
+  dropImage: async (file) => imageChoice(file),
+  applyCover: async (w, v) => {
+    const r = v.kind === 'file' ? await window.api.work.uploadCover(w.id, v.ref) : await window.api.work.setCover(w.id, v.kind === 'remove' ? { kind: 'remove' } : { kind: 'pick', set: v.set, name: v.item.name });
+    if (r?.ok && r.work) host.putWork(r.work);
+    return r;
+  },
+  unmark: (ids) => host.unmark(ids),
+  repaint: repaintLibrary,
+});
+
+/** A faixa do Claude no Acervo. checked: as obras marcadas (Set de ids). */
+export function reviewStrip(all, checked) {
+  if (hidden() || !all.length) return null;
+  if (K.review === undefined) {
+    K.review = null;
+    api.review.state().then((r) => { if (r?.ok) { K.review = r; repaintLibrary(); } });
+  }
+  return research.panel({ works: all, checked });
 }
 
-/** Botão das obras marcadas no Acervo: o Claude pesquisa só elas (mesmo as já revisadas). */
-export function reviewCheckedButton(ids) {
-  if (hidden() || !usable()) return null;
-  return busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Pesquisando…', disabled: !!K.job || !host.libraryOk() || ids.length > 50,
-    title: ids.length > 50 ? 'Marque até 50 obras por vez' : 'O Claude pesquisa na internet só as obras marcadas e grava na ficha o que achar. O que você editou à mão fica como está.' }, () => runReviewBatch(ids));
+/** "Pesquisar com o Claude" na ficha de uma obra: a mesma janela, com essa obra só. */
+export function researchWorkButton(w) {
+  if (hidden()) return null;
+  if (!usable()) return button('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', title: `${claudeBlock()} Clique para configurar.`, onClick: () => host.go('settings') });
+  return busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Abrindo…', disabled: (!!K.job && !research.hidden()) || !host.libraryOk(), title: 'O Claude pesquisa esta obra na internet, preenche a ficha e procura a capa. No fim você revê o que mudou e escolhe a capa.' }, async () => {
+    if (!K.review) { const r = await api.review.state(); if (r?.ok) K.review = r; }
+    research.start([w.id]);
+  });
 }
-
-async function runReviewBatch(ids = null) {
-  const r = await api.review.run(Array.isArray(ids) && ids.length ? { ids } : undefined);
-  if (r?.canceled) return;
-  if (!r?.ok) { toast('error', r?.error || 'O Claude não conseguiu revisar.'); return; }
-  K.review = r;
-  host.repaint({ keepPanel: true, keepScroll: true });
-  if (r.empty) { toast('info', 'Não há obras para revisar.'); return; }
-  toast('success', `${plural(r.applied, 'ficha atualizada', 'fichas atualizadas')} com o que o Claude achou. ${r.last ? reportLine(r.last) : plural(r.count, 'obra revisada', 'obras revisadas')}.`);
-}
-

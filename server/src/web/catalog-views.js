@@ -7,8 +7,8 @@ import { coverEl } from './shared/widgets.js';
 import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
-import { suggestWorkButton, findCoverButton, reviewStrip, reviewCheckedButton } from './claude-views.js';
-import { chooseCover, fromFileOptions } from './cover-picker.js';
+import { research, researchWorkButton, reviewStrip, pickImageFile, imageChoice, pickUrl } from './claude-views.js';
+import { coverDialog } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
@@ -41,6 +41,21 @@ export function setCatalogHost(h2) { host = { ...host, ...h2 }; }
 export const workById = (id) => C.works.find((w) => w.id === id) || null;
 const draftById = (id) => (C.imp?.drafts || []).find((d) => d.id === id) || null;
 export const coverUrl = (w, mini = false) => (w?.remote ? (w.cover ? `/media/capa/canal-${w.cover}` : null) : w?.local?.cover ? `/media/obra/${encodeURIComponent(w.id)}/capa?${mini ? 'p=1&' : ''}v=${encodeURIComponent(w.updatedAt || '')}` : null);
+/**
+ * A janela da capa para uma obra da importação: a mesma do Acervo, sem as capas do Claude (a obra
+ * ainda não está no acervo). A gravação tem a própria espera: vai direto, sem a trava de ações.
+ */
+const draftCoverHost = (applied) => ({
+  title: (d) => displayTitle(asWork(d)),
+  coverSrc: (d) => draftCoverUrl(d),
+  insideCovers: async (d) => { const r = await api.importer.coverPicks(d.id); return r?.ok === false && !r.canceled ? { error: r.error || 'Não foi possível abrir as imagens do arquivo.' } : r; },
+  canRemoveCover: true,
+  itemSrc: pickUrl,
+  pickImage: () => pickImageFile(),
+  dropImage: async (file) => imageChoice(file),
+  applyCover: async (d, v) => applied(v.kind === 'file' ? await window.api.importer.uploadCover(d.id, v.ref) : await window.api.importer.setCover(d.id, v.kind === 'remove' ? { kind: 'remove' } : { kind: 'pick', set: v.set, name: v.item.name })),
+});
+
 const draftCoverUrl = (d) => (d?.cover?.file ? `/media/rascunho/${encodeURIComponent(d.id)}/capa?v=${encodeURIComponent(d.cover.hash || '')}` : null);
 /** A obra como ficaria no acervo (para o título e a capa de reserva da lista). */
 const asWork = (d) => ({ ...d.meta, format: d.format, id: d.id });
@@ -259,8 +274,7 @@ export function libraryView() {
         bringButton(checked),
         button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
       ] : checked.length ? [
-        h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),
-        reviewCheckedButton(checked),
+        h('span.small.muted', plural(checked.length, 'marcada', 'marcadas'), research.selectionNote()),
         sendButton(checked),
         button('Editar', { size: 'small', iconName: 'edit', disabled: !ok, onClick: () => bulkEditWorks(checked) }),
         button('Mover para a lixeira', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: !ok, onClick: async () => {
@@ -275,7 +289,7 @@ export function libraryView() {
         button('Limpar', { size: 'small', kind: 'ghost', onClick: () => { C.checked.clear(); host.repaint({ keepPanel: true, keepScroll: true }); } }),
       ] : null),
     telegramStrips(),
-    remote ? null : reviewStrip(C.works),
+    remote ? null : reviewStrip(C.works, C.checked),
     !ok && C.works.length ? banner('warn', 'A biblioteca não está ligada', 'O acervo aparece para consulta, mas nada pode ser alterado até o HD voltar.') : null,
     body);
 }
@@ -312,24 +326,9 @@ async function reconcile() {
   host.repaint({ keepScroll: true });
 }
 
-/**
- * Botões da capa: enviar uma imagem sua, escolher uma de dentro do arquivo, (na obra do acervo)
- * pedir ao Claude para procurar, ou tirar. send(arquivo), remove(), picks() e apply(origem)
- * devolvem a resposta do servidor; extra: botões a mais (o do Claude).
- */
-function coverButtons({ has, disabled, send, remove, picks, apply, extra = null }) {
-  return h('div.row.wrap', { style: { gap: '6px' } },
-    button(has ? 'Trocar capa' : 'Escolher capa', { size: 'small', iconName: 'image', disabled, title: 'Enviar uma imagem do seu computador', onClick: async () => {
-      const [file] = await pickFiles({ accept: 'image/*' });
-      if (!file) return;
-      const r = await send(file);
-      if (!r?.ok) toast('error', r?.error || 'Não foi possível usar essa imagem.');
-    } }),
-    picks ? busyButton('Do arquivo', { size: 'small', iconName: 'file', busyLabel: 'Abrindo…', disabled, title: 'Escolher entre as imagens de dentro do arquivo (capa do EPUB, primeiras páginas da HQ ou do PDF)' },
-      () => chooseCover(fromFileOptions({ load: picks, apply }))) : null,
-    extra,
-    has ? button('Sem capa', { size: 'small', kind: 'ghost', disabled, onClick: async () => { const r = await remove(); if (!r?.ok) toast('error', r?.error || 'Não foi possível tirar a capa.'); } }) : null);
-}
+/** O botão da capa na ficha: abre a janela da capa (a mesma do leitor e do Admin). */
+const coverButton = ({ has, disabled, open }) => h('div.row.wrap', { style: { gap: '6px' } },
+  button('Trocar capa', { size: 'small', iconName: 'image', disabled, title: has ? 'Escolher a capa: uma imagem deste computador, uma de dentro do arquivo ou uma que o Claude achar' : 'Esta obra está sem capa: escolha uma imagem deste computador, uma de dentro do arquivo ou uma que o Claude achar', onClick: open }));
 
 /** Os arquivos da obra: o principal e os outros formatos. */
 /** Abre o arquivo na tela de leitura, numa aba nova, só para conferir (não guarda progresso). */
@@ -402,14 +401,7 @@ export function workInspector() {
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [w.series && numberLabel(w) ? `${w.series} ${numberLabel(w)}` : '', fmtName(w.format), w.pages ? `${w.pages} páginas` : '', formatBytes(w.local?.size || 0)].filter(Boolean).join(' · ')),
-        coverButtons({
-          has: !!w.local?.cover, disabled: !canEdit || !!w.missing,
-          send: async (file) => applyCover(await api.work.uploadCover(w.id, file)),
-          remove: async () => applyCover(await api.work.setCover(w.id, { kind: 'remove' })),
-          picks: () => api.work.coverPicks(w.id),
-          apply: async (source) => applyCover(await api.work.setCover(w.id, source)),
-          extra: findCoverButton(w, async (source) => applyCover(await api.work.setCover(w.id, source))),
-        }))),
+        coverButton({ has: !!w.local?.cover, disabled: !canEdit || !!w.missing, open: () => research.coverDialog(workById(w.id) || w, { onChanged: () => host.repaint({ keepScroll: true }) }) }))),
     w.missing ? banner('error', 'O arquivo desta obra não foi encontrado no HD', 'A pasta ou o arquivo saiu do lugar. Se você moveu a pasta dentro do acervo, use "Conferir com o HD".') : null,
     !canEdit ? banner('warn', 'Biblioteca desligada', 'Dá para ver a ficha, mas não para alterar.') : null,
     filesSection(w, canEdit),
@@ -417,7 +409,7 @@ export function workInspector() {
     h('div.insp-section', h('div.label', 'Dados da obra'), form.el),
     seriesSection(w, canEdit),
     h('div.insp-section', h('div.label', 'Buscar dados na internet'), lookup,
-      h('div.row', suggestWorkButton(w, (work) => { refreshTile(work); host.repaint({ keepScroll: true }); }))),
+      h('div.row', researchWorkButton(w))),
     h('div.insp-section',
       h('div.row', button('Mover para a lixeira', { kind: 'ghost danger', size: 'small', iconName: 'trash', disabled: !canEdit, onClick: async () => {
         const ok = await confirmDialog({ title: 'Tirar esta obra do acervo?', message: `"${displayTitle(w)}" sai do acervo e a pasta dela (arquivo, capa e ficha) vai para a lixeira da biblioteca, onde fica por 30 dias antes de ser apagada.`, confirmLabel: 'Mover para a lixeira', danger: true });
@@ -987,13 +979,7 @@ export function draftInspector() {
         h('div.label', 'Ficha da obra'),
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [fmtName(d.format), d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
-        coverButtons({
-          has: !!d.cover, disabled: !host.libraryOk() || !!d.error,
-          send: async (file) => applyCover(await api.importer.uploadCover(d.id, file)),
-          remove: async () => applyCover(await api.importer.setCover(d.id, { kind: 'remove' })),
-          picks: () => api.importer.coverPicks(d.id),
-          apply: async (source) => applyCover(await api.importer.setCover(d.id, source)),
-        }))),
+        coverButton({ has: !!d.cover, disabled: !host.libraryOk() || !!d.error, open: () => coverDialog(draftCoverHost(applyCover), draftById(d.id) || d) }))),
     d.error ? banner('error', 'Este arquivo não pôde ser lido', d.error) : null,
     d.saveError ? banner('error', 'Não foi possível guardar', d.saveError) : null,
     d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,

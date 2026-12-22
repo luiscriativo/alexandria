@@ -5,7 +5,7 @@ import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './sh
 import { diagnosticsLedger } from './shared/diagnostics.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl, barcode, kvTable, relativeTime } from './shared/widgets.js';
-import { reportLine, modelSelect, reportCost, fieldLabel, fieldValue, confidenceBadge } from './shared/review-report.js';
+import { createResearch } from './shared/claude-research.js';
 import { readerMark } from './shared/logos.js';
 import { REQUEST_KIND_LABEL } from './shared/requests.js';
 import {
@@ -1298,7 +1298,10 @@ async function editShelfWork(w) {
   if (r?.error) toast('error', r.error); else toast('success', 'Ficha atualizada.');
 }
 
-// ── Capa de uma obra da estante (só no desktop) ──────────────────────────
+// ── Capa e pesquisa com o Claude nas obras da estante (só no desktop) ────
+//
+// As telas são as mesmas do Admin e do servidor (shared/renderer/claude-research.js): aqui fica
+// só a ligação com a estante — como ler as obras, rodar o Claude e gravar uma capa.
 
 /** Trocar a capa (uma imagem do computador, a que veio do arquivo ou uma que o Claude achou): só no app de desktop. */
 const canChangeCover = () => hasShelf() && !offDesktop() && !!api.shelf.setCover;
@@ -1330,201 +1333,8 @@ async function sendCover(workId, url) {
   return r?.ok ? r : { ok: false, error: r?.error || 'Não foi possível trocar a capa.' };
 }
 
-const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
-
-/** As capas que o Claude achou e que ainda esperam a escolha mudaram: a tela guarda de quais obras são. */
-const setPendingCovers = (r) => { if (S.claude && Array.isArray(r?.pendingIds)) S.claude.pendingIds = r.pendingIds; };
-
-/**
- * A escolha da capa de uma obra, igual em todo lugar em que aparece (a janela "Trocar capa" e
- * cada linha da revisão de uma pesquisa): a capa atual, já marcada; a que veio do arquivo; as que
- * o Claude achou; e uma imagem do computador (pelo quadro "Do computador" ou arrastando).
- * Nada muda na obra aqui: value() diz o que a pessoa escolheu.
- *   found: [{ name, url, width, height, label, source }]  as imagens achadas
- *   big: quadros grandes (a janela da capa); sem ele, miniaturas (a linha de uma obra)
- *   original: oferecer também a capa que veio do arquivo
- *   extra: quadros a mais no fim (ex.: "Procurar com o Claude")
- *   onDrop(item): excluir uma imagem achada das guardadas (devolve false se não deu)
- */
-function coverChoice(w, { found = [], big = false, original = false, extra = [], onChange = () => {}, onDrop = null } = {}) {
-  let items = found.slice();
-  let file = null;  // { url, name }: a imagem do computador
-  let all = big;    // nas miniaturas, só as 4 primeiras achadas até pedir para ver todas
-  let chosen = !w.cover && items.length ? `found:${items[0].name}` : 'current';
-  const grid = h(`div.pick-grid${big ? '' : '.thumbs'}`, { role: 'group', 'aria-label': `Capa de ${displayTitle(w)}` });
-  const image = (src, alt) => h('img', { src, alt, loading: 'lazy', decoding: 'async', draggable: false });
-  const tile = (key, { img, cap, src, tip, drop }) => {
-    const b = h(`button.pick${chosen === key ? '.chosen' : ''}`, { type: 'button', title: tip, 'aria-pressed': String(chosen === key), dataset: { key }, onclick: () => { chosen = key; paint(); onChange(); } },
-      h('span.pick-img', img, h('span.pick-mark', icon('check'))),
-      h('span.pick-cap.ellipsis', cap),
-      big && src ? h('span.pick-src.small.faint.ellipsis', src) : null);
-    if (!drop) return b;
-    return h('div.pick-wrap', b, h('button.pick-x', { type: 'button', title: 'Excluir esta imagem das guardadas', 'aria-label': `Excluir das guardadas a imagem de ${cap}`, onclick: drop }, icon('x')));
-  };
-  const add = (key, iconName, cap, src, tip, onclick) => h('button.pick.add', { type: 'button', title: tip, dataset: { key }, onclick },
-    h('span.pick-img', typeof iconName === 'string' ? icon(iconName) : iconName), h('span.pick-cap', cap), big && src ? h('span.pick-src.small.faint', src) : null);
-  const setFile = (f) => {
-    if (file) URL.revokeObjectURL(file.url);
-    file = { url: URL.createObjectURL(f), name: f.name };
-    chosen = 'file';
-    paint();
-    onChange();
-  };
-  const paint = () => {
-    const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    const cur = w.cover;
-    const kids = [tile('current', {
-      img: cur ? image(imageUrl(cur), 'Capa atual') : h('span.small.faint', 'Sem capa'),
-      cap: big ? (cur ? 'Capa atual' : 'Sem capa') : cur ? 'atual' : 'sem capa', src: 'fica como está',
-      tip: cur ? 'Manter a capa que a obra já tem' : 'Deixar a obra sem capa',
-    })];
-    if (original && w.coverOriginal) {
-      kids.push(tile('original', { img: image(imageUrl(w.coverOriginal), 'Capa que veio do arquivo'), cap: big ? 'Do arquivo' : 'do arquivo', src: 'veio com a obra', tip: 'Voltar à capa que veio do arquivo. A capa de agora sai da sua estante.' }));
-    }
-    const shown = all ? items : items.slice(0, 4);
-    for (const it of shown) {
-      const where = it.label || hostOf(it.source) || 'Imagem';
-      kids.push(tile(`found:${it.name}`, {
-        img: image(it.url, `Capa achada em ${where}`), cap: where, src: 'achada pelo Claude',
-        tip: [where, `${it.width} × ${it.height}`, 'achada pelo Claude'].join(' · '),
-        drop: onDrop ? async (e) => {
-          e.stopPropagation();
-          if ((await onDrop(it)) === false) return;
-          items = items.filter((x) => x !== it);
-          if (chosen === `found:${it.name}`) chosen = 'current';
-          paint();
-          onChange();
-        } : null,
-      }));
-    }
-    if (items.length > shown.length) kids.push(add('more', h('b', `+${items.length - shown.length}`), 'ver todas', '', 'Mostrar todas as imagens que o Claude achou', () => { all = true; paint(); }));
-    if (file) kids.push(tile('file', { img: image(file.url, 'Imagem do computador'), cap: big ? 'Do computador' : 'do PC', src: file.name, tip: file.name }));
-    kids.push(add('upload', 'upload', big ? (file ? 'Outra do computador' : 'Do computador') : file ? 'outra' : 'do PC', 'ou arraste para cá', 'Escolher uma imagem deste computador para ser a capa (ou arrastar uma para cá)',
-      async () => { const f = await pickImageFile(); if (f) setFile(f); }));
-    grid.replaceChildren(...kids, ...extra.filter(Boolean));
-    if (focused) grid.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
-  };
-  // Arrastar uma imagem para cima das capas vale como "Do computador"
-  grid.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
-  grid.addEventListener('drop', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/'));
-    if (f) setFile(f); else toast('info', 'Solte uma imagem (JPG, PNG, WebP…) para usar como capa.');
-  });
-  paint();
-  return {
-    el: grid,
-    /** null: fica como está. Senão { kind: 'original' } | { kind: 'found', item } | { kind: 'file', url, name }. */
-    value() {
-      if (chosen === 'original') return { kind: 'original' };
-      if (chosen === 'file') return file ? { kind: 'file', url: file.url, name: file.name } : null;
-      const it = items.find((x) => `found:${x.name}` === chosen);
-      return it ? { kind: 'found', item: it } : null;
-    },
-    /** Chegaram outras imagens achadas (o Claude procurou de novo). */
-    setFound(list) {
-      items = list.slice();
-      if (!items.some((x) => `found:${x.name}` === chosen) && chosen.startsWith('found:')) chosen = 'current';
-      if (!w.cover && items.length && chosen === 'current') chosen = `found:${items[0].name}`;
-      paint();
-      onChange();
-    },
-    /** A imagem do computador não é mais necessária (já foi enviada, ou a pessoa desistiu). */
-    dispose() { if (file) URL.revokeObjectURL(file.url); file = null; },
-  };
-}
-
-/** Excluir das guardadas uma imagem que o Claude achou para uma obra. Devolve false se não deu. */
-async function dropFoundCover(workId, item) {
-  const r = await api.shelf.claude.dropCover(workId, item.name);
-  if (r?.error) { toast('error', r.error); return false; }
-  setPendingCovers(r);
-  return true;
-}
-
-/**
- * A janela da capa de uma obra: todas as origens lado a lado (a atual, a do arquivo, as que o
- * Claude achou e ainda esperam, uma do computador) e, com o Claude instalado, "Procurar com o
- * Claude" para ele achar só a capa. onChanged(obra): a capa mudou (quem abriu atualiza a sua imagem).
- */
-async function coverDialog(w0, { onChanged } = {}) {
-  const w = shelfWorks().find((x) => x.id === w0.id) || w0;
-  if (hasClaude() && !S.claude) await loadClaude();
-  const canAsk = hasClaude() && !!S.claude?.path;
-  let found = [];
-  if (hasClaude()) found = (await api.shelf.claude.covers([w.id]))?.covers?.[0]?.items || [];
-  const hadFound = found.length > 0;
-  let asked = false;
-  const use = button('Usar esta capa', { kind: 'primary', iconName: 'check' });
-  const hint = h('span.small.muted.grow');
-  const note = h('p.small.muted');
-  const paint = () => {
-    const v = choice.value();
-    use.disabled = !v;
-    hint.textContent = !v ? 'A capa atual está marcada. Clique em outra para trocar.' : v.kind === 'original' ? 'A capa de agora sai da sua estante.' : w.cover ? 'A capa que veio do arquivo continua guardada.' : '';
-  };
-  let asking = false;
-  const askTile = canAsk ? h('button.pick.add', { type: 'button', dataset: { key: 'ask' }, title: 'O Claude procura a capa desta edição na internet e você escolhe. Leva até um minuto e gasta do seu plano do Claude.', onclick: async () => {
-    if (asking) return;
-    asking = true;
-    askTile.disabled = true;
-    try {
-      const r = await api.shelf.claude.findCover(w.id);
-      if (r?.canceled) return;
-      if (r?.error) { toast('error', r.error); return; }
-      setPendingCovers(r);
-      asked = true;
-      choice.setFound(r.covers?.[0]?.items || []);
-      note.textContent = r.summary || '';
-    } finally {
-      asking = false;
-      askTile.disabled = false;
-    }
-  } }, h('span.pick-img', icon('sparkles')), h('span.pick-cap', 'Procurar com o Claude'), h('span.pick-src.small.faint', 'leva até 1 minuto')) : null;
-  const choice = coverChoice(w, { found, big: true, original: true, extra: [askTile], onChange: paint, onDrop: (item) => dropFoundCover(w.id, item) });
-  let closeIt = () => {};
-  // Esta janela pode abrir por cima de "Editar ficha": o Esc fecha só ela
-  const onEsc = (e) => { if (e.key === 'Escape' && !claudeCover) { e.stopPropagation(); closeIt(null); } };
-  window.addEventListener('keydown', onEsc, true);
-  const v = await modal({
-    title: `Capa · ${displayTitle(w)}`, iconName: 'image', wide: true, dismissValue: null,
-    body: (close) => {
-      closeIt = close;
-      use.addEventListener('click', () => { const picked = choice.value(); if (picked) close(picked); });
-      paint();
-      return h('div.col', { style: { gap: '14px' } },
-        h('p.small.muted', 'Clique na imagem que você quer usar como capa.', hadFound ? ' As que o Claude achou ficam guardadas até você escolher; o × exclui a que não servir.' : ''),
-        choice.el, note,
-        h('div.row.wrap', { style: { gap: '8px' } }, hint, button('Cancelar', { onClick: () => close(null) }), use));
-    },
-  });
-  window.removeEventListener('keydown', onEsc, true);
-  if (!v) { choice.dispose(); return false; }
-  const progress = shelfProgress();
-  try {
-    let r;
-    if (v.kind === 'original') {
-      progress.show('Voltando à capa que veio do arquivo…', displayTitle(w));
-      r = await api.shelf.resetCover(w.id);
-    } else {
-      progress.show('Enviando a capa…', v.kind === 'file' ? v.name : displayTitle(w));
-      r = await sendCover(w.id, v.kind === 'found' ? v.item.url : v.url);
-    }
-    if (!r?.ok) { toast('error', r?.error || 'Não foi possível trocar a capa.'); return false; }
-    // A escolha foi feita: as imagens achadas para esta obra não precisam mais ficar guardadas
-    if (hadFound || asked) setPendingCovers(await api.shelf.claude.coversDone([w.id]));
-    toast('success', v.kind === 'original' ? 'A obra voltou à capa que veio do arquivo.' : w.cover ? 'Capa trocada. A que veio do arquivo continua guardada: para voltar a ela, use "Trocar capa".' : 'Capa colocada.');
-    if (r.work) onChanged?.(r.work);
-    repaintMine();
-    return true;
-  } finally {
-    progress.hide();
-    choice.dispose();
-  }
-}
-
-// ── Pesquisar com o Claude: a ficha e a capa (só no desktop) ─────────────
+/** Uma imagem escolhida no computador (ou arrastada), pronta para mostrar e enviar. */
+const imageChoice = (file) => { const url = URL.createObjectURL(file); return { url, name: file.name, ref: file, release: () => URL.revokeObjectURL(url) }; };
 
 const hasClaude = () => hasShelf() && !!api.shelf.claude;
 
@@ -1534,11 +1344,8 @@ async function loadClaude() {
   repaintMine();
 }
 
-// O modelo aparece pelo nome, com o que muda na prática ao lado
-const QUALITY_LABEL = { '': 'Padrão do Claude Code', sonnet: 'Sonnet · equilibrado (recomendado)', opus: 'Opus · o mais capaz (gasta mais do plano)', haiku: 'Haiku · o mais rápido (gasta menos)' };
 // O que está digitado na busca, o filtro e as obras marcadas em Minhas obras
 const M = { q: '', filter: 'all', checked: new Set() };
-let paintClaudeAction = () => {};
 const normText = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const onMine = () => S.view.name === 'reading' && S.view.params.tab === 'mine';
 /** Redesenha Minhas obras (a faixa do Claude e a grade), se é o que está na tela. */
@@ -1558,59 +1365,81 @@ function redrawSoon() {
   }, 60);
 }
 
-/** "8 fichas atualizadas · 3 obras com capa para escolher" */
-const researchLine = (last, covers) => [
-  last.applied ? plural(last.applied, 'ficha atualizada', 'fichas atualizadas') : 'nenhuma ficha mudou',
-  covers.length ? plural(covers.length, 'obra com capa para escolher', 'obras com capa para escolher') : '',
-].filter(Boolean).join(' · ');
+/** As capas que o Claude achou e que ainda esperam a escolha mudaram: a tela guarda de quais obras são. */
+const setPendingCovers = (r) => { if (S.claude && Array.isArray(r?.pendingIds)) S.claude.pendingIds = r.pendingIds; };
 
-/** A faixa do Claude em Minhas obras: o que ele faz, quantas fichas já pesquisou e o botão. */
+/** A pesquisa com o Claude da estante: a faixa de Minhas obras, a janela única e a janela da capa. */
+const research = createResearch({
+  where: 'Minha estante › Minhas obras',
+  works: () => shelfWorks(),
+  workById: (id) => shelfWorks().find((w) => w.id === id) || null,
+  title: displayTitle,
+  subtitle: subtitleOf,
+  coverSrc: (w) => imageUrl(w.cover),
+  originalSrc: (w) => (w.coverOriginal ? imageUrl(w.coverOriginal) : null),
+  claude: () => (S.claude ? {
+    usable: !!S.claude.path, batch: S.claude.batch, batchMax: S.claude.batchMax, model: S.claude.model, last: S.claude.last, pendingIds: S.claude.pendingIds,
+    setup: [
+      h('span.small.muted.grow', 'Para usar, instale o Claude Code neste computador e entre na sua conta uma vez.'),
+      button('Como instalar', { size: 'small', iconName: 'external', onClick: () => api.openExternal('https://docs.claude.com/en/docs/claude-code/setup') }),
+      busyButton('Já instalei: procurar de novo', { size: 'small', kind: 'ghost', iconName: 'refresh' }, () => loadClaude()),
+    ],
+  } : null),
+  saveModel: async (m) => {
+    const r = await api.settings.set({ claudeModel: m });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    S.claude.model = m;
+    return true;
+  },
+  saveBatch: async (n) => {
+    const r = await api.settings.set({ reviewBatch: n });
+    if (r?.error) { toast('error', r.error); return false; }
+    S.settings = r.settings;
+    S.claude.batch = n;
+    return true;
+  },
+  run: async (ids) => {
+    const r = await api.shelf.claude.run(ids ? { ids } : undefined);
+    if (!r || r.canceled || r.error || r.empty) return r;
+    const { covers, ...state } = r;
+    S.claude = { ...S.claude, ...state };
+    return { last: r.last, covers: covers || [] };
+  },
+  stop: () => api.shelf.claude.stop(),
+  undo: async (id) => { const r = await api.shelf.claude.undo(id); if (r?.last) S.claude.last = r.last; return r; },
+  covers: async (ids) => (hasClaude() ? (await api.shelf.claude.covers(ids))?.covers || [] : []),
+  dropCover: async (id, name) => { const r = await api.shelf.claude.dropCover(id, name); setPendingCovers(r); return r; },
+  coversDone: async (ids) => setPendingCovers(await api.shelf.claude.coversDone(ids)),
+  findCover: async (w) => {
+    const r = await api.shelf.claude.findCover(w.id);
+    if (!r || r.canceled || r.error) return r;
+    setPendingCovers(r);
+    return { set: r.covers?.[0]?.set, items: r.covers?.[0]?.items || [], summary: r.summary };
+  },
+  canAskCover: () => hasClaude() && !!S.claude?.path,
+  itemSrc: (set, item) => item.url,
+  pickImage: async () => { const file = await pickImageFile(); return file ? imageChoice(file) : null; },
+  dropImage: async (file) => imageChoice(file),
+  applyCover: async (w, v) => {
+    if (v.kind === 'original') { const r = await api.shelf.resetCover(w.id); return r?.ok ? r : { ok: false, error: r?.error }; }
+    return sendCover(w.id, v.kind === 'found' ? v.item.url : v.url);
+  },
+  unmark: (ids) => { for (const id of ids) M.checked.delete(id); },
+  repaint: () => repaintMine(),
+});
+
+/** A janela da capa de uma obra da estante. onChanged(obra): a capa mudou (quem abriu atualiza a sua imagem). */
+async function coverDialog(w0, o = {}) {
+  if (hasClaude() && !S.claude) await loadClaude();
+  return research.coverDialog(shelfWorks().find((x) => x.id === w0.id) || w0, o);
+}
+
+/** A faixa do Claude em Minhas obras. */
 function claudePanel(works) {
-  paintClaudeAction = () => {};
   if (!hasClaude() || !works.length) return null;
   if (S.claude === undefined) { S.claude = null; loadClaude(); }
-  if (!S.claude) return null;
-  const line = (...kids) => h('div.claude-panel', h('div.row.wrap', { style: { gap: '12px' } }, ...kids));
-  const name = h('b', 'Pesquisar com o Claude');
-  if (!S.claude.path) {
-    return line(icon('sparkles'), name, h('span.small.muted.grow', 'Para usar, instale o Claude Code neste computador e entre na sua conta uma vez.'),
-      button('Como instalar', { size: 'small', iconName: 'external', onClick: () => api.openExternal('https://docs.claude.com/en/docs/claude-code/setup') }),
-      busyButton('Já instalei: procurar de novo', { size: 'small', kind: 'ghost', iconName: 'refresh' }, () => loadClaude()));
-  }
-  // A janela da pesquisa foi recolhida ("Continuar usando o app"): a faixa mostra o andamento e, no fim, chama para rever
-  if (cw?.hidden) {
-    if (cw.ready) {
-      return line(icon('sparkles'), h('b', 'Pesquisa pronta'), h('span.small.muted.grow', researchLine(cw.result.last, cw.result.covers)),
-        button('Rever', { size: 'small', kind: 'primary', iconName: 'arrow-right', onClick: resumeClaudeWindow }));
-    }
-    return line(icon('loader', 'spin'), h('b.claude-run-text', S.claudeBusy?.message || 'O Claude está pesquisando…'), h('span.small.muted.grow.ellipsis.claude-run-detail', S.claudeBusy?.detail || ''),
-      button('Abrir', { size: 'small', title: 'Voltar à janela da pesquisa', onClick: resumeClaudeWindow }),
-      button('Parar', { size: 'small', iconName: 'x', onClick: () => api.shelf.claude.stop() }));
-  }
-  const done = works.filter((w) => w.claudeReview).length;
-  const left = works.length - done;
-  const batch = S.claude.batch || 10;
-  const pct = (done / Math.max(1, works.length)) * 100;
-  const max = S.claude.batchMax || 50;
-  const last = S.claude.last;
-  const waiting = (S.claude.pendingIds || []).filter((id) => works.some((w) => w.id === id)).length;
-  // Um botão só: com obras marcadas nas capas ele pesquisa as marcadas; sem nenhuma, as próximas.
-  // O clique abre a janela da pesquisa, que começa conferindo o que vai ser pesquisado e com qual modelo.
-  const action = h('span.claude-action');
-  paintClaudeAction = () => {
-    const n = M.checked.size;
-    action.replaceChildren(...(n
-      ? [button(`Pesquisar ${n === 1 ? 'a obra marcada' : `as ${n} marcadas`}`, { size: 'small', kind: 'primary', iconName: 'sparkles', disabled: n > max, title: n > max ? `O máximo por vez é ${max}: desmarque algumas` : 'Vale também para obras já pesquisadas: o Claude pesquisa de novo', onClick: () => researchWithClaude(works, [...M.checked]) })]
-      : left ? [button(`Pesquisar as próximas ${Math.min(batch, left)}`, { size: 'small', kind: 'primary', iconName: 'sparkles', title: 'Para escolher quais, marque as obras nas capas, aqui embaixo', onClick: () => researchWithClaude(works, null) })] : []));
-  };
-  paintClaudeAction();
-  return line(icon('sparkles'), name,
-    h('span.small.muted', { title: 'O Claude pesquisa cada obra na internet, preenche a ficha e procura a capa' }, 'ficha e capa'),
-    h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
-    h('span.small.muted', left ? `${done} de ${works.length} já pesquisadas` : `as ${works.length} já pesquisadas`),
-    h('span.spacer'),
-    last ? button(waiting ? `Última pesquisa · ${plural(waiting, 'capa para escolher', 'capas para escolher')}` : 'Última pesquisa', { size: 'small', kind: 'ghost', iconName: 'clock', title: `Ver o que o Claude mudou na última pesquisa${waiting ? ' e escolher as capas que ficaram guardadas' : ''} (${reportLine(last)})`, onClick: openLastResearch }) : null,
-    action);
+  return research.panel({ works, checked: M.checked });
 }
 
 /**
@@ -1620,375 +1449,7 @@ function claudePanel(works) {
 async function searchWorkWithClaude(w) {
   if (!S.claude) await loadClaude();
   if (!S.claude?.path) { toast('info', 'Para pesquisar com o Claude, instale o Claude Code neste computador e entre na sua conta uma vez. Depois tente de novo.'); return; }
-  researchWithClaude(shelfWorks(), [w.id]);
-}
-
-// ── A janela da pesquisa: uma só, do começo ao fim ───────────────────────
-//
-//   1 Conferir   o que vai ser pesquisado e com qual modelo
-//   2 Pesquisar  o andamento; dá para parar, ou recolher a janela e continuar usando o app
-//   3 Rever      uma obra por linha: a capa (atual, achadas, do computador) ao lado do que mudou na ficha
-//   Pronto       o fecho: quantas fichas e quantas capas
-
-const CW_STEPS = ['Conferir', 'Pesquisar', 'Rever'];
-let cw = null; // a janela aberta (ou recolhida) enquanto a pesquisa não foi revista
-let closeLaterToast = null; // o aviso de "ficam guardadas": some quando a janela abre de novo, para não cobrir o rodapé dela
-
-/** Cria a janela (vazia). show() troca o miolo sem fechar; hide()/restore() recolhem e trazem de volta. */
-function openClaudeWindow() {
-  closeLaterToast?.();
-  closeLaterToast = null;
-  const title = h('h2.grow');
-  const x = button('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Fechar', onClick: () => win.onDismiss?.() });
-  const steps = h('div.wiz-steps');
-  const body = h('div.body');
-  const foot = h('footer');
-  const box = h('div.modal.wide.wiz', { role: 'dialog', 'aria-modal': 'true' }, h('header', icon('sparkles'), title, x), steps, body, foot);
-  const backdrop = h('div.modal-backdrop', { onmousedown: (e) => { if (e.target === backdrop) win.onDismiss?.(); } }, box);
-  const onKey = (e) => { if (e.key === 'Escape' && !win.hidden) { e.stopPropagation(); win.onDismiss?.(); } };
-  const win = {
-    hidden: false, running: false, ready: false, result: null, busyText: null, busySub: null, onDismiss: null,
-    /** heading: o título; step: 0 a 2, ou 3 quando tudo foi feito; onDismiss: o que o X, o Esc e o clique fora fazem (null: nada). */
-    show({ heading, step, content, actions = [], onDismiss = null }) {
-      title.textContent = heading;
-      steps.setAttribute('aria-label', step < CW_STEPS.length ? `Passo ${step + 1} de ${CW_STEPS.length}: ${CW_STEPS[step]}` : 'Todos os passos feitos');
-      steps.replaceChildren(...CW_STEPS.flatMap((name, i) => [
-        i ? h('span.wiz-line') : null,
-        h(`span.wiz-step${i < step ? '.done' : i === step ? '.on' : ''}`, i === step ? { 'aria-current': 'step' } : {}, h('i', i < step ? icon('check') : String(i + 1)), name),
-      ]).filter(Boolean));
-      body.replaceChildren(...[content].flat().filter(Boolean));
-      body.scrollTop = 0;
-      foot.replaceChildren(...actions.filter(Boolean));
-      foot.style.display = actions.filter(Boolean).length ? '' : 'none';
-      win.onDismiss = onDismiss;
-      x.style.display = onDismiss ? '' : 'none';
-    },
-    hide() { win.hidden = true; backdrop.remove(); },
-    restore() { win.hidden = false; if (!backdrop.isConnected) document.body.append(backdrop); },
-    close() {
-      document.removeEventListener('keydown', onKey, true);
-      backdrop.remove();
-      if (cw === win) cw = null;
-      repaintMine();
-    },
-  };
-  document.addEventListener('keydown', onKey, true);
-  document.body.append(backdrop);
-  return win;
-}
-
-/** Traz de volta a janela recolhida; se a pesquisa terminou nesse meio tempo, já no passo Rever. */
-function resumeClaudeWindow() {
-  if (!cw) return;
-  cw.closeToast?.(); // o aviso "O Claude terminou" já fez o seu papel
-  cw.closeToast = null;
-  cw.restore();
-  if (cw.ready) { cw.ready = false; claudeReview(cw.result); }
-  repaintMine();
-}
-
-/**
- * Abre a janela da pesquisa. Com obras marcadas (ids), pesquisa essas; sem, as próximas ainda
- * não pesquisadas (a pessoa diz quantas). Com uma pesquisa em andamento ou esperando a revisão,
- * só traz a janela de volta.
- */
-function researchWithClaude(works, ids) {
-  if (cw) { resumeClaudeWindow(); return; }
-  cw = openClaudeWindow();
-  const win = cw;
-  const picked = ids ? ids.map((id) => works.find((w) => w.id === id)).filter(Boolean) : null;
-  const left = works.filter((w) => !w.claudeReview).length;
-  const max = Math.min(S.claude.batchMax || 50, left || 1);
-  const start = Math.min(S.claude.batch || 10, max);
-  const many = h('input.input', { type: 'number', min: 1, max, step: 1, value: start, 'aria-label': 'Quantas fichas pesquisar agora', style: { width: '72px' } });
-  const model = modelSelect({ value: S.claude.model || '', labels: QUALITY_LABEL, onChange: async (m) => {
-    const r = await api.settings.set({ claudeModel: m });
-    if (r?.error) { toast('error', r.error); return false; }
-    S.settings = r.settings;
-    S.claude.model = m;
-    return true;
-  } });
-  model.style.minWidth = 'min(340px, 100%)'; // o nome inteiro do modelo, sem cortar
-  const amount = () => Math.round(Number(many.value));
-  const valid = () => !!picked || (Number.isFinite(amount()) && amount() >= 1 && amount() <= max);
-  const count = () => (picked ? picked.length : amount());
-  const heading = () => (valid() ? `Pesquisar ${count() === 1 ? '1 obra' : `${count()} obras`} com o Claude` : 'Pesquisar com o Claude');
-  const hint = h('span.small.faint');
-  const go = button('Pesquisar', { kind: 'primary', iconName: 'sparkles', onClick: async () => {
-    if (!valid()) return;
-    if (!picked && amount() !== (S.claude.batch || 10)) {
-      const r = await api.settings.set({ reviewBatch: amount() });
-      if (r?.error) { toast('error', r.error); return; }
-      S.settings = r.settings;
-      S.claude.batch = amount();
-    }
-    claudeSearch(picked ? picked.map((w) => w.id) : null, heading());
-  } });
-  const paint = () => {
-    go.disabled = !valid();
-    go.lastChild.textContent = valid() ? `Pesquisar ${count() === 1 ? '1 obra' : `${count()} obras`}` : 'Pesquisar';
-    hint.textContent = valid() ? `de ${left} ainda não pesquisadas, começando pelas que têm menos dados` : `Escolha de 1 a ${max}.`;
-  };
-  many.addEventListener('input', paint);
-  paint();
-  win.show({
-    heading: picked ? heading() : 'Pesquisar com o Claude', step: 0, onDismiss: () => win.close(),
-    content: [
-      h('p.small.muted', 'O Claude é uma inteligência artificial. Ele pesquisa cada obra na internet, preenche a ficha (autores, editora, ano, gênero e sinopse) e procura a capa. O que você escreveu à mão fica como está, e nenhuma capa muda sem você escolher.'),
-      picked
-        ? h('div.col', { style: { gap: '4px' } }, h('span.label', picked.length === 1 ? 'Vai pesquisar' : `Vai pesquisar estas ${picked.length}`),
-          h('div.small', picked.slice(0, 8).map((w) => h('div.ellipsis', displayTitle(w))), picked.length > 8 ? h('div.faint', `e mais ${picked.length - 8}`) : null))
-        : h('div.row.wrap', { style: { gap: '10px' } }, h('span.label', 'Quantas fichas agora'), many, hint),
-      h('div.row.wrap', { style: { gap: '10px' } }, h('span.label', 'Modelo'), model),
-      h('p.small.faint', 'Pode levar alguns minutos e gasta do seu plano do Claude. No fim, você revê o que mudou em cada ficha e escolhe as capas.'),
-    ],
-    actions: [button('Cancelar', { onClick: () => win.close() }), go],
-  });
-  go.focus();
-}
-
-/** Passo 2: o Claude pesquisa. A janela fica aberta com o andamento, ou recolhida numa faixa de Minhas obras. */
-async function claudeSearch(ids, heading) {
-  const win = cw;
-  const text = h('div', { style: { fontWeight: 600 } }, 'O Claude está pesquisando…');
-  const sub = h('div.small.faint');
-  Object.assign(win, { running: true, busyText: text, busySub: sub });
-  win.show({
-    heading, step: 1,
-    content: h('div.wiz-busy', { 'aria-live': 'polite' },
-      h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)),
-      h('div.progress.signal.indeterminate', h('div')),
-      h('p.small.faint', 'O Claude está procurando na internet: vai preencher as fichas e procurar as capas. Pode levar alguns minutos. Só os nomes dos arquivos e os dados já conhecidos vão para ele.')),
-    actions: [
-      button('Continuar usando o app', { iconName: 'minimize', title: 'Recolhe esta janela: a pesquisa segue, e você acompanha (e para, se quiser) em Minha estante › Minhas obras', onClick: () => {
-        win.hide();
-        repaintMine();
-        toast('info', 'O Claude continua pesquisando. O andamento fica em Minha estante › Minhas obras, e aviso aqui quando terminar.');
-      } }),
-      button('Parar', { iconName: 'x', onClick: () => api.shelf.claude.stop() }),
-    ],
-  });
-  let r;
-  try { r = await api.shelf.claude.run(ids ? { ids } : undefined); } catch (err) { r = { error: err?.message || 'A pesquisa não pôde ser feita.' }; }
-  Object.assign(win, { running: false, busyText: null, busySub: null });
-  if (r?.canceled || r?.error || r?.empty) {
-    toast(r.error ? 'error' : 'info', r.error || (r.canceled ? 'Pesquisa parada. Nada foi gravado.' : 'Não há obras para pesquisar.'));
-    win.close();
-    return;
-  }
-  const { covers, ...state } = r;
-  S.claude = { ...S.claude, ...state };
-  for (const id of ids || []) M.checked.delete(id);
-  win.result = { last: r.last, covers: covers || [], heading };
-  if (win.hidden) {
-    win.ready = true;
-    repaintMine();
-    win.closeToast = toast('success', `O Claude terminou: ${researchLine(r.last, covers || [])}.`, { action: { label: 'Rever', run: resumeClaudeWindow }, timeout: 15000 });
-  } else {
-    claudeReview(win.result);
-    repaintMine();
-  }
-}
-
-/** A última pesquisa de novo, no passo Rever: o que mudou em cada ficha e as capas que ficaram guardadas. */
-async function openLastResearch() {
-  if (cw) { resumeClaudeWindow(); return; }
-  const last = S.claude?.last;
-  if (!last) return;
-  const r = await api.shelf.claude.covers();
-  if (cw) { resumeClaudeWindow(); return; }
-  cw = openClaudeWindow();
-  claudeReview({ last, covers: r?.covers || [], heading: 'Última pesquisa com o Claude', older: true });
-}
-
-/**
- * Passo 3: rever. Uma obra por linha, com a capa (a atual, as achadas e uma do computador) ao lado
- * do que mudou na ficha. As fichas já estão gravadas (cada uma pode ser desfeita); as capas só
- * mudam ao concluir. "Decidir depois" fecha sem perder as capas achadas.
- */
-function claudeReview({ last, covers, heading, older = false }) {
-  const win = cw;
-  const found = new Map(covers.map((c) => [c.id, c.items]));
-  const rows = last.items.map((it) => ({ it, w: shelfWorks().find((x) => x.id === it.id) || null, found: found.get(it.id) || [], open: false, more: false, kept: [], choice: null, el: h('div') }));
-  // Capas guardadas de pesquisas anteriores (a ficha delas não é desta pesquisa): entram no fim, só para escolher a capa
-  if (older) {
-    for (const c of covers) {
-      if (rows.some((r) => r.it.id === c.id)) continue;
-      rows.push({ it: { id: c.id, title: c.title, confidence: '', note: '', fields: [], changes: [], older: true }, w: shelfWorks().find((x) => x.id === c.id) || null, found: c.items, open: false, more: false, kept: [], choice: null, el: h('div') });
-    }
-  }
-  const changed = (r) => r.it.fields.length > 0 && !r.it.undone;
-  const group = (r) => (r.found.length ? 'cover' : r.it.fields.length ? 'ficha' : 'same');
-  let filter = 'all';
-
-  const info = h('span.small.muted', { style: { marginRight: 'auto' } });
-  const later = button('Decidir depois', { title: 'Fecha sem mexer nas capas. As que o Claude achou ficam guardadas: para escolher depois, use "Última pesquisa" em Minhas obras.', onClick: () => leave() });
-  const go = button('Concluir', { kind: 'primary', iconName: 'check', onClick: () => conclude() });
-  const paintFoot = () => {
-    const picks = rows.filter((r) => r.choice?.value()).length;
-    const fichas = rows.filter(changed).length;
-    const waiting = rows.some((r) => r.found.length);
-    info.textContent = [fichas ? `${plural(fichas, 'ficha atualizada', 'fichas atualizadas')} (já ${fichas === 1 ? 'gravada' : 'gravadas'})` : 'Nenhuma ficha mudou', picks ? plural(picks, 'capa vai mudar', 'capas vão mudar') : waiting ? 'nenhuma capa escolhida' : ''].filter(Boolean).join(' · ');
-    go.lastChild.textContent = picks ? `Trocar ${plural(picks, 'capa', 'capas')} e concluir` : 'Concluir';
-    go.title = waiting ? 'As capas achadas que você não escolher deixam de ficar guardadas' : '';
-    later.style.display = waiting ? '' : 'none';
-  };
-
-  const makeChoice = (r) => coverChoice(r.w, {
-    found: r.found, onChange: paintFoot,
-    onDrop: async (item) => {
-      if (!(await dropFoundCover(r.w.id, item))) return false;
-      r.found = r.found.filter((x) => x.name !== item.name);
-      // Uma obra que só estava aqui pelas capas guardadas sai da lista quando a última é excluída
-      if (r.it.older && !r.found.length) rows.splice(rows.indexOf(r), 1);
-      setTimeout(() => { paintRow(r); paintSeg(); paintList(); paintFoot(); }, 0);
-      return true;
-    },
-  });
-  const undo = async (r) => {
-    const res = await api.shelf.claude.undo(r.it.id);
-    if (res?.error) { toast('error', res.error); return; }
-    S.claude.last = res.last;
-    r.it = res.last.items.find((x) => x.id === r.it.id) || { ...r.it, undone: true, canUndo: false };
-    r.kept = res.kept || [];
-    paintRow(r);
-    paintFoot();
-    setTimeout(() => paintRow(r), 250); // a estante avisa a ficha de volta logo depois
-  };
-  const fichaBody = (r) => {
-    const it = r.it;
-    if (it.undone) return h('p.small.muted', { style: { marginTop: '6px' } }, 'Desfeito: a ficha voltou ao que era antes da pesquisa.', r.kept.length ? ` Ficou como você deixou depois: ${r.kept.map(fieldLabel).join(', ')}.` : '');
-    if (it.older) return h('p.small.faint', { style: { marginTop: '6px' } }, 'As capas desta obra ficaram guardadas de uma pesquisa anterior.');
-    if (!it.fields.length) return h('p.small.faint', { style: { marginTop: '6px' } }, 'O Claude não achou nada melhor do que já estava.');
-    const all = it.changes?.length ? it.changes : it.fields.map((f) => ({ field: f, now: '', next: '' }));
-    const shown = r.more ? all : all.slice(0, 3);
-    return [
-      h('div.rev-changes', shown.flatMap((c) => [h('span.label', fieldLabel(c.field)), h('span', c.now ? h('s', fieldValue(c.field, c.now)) : null, fieldValue(c.field, c.next) || (it.changes?.length ? '—' : 'mudou'))])),
-      all.length > shown.length ? h('button.link-btn', { type: 'button', style: { marginTop: '4px' }, onclick: () => { r.more = true; paintRow(r); } }, `+${plural(all.length - shown.length, 'campo', 'campos')}: ${all.slice(3).map((c) => fieldLabel(c.field)).join(', ')}`) : null,
-    ];
-  };
-  function paintRow(r) {
-    const it = r.it;
-    const title = it.title || '—';
-    const undoBtn = it.canUndo && !it.undone && r.w ? busyButton('Desfazer', { size: 'small', kind: 'ghost', iconName: 'undo', busyLabel: 'Desfazendo…', title: 'Devolve a ficha ao que era antes desta pesquisa. O que você mudou depois fica como está.' }, () => undo(r)) : null;
-    const badge = changed(r) ? confidenceBadge(it.confidence) : null;
-    if (!r.open) {
-      const what = it.undone ? 'Ficha desfeita' : it.fields.length ? `Ficha: ${it.fields.map(fieldLabel).join(', ')}` : 'Ficha sem mudança';
-      r.el.className = 'rev-row flat';
-      r.el.replaceChildren(...[
-        h('b.ellipsis', { style: { maxWidth: '300px' } }, title),
-        h('span.small.muted.grow.ellipsis', `${what} · nenhuma capa achada`),
-        badge,
-        r.w ? button('Ver', { size: 'small', kind: 'ghost', iconName: 'chevron-down', title: 'Ver o que mudou na ficha e trocar a capa por uma imagem do computador', onClick: () => { r.open = true; r.choice = r.choice || makeChoice(r); paintRow(r); } }) : null,
-        undoBtn,
-      ].filter(Boolean));
-      return;
-    }
-    r.el.className = 'rev-row';
-    r.el.replaceChildren(...[
-      h('div.row', { style: { gap: '8px' } }, h('b.ellipsis', title), r.w ? h('span.small.faint.ellipsis', subtitleOf(shelfWorks().find((x) => x.id === it.id) || r.w)) : null, h('span.spacer'), badge, undoBtn),
-      it.note ? h('div.small.muted', it.note) : null,
-      h('div.rev-cols',
-        h('div', h('span.label', r.found.length ? `Capa · ${plural(r.found.length, 'achada', 'achadas')}` : 'Capa'), r.choice ? r.choice.el : h('p.small.faint', 'Esta obra não está mais na sua estante.')),
-        h('div', h('span.label', it.older ? 'Ficha' : it.undone ? 'Ficha · desfeita' : it.fields.length ? `Ficha · ${plural(it.fields.length, 'campo mudou', 'campos mudaram')}` : 'Ficha · sem mudança'), fichaBody(r))),
-    ].filter(Boolean));
-  }
-
-  const seg = h('div.segmented', { role: 'tablist', 'aria-label': 'Quais obras mostrar' });
-  const list = h('div.rev-list');
-  const by = (g) => rows.filter((r) => group(r) === g);
-  function paintSeg() {
-    const opts = [['all', `Todas (${rows.length})`], ['cover', `Capa para escolher (${by('cover').length})`], ['ficha', `Só ficha (${by('ficha').length})`], ['same', `Sem mudança (${by('same').length})`]]
-      .filter(([k]) => k === 'all' || by(k).length);
-    if (!opts.some(([k]) => k === filter)) filter = 'all';
-    seg.style.display = opts.length < 3 ? 'none' : ''; // um grupo só: não há o que filtrar
-    seg.replaceChildren(...opts.map(([k, label]) => h(`button${filter === k ? '.active' : ''}`, { type: 'button', role: 'tab', 'aria-selected': String(filter === k), onclick: () => { filter = k; paintSeg(); paintList(); } }, label)));
-  }
-  function paintList() {
-    const kids = [];
-    const part = (g, name) => { const rs = by(g); if (rs.length && (filter === 'all' || filter === g)) kids.push(h('div.label', `${name} · ${rs.length}`), ...rs.map((r) => r.el)); };
-    part('cover', 'Capa para escolher');
-    part('ficha', 'Só a ficha mudou');
-    const same = by('same');
-    if (same.length && filter === 'same') kids.push(h('div.label', `Sem mudança · ${same.length}`), ...same.map((r) => r.el));
-    else if (same.length && filter === 'all') {
-      kids.push(h('p.small.faint', `Sem mudança e sem capa achada: ${same.slice(0, 4).map((r) => r.it.title || '—').join(' · ')}${same.length > 4 ? ` · +${same.length - 4}` : ''}. `,
-        h('button.link-btn', { type: 'button', onclick: () => { filter = 'same'; paintSeg(); paintList(); } }, 'ver')));
-    }
-    list.replaceChildren(...kids);
-  }
-
-  const dispose = () => { for (const r of rows) r.choice?.dispose(); };
-  /** Fechar sem concluir: as fichas já estão gravadas; as capas achadas ficam guardadas para depois. */
-  function leave() {
-    const waiting = rows.some((r) => r.found.length);
-    dispose();
-    win.close();
-    if (waiting) closeLaterToast = toast('info', 'As capas que o Claude achou ficam guardadas. Para escolher depois, abra "Última pesquisa" em Minhas obras.');
-  }
-  async function conclude() {
-    const picks = rows.filter((r) => r.choice?.value()).map((r) => ({ r, v: r.choice.value() }));
-    const fichas = rows.filter(changed).length;
-    const failed = [];
-    let done = 0;
-    if (picks.length) {
-      const text = h('div', { style: { fontWeight: 600 } });
-      const sub = h('div.small.faint.ellipsis');
-      const bar = h('div.progress.signal', h('div'));
-      win.show({ heading, step: 2, content: h('div.wiz-busy', { 'aria-live': 'polite' }, h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)), bar) });
-      for (let i = 0; i < picks.length; i++) {
-        const { r, v } = picks[i];
-        text.textContent = picks.length === 1 ? 'Enviando a capa…' : `Enviando a capa ${i + 1} de ${picks.length}…`;
-        sub.textContent = r.it.title || '';
-        bar.firstChild.style.width = `${Math.round((i / picks.length) * 100)}%`;
-        let res;
-        try { res = await sendCover(r.w.id, v.kind === 'found' ? v.item.url : v.url); } catch (err) { res = { ok: false, error: err?.message || 'Não foi possível trocar a capa.' }; }
-        if (res.ok) done++; else failed.push({ id: r.it.id, text: `${r.it.title}: ${res.error}` });
-      }
-    }
-    // Decidido: as imagens achadas destas obras não ficam mais guardadas (menos as que falharam, para tentar de novo)
-    const decided = rows.filter((r) => r.found.length && !failed.some((f) => f.id === r.it.id)).map((r) => r.it.id);
-    if (decided.length) setPendingCovers(await api.shelf.claude.coversDone(decided));
-    dispose();
-    win.show({
-      heading, step: CW_STEPS.length, onDismiss: () => win.close(),
-      content: h('div.wiz-done',
-        h('div.ok-mark', icon('check')), h('h3', 'Pronto'),
-        h('p.muted', [fichas ? plural(fichas, 'ficha atualizada', 'fichas atualizadas') : 'Nenhuma ficha mudou', done ? plural(done, 'capa trocada', 'capas trocadas') : ''].filter(Boolean).join(' · ')),
-        failed.length ? h('div.banner.error', icon('x-circle'), h('div.text', failed.length === 1 ? `Esta capa não pôde ser trocada: ${failed[0].text}` : `${failed.length} capas não puderam ser trocadas. A primeira: ${failed[0].text}`, ' As imagens continuam guardadas: tente de novo em "Última pesquisa".')) : null,
-        done ? h('p.small.faint', 'A capa que veio do arquivo continua guardada: para voltar a ela, abra a obra e use "Trocar capa".') : null),
-      actions: [button('Fechar', { kind: 'primary', onClick: () => win.close() })],
-    });
-    repaintMine();
-  }
-
-  for (const r of rows) {
-    if (r.w && r.found.length) { r.choice = makeChoice(r); r.open = true; }
-    paintRow(r);
-  }
-  const when = new Date(last.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
-  if (!rows.some((r) => r.it.fields.length || r.found.length)) {
-    win.show({
-      heading, step: CW_STEPS.length, onDismiss: () => win.close(),
-      content: [h('div.wiz-done', h('div.ok-mark', icon('check')), h('h3', 'Nada para mudar'),
-        h('p.muted', { style: { maxWidth: '520px' } }, `O Claude pesquisou ${last.count === 1 ? 'a obra' : `as ${last.count} obras`} em ${when} e não achou nada melhor do que já estava ${last.count === 1 ? 'na ficha' : 'nas fichas'}, nem capas. ${last.count === 1 ? 'Ela fica marcada como pesquisada.' : 'Elas ficam marcadas como pesquisadas.'}`)),
-      reportCost(last)],
-      actions: [button('Fechar', { kind: 'primary', onClick: () => win.close() })],
-    });
-    return;
-  }
-  paintSeg();
-  paintList();
-  paintFoot();
-  win.show({
-    heading, step: 2, onDismiss: leave,
-    content: [
-      h('div.row.wrap', { style: { gap: '10px' } }, seg, h('span.small.faint.grow', `Pesquisa de ${when}. As fichas já estão gravadas; as capas só mudam ao concluir.${last.summary ? ` ${last.summary}` : ''}`)),
-      list,
-      reportCost(last),
-    ],
-    actions: [info, later, go],
-  });
+  research.start([w.id]);
 }
 
 /** O cartão de uma obra sua: o cartão de sempre, mais a caixa de marcar e o selo de "já pesquisada". */
@@ -2023,15 +1484,14 @@ function mineBody(works) {
       && (!q || normText([displayTitle(w), w.series, w.publisher, ...(w.authors || []), ...(w.artists || [])].join(' ')).includes(q)));
   };
   const paintSel = () => {
-    if (!pick) { selHost.replaceChildren(); paintClaudeAction(); return; }
+    if (!pick) { selHost.replaceChildren(); research.paintAction(); return; }
     const n = M.checked.size;
     const list = visible();
     const free = list.filter((w) => !M.checked.has(w.id));
-    paintClaudeAction();
+    research.paintAction();
     selHost.replaceChildren(...[
       n ? h('span.small', n > max ? `${n} marcadas: o máximo por vez é ${max}` : plural(n, 'obra marcada', 'obras marcadas'),
-        // Uma pesquisa por vez: com uma em andamento ou esperando a revisão, o botão de pesquisar dá lugar a "Abrir" ou "Rever"
-        cw?.hidden ? h('span.muted', cw.ready ? '. Para pesquisar estas, reveja antes a pesquisa que está pronta.' : '. Para pesquisar estas, espere a pesquisa em andamento terminar.') : null)
+        research.selectionNote())
         : h('span.small.faint', 'Marque a caixinha nas capas para escolher quais obras o Claude pesquisa.'),
       free.length ? button(n ? 'Marcar também as que estão à vista' : `Marcar ${list.length === 1 ? 'a que está' : `as ${Math.min(list.length, max)} que estão`} à vista`, { size: 'small', kind: 'ghost', iconName: 'check', onClick: () => { for (const w of list) { if (M.checked.size >= max) break; M.checked.add(w.id); } paint(); } }) : null,
       n ? button('Desmarcar', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => { M.checked.clear(); paint(); } }) : null].filter(Boolean));
@@ -2054,38 +1514,6 @@ function mineBody(works) {
   return h('div.col', { style: { gap: '14px' } },
     h('div.row.wrap.mine-tools', h('div.input-wrap', icon('search'), input), seg, count),
     selHost, gridHost);
-}
-
-/**
- * O que o Claude está fazendo agora (ou null: terminou). Numa pesquisa de fichas, vai para a
- * janela da pesquisa (ou para a faixa de Minhas obras, se ela foi recolhida). Ao procurar só a
- * capa de uma obra, cobre a tela com o aviso e deixa parar.
- */
-let claudeCover = null;
-function paintClaudeBusy(b) {
-  S.claudeBusy = b;
-  if (cw?.running) {
-    if (!b) return;
-    if (cw.busyText) { cw.busyText.textContent = b.message || 'O Claude está pesquisando…'; cw.busySub.textContent = b.detail || ''; }
-    const t = root.querySelector('.claude-run-text');
-    const d = root.querySelector('.claude-run-detail');
-    if (t) t.textContent = b.message || 'O Claude está pesquisando…';
-    if (d) d.textContent = b.detail || '';
-    return;
-  }
-  if (!b) { claudeCover?.el.remove(); claudeCover = null; return; }
-  if (!claudeCover) {
-    const text = h('div', { style: { fontWeight: 600 } });
-    const sub = h('div.small.faint');
-    const el = h('div.modal-backdrop', h('div.modal', { role: 'alertdialog', 'aria-busy': 'true', 'aria-live': 'polite' },
-      h('div.body', h('div.row', icon('loader', 'spin'), h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, text, sub)),
-        h('div.progress.signal.indeterminate', h('div')),
-        h('div.row', h('span.small.faint.grow', 'O Claude está procurando a capa na internet. Leva até um minuto. Só o nome do arquivo e os dados já conhecidos vão para ele.'), button('Parar', { size: 'small', iconName: 'x', onClick: () => api.shelf.claude.stop() })))));
-    claudeCover = { el, text, sub };
-    document.body.append(el);
-  }
-  claudeCover.text.textContent = b.message || 'O Claude está procurando…';
-  claudeCover.sub.textContent = b.detail || '';
 }
 
 async function removeFromShelf(w) {
@@ -2622,7 +2050,7 @@ async function boot() {
     if (e.key === 'Backspace' && S.history.length) back();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); root.querySelector('.top .search input')?.focus(); }
   });
-  if (hasClaude()) api.on('shelf:busy', (b) => paintClaudeBusy(b));
+  if (hasClaude()) api.on('shelf:busy', (b) => research.busy(b));
   // Soltar arquivos e pastas: só em Minha estante › Minhas obras, com a estante aberta (desktop)
   const dropReady = () => canDropOnShelf() && S.view.name === 'reading' && S.view.params.tab === 'mine' && S.shelf.status === 'ready' && !isViewerOpen() && !document.querySelector('.modal-backdrop');
   document.addEventListener('dragover', (e) => { e.preventDefault(); const ok = dropReady(); if (e.dataTransfer) e.dataTransfer.dropEffect = ok ? 'copy' : 'none'; root.classList.toggle('shelf-dropping', ok); });

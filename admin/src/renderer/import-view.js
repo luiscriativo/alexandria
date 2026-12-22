@@ -6,9 +6,9 @@ import { h, clear, icon, button, busyButton, toast, modal, confirmDialog, lazyFi
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
-import { S, api, go, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel } from './state.js';
+import { S, api, go, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel, pickImageFile, imageChoice } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
-import { chooseCover, fromFileOptions } from './shared/cover-picker.js';
+import { coverDialog } from './shared/claude-research.js';
 
 let repaint = () => {};
 export function setImportRepaint(fn) { repaint = fn; }
@@ -605,6 +605,25 @@ function skippedPanel() {
 
 // ── Ficha (à direita) ────────────────────────────────────────────────────
 
+/**
+ * A janela da capa para uma obra da importação: a mesma do Acervo, sem as capas do Claude (a obra
+ * ainda não está no catálogo). A gravação tem a própria espera: vai direto, sem a trava de ações.
+ */
+const draftCoverHost = (d) => ({
+  title: (x) => displayTitle(asWork(x)),
+  coverSrc: (x) => fileUrl(x.cover?.file),
+  ...(d.error ? {} : { insideCovers: (x) => api.importer.coverPicks(x.id) }),
+  canRemoveCover: true,
+  itemSrc: (set, item) => fileUrl(item.file),
+  pickImage: () => pickImageFile(),
+  dropImage: async (file) => imageChoice(file),
+  applyCover: async (x, v) => {
+    const r = await window.api.importer.setCover(x.id, v.kind === 'remove' ? { kind: 'remove' } : v.kind === 'file' ? { kind: 'path', path: v.ref } : { kind: 'pick', set: v.set, name: v.item.name });
+    if (r?.state !== undefined) { setState(r.state); repaint(); }
+    return r;
+  },
+});
+
 export function draftInspector() {
   const d = draftById(S.impSelected);
   if (!d) return h('div.empty-insp', icon('archive'), h('div.label', 'Nenhuma obra escolhida'), h('p.small', 'Escolha uma obra na lista para ver e corrigir os dados.'));
@@ -628,10 +647,7 @@ export function draftInspector() {
         h('div.panel-title', displayTitle(w)),
         h('div.small.faint', [FORMAT_NAME[d.format] || '?', d.pages ? `${d.pages} páginas` : '', formatBytes(d.size)].filter(Boolean).join(' · ')),
         h('div.row.wrap', { style: { gap: '6px' } },
-          button('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher uma imagem do seu computador', onClick: () => setCover({ kind: 'file' }) }),
-          d.error ? null : busyButton('Do arquivo', { size: 'small', iconName: 'file', title: 'Escolher entre as imagens de dentro do arquivo (capa do EPUB, primeiras páginas da HQ ou do PDF)' },
-            () => chooseCover(fromFileOptions({ load: () => api.importer.coverPicks(d.id), apply: async (source) => { const r = await api.importer.setCover(d.id, source); if (r?.state !== undefined) { setState(r.state); repaint(); } return r; }, srcOf: (set, it) => fileUrl(it.file) }))),
-          d.cover ? button('Sem capa', { size: 'small', kind: 'ghost', onClick: () => setCover({ kind: 'remove' }) }) : null))),
+          button('Trocar capa', { size: 'small', iconName: 'image', title: 'Escolher a capa: uma imagem deste computador ou uma de dentro do arquivo', onClick: () => coverDialog(draftCoverHost(d), d) })))),
     d.error ? h('div.banner.error', icon('alert'), h('div.text', d.error), button('Tirar da lista', { size: 'small', iconName: 'x', title: 'O arquivo original não é tocado', onClick: () => apply(api.importer.remove([d.id])) })) : null,
     d.sendError ? h('div.banner.error', icon('alert'), h('div.text', `${d.sendError} Corrija o dado na ficha abaixo: a obra vai para a fila assim que for aceita.`)) : null,
     isAsk(d) ? askPanel(d) : d.duplicateOf ? dupPanel(d) : extrasOf(d).length ? mainPanel(d, extrasOf(d)) : null,

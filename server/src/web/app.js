@@ -557,7 +557,7 @@ async function enter() {
 
 setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.library?.state === 'ok' });
 wireCatalogEvents(() => (S.entered ? S.view : null));
-setClaudeHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, coverUrl, putWork });
+setClaudeHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, coverUrl, putWork, works: () => C.works, unmark: (ids) => { for (const id of ids) C.checked.delete(id); } });
 wireClaudeEvents();
 setTelegramHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, putWork, clearSelection: () => { C.selected = null; C.checked.clear(); } });
 wireTelegramEvents();

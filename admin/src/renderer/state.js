@@ -81,6 +81,21 @@ export const imageUrl = (ref) => (ref ? `${S.info.imageBase}${ref.messageId}` : 
 /** Endereço de um arquivo do computador (capas preparadas na importação). */
 export const fileUrl = (p) => (p ? `file:///${String(p).replace(/\\/g, '/').replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/').replace(/^([A-Za-z])%3A/, '$1:')}` : null);
 
+/** Uma imagem do computador escolhida (ou arrastada) para ser a capa: como mostrar e o caminho dela no disco. */
+export const imageChoice = (file) => { const url = URL.createObjectURL(file); return { url, name: file.name, ref: window.api.filePath(file), release: () => URL.revokeObjectURL(url) }; };
+
+/** O seletor de arquivos do sistema, só para imagens. Devolve { url, name, ref, release() }, ou null. */
+export function pickImageFile() {
+  return new Promise((resolve) => {
+    const input = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp', style: { display: 'none' } });
+    const done = (file) => { input.remove(); resolve(file ? imageChoice(file) : null); };
+    input.addEventListener('change', () => done(input.files?.[0] || null));
+    input.addEventListener('cancel', () => done(null));
+    document.body.append(input);
+    input.click();
+  });
+}
+
 const ACTIVE = ['waiting', 'packing', 'uploading'];
 export const isActiveJob = (j) => ACTIVE.includes(j.stage);
 

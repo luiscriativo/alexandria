@@ -120,7 +120,6 @@ window.api = {
   catalog: { get: () => invoke('catalog:get'), reconcile: () => invoke('catalog:reconcile'), tidyPlan: () => invoke('catalog:tidyPlan'), tidy: (ids) => invoke('catalog:tidy', ids) },
   work: {
     update: (id, patch, opts) => invoke('work:update', id, patch, opts),
-    suggest: (id) => invoke('work:suggest', id),
     bulk: (ids, patch) => invoke('work:bulk', ids, patch),
     trash: (id) => invoke('work:trash', id),
     trashMany: (ids) => invoke('work:trashMany', ids),
@@ -159,7 +158,10 @@ window.api = {
   },
   // Varredura do acervo: conferir se os arquivos das obras abrem
   check: { state: () => invoke('check:state'), start: (scope) => invoke('check:start', scope), stop: () => invoke('check:stop') },
-  review: { state: () => invoke('review:state'), run: (opts) => invoke('review:run', opts), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard') },
+  review: {
+    state: () => invoke('review:state'), run: (opts) => invoke('review:run', opts), apply: (choices) => invoke('review:apply', choices), discard: () => invoke('review:discard'),
+    undo: (id) => invoke('review:undo', id), covers: (ids) => invoke('review:covers', ids), dropCover: (id, name) => invoke('review:coverDrop', id, name), coversDone: (ids) => invoke('review:coversDone', ids),
+  },
   library: {
     status: () => invoke('library:status'),
     init: (opts) => invoke('library:init', opts),

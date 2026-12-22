@@ -518,6 +518,23 @@ class LibraryStore extends EventEmitter {
     return next;
   }
 
+  /**
+   * Devolve a ficha de uma obra ao que era (o desfazer de uma pesquisa): `next` é a obra inteira, com
+   * os campos e as origens de antes. O que é do arquivo (capa, formatos, lugar no HD) não muda.
+   */
+  restoreMeta(id, next) {
+    const w = this.getWork(id);
+    if (!w) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
+    this.library.assertWritable();
+    const own = {};
+    for (const k of ['id', 'file', 'cover', 'alternates', 'addedAt', 'fingerprint', 'sourceName', 'local', 'format', 'missing']) if (k in w) own[k] = w[k];
+    const back = this._validate({ ...next, ...own, updatedAt: nowIso() });
+    if (!back) throw userError('Não foi possível desfazer: os dados de antes não são mais aceitos nesta ficha.', 'INVALID');
+    this.data.works[this.data.works.indexOf(w)] = back;
+    this._changed({ ficha: back });
+    return back;
+  }
+
   /** Move `p` (pasta ou arquivo) para a lixeira da biblioteca. Devolve o novo caminho. */
   _toTrash(p) {
     const trash = path.join(this.root, 'lixeira');

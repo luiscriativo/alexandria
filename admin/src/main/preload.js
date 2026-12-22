@@ -94,7 +94,6 @@ contextBridge.exposeInMainWorld('api', {
     replaceFile: (id) => invoke('work:replaceFile', id),
     removeAlternate: (id, format) => invoke('work:removeAlternate', id, format),
     makePrimary: (id, format) => invoke('work:makePrimary', id, format),
-    suggest: (id) => invoke('work:suggest', id),
     stopSuggest: () => invoke('work:stopSuggest'),
     source: (id) => invoke('work:source', id),
     revealSource: (id) => invoke('work:revealSource', id),
@@ -103,6 +102,10 @@ contextBridge.exposeInMainWorld('api', {
   review: {
     state: () => invoke('review:state'),
     run: (opts) => invoke('review:run', opts),
+    undo: (id) => invoke('review:undo', id),
+    covers: (ids) => invoke('review:covers', ids),
+    dropCover: (id, name) => invoke('review:coverDrop', id, name),
+    coversDone: (ids) => invoke('review:coversDone', ids),
     apply: (choices) => invoke('review:apply', choices),
     discard: () => invoke('review:discard'),
   },
