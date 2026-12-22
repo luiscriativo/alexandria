@@ -1,4 +1,27 @@
-# ✨ Alexandria 0.7.0 — Atualização sem instalador, capas em Minhas obras
+# ✨ Alexandria 0.8.0 — Pesquisar com o Claude numa janela só, capas guardadas até você decidir
+
+### ✨ Pesquisar com o Claude (Alexandria, Admin e servidor)
+- **Uma janela só, em três passos**: Conferir, Pesquisar e Rever. Acabou o abre e fecha de janelas, e no fim uma tela "Pronto" diz quantas fichas e quantas capas mudaram.
+- **Rever com tudo junto**: cada obra é uma linha, com a capa (a atual, as achadas e uma do computador) ao lado do que mudou na ficha. Com muitas obras, um filtro com contagem mostra só as que têm capa para escolher.
+- **Desfazer por ficha**: a ficha volta ao que era antes da pesquisa. O que você mudou à mão depois fica como está.
+- **Continuar usando o app** enquanto o Claude pesquisa: a janela vira uma faixa com o andamento e o botão de parar, e o app avisa quando termina.
+- **Um nome só**: "Pesquisar com o Claude" em todo lugar (saem "Buscar dados", "Revisar" e "Revisadas").
+
+### 🖼️ Capas (Alexandria, Admin e servidor)
+- **As capas achadas ficam guardadas até você decidir**, mesmo depois de fechar o app. "Última pesquisa" traz de volta todas as que esperam, e o × exclui a imagem que não servir.
+- **Nenhuma capa muda sozinha**: na obra sem capa, a primeira achada vem marcada, mas só entra quando você conclui.
+- **Trocar capa numa janela só**, com todas as origens lado a lado: a capa atual, a do arquivo, as que o Claude achou, uma imagem do computador (escolhida ou arrastada) e **Procurar com o Claude**, que acha só a capa. No Alexandria, ela também abre dentro de "Editar ficha".
+
+### 🗂️ Admin e servidor
+- **A pesquisa do Acervo ficou igual à do Alexandria**, inclusive para uma obra só: sai a tela de aceitar campo a campo, a ficha é gravada e pode ser desfeita.
+- **A pesquisa em lote também procura a capa** de cada obra. Por isso cada lote demora um pouco mais e gasta mais do plano do Claude.
+- **Trocar capa** também na importação, com as imagens de dentro do arquivo e a opção "Sem capa".
+- Corrigido no Admin: pesquisar as obras marcadas dava erro e não pesquisava nada.
+
+### 🖥️ Tela (Alexandria)
+- A tela não pisca mais quando a pesquisa termina de gravar as fichas.
+
+## Na 0.7.0 — Atualização sem instalador, capas em Minhas obras
 
 ### 🔄 Atualização (Alexandria e Admin)
 - **O app pergunta antes de atualizar.** Ao abrir, ele procura uma versão nova e, se houver, pergunta se você quer atualizar agora.
