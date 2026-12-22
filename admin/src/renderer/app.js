@@ -922,7 +922,7 @@ async function boot() {
   S.catStatus = cat?.status || { state: 'idle' };
   if (S.imp?.drafts?.length) S.impSelected = S.imp.drafts[0].id;
   installPasswordPrompt();
-  await initUpdates();
+  await initUpdates('Alexandria Admin');
 
   api.on('tg:status', (st) => {
     const before = S.tg;

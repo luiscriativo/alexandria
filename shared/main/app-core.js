@@ -106,10 +106,13 @@ class AppCore extends EventEmitter {
     this.registerIpc();
     this.updater = new Updater();
     this.updater.on('status', (st) => { this.send('update', st); this.emit('update', st); });
-    this.updater.on('available', (st) => this.notify(`Nova versão do ${this.appName}: ${st.version}`, st.manual ? 'Clique para ver e baixar.' : 'Clique para baixar e instalar.'));
-    this.updater.on('downloaded', (st) => this.notify('Atualização pronta para instalar', `A versão ${st.version} será instalada ao reiniciar (ou ao fechar o app).`));
+    // Com a janela na frente, quem pergunta e avisa é a própria tela (shared/renderer/update.js);
+    // o aviso do sistema fica para quando o app está minimizado ou atrás de outra janela
+    const away = () => !this.win || this.win.isDestroyed() || !this.win.isVisible() || this.win.isMinimized() || !this.win.isFocused();
+    this.updater.on('available', (st) => { if (away()) this.notify(`Nova versão do ${this.appName}: ${st.version}`, st.manual ? 'Clique para ver e baixar.' : 'Clique para ver e atualizar.'); });
+    this.updater.on('downloaded', (st) => { if (away()) this.notify('Atualização pronta', `A versão ${st.version} entra quando você reiniciar o ${this.appName} (ou na próxima vez que abrir).`); });
     this.updater.on('up-to-date', (st) => this.toast('success', `Você está na versão mais recente (v${st.current}).`));
-    this.updater.on('failed', (st) => this.toast('error', st.error));
+    this.updater.on('failed', (st) => { this.quitting = false; this.toast('error', st.error); }); // se falhou ao reiniciar, o app continua aberto
 
     powerMonitor.on('resume', () => setTimeout(() => this.ensureConnected(), 3000));
     // Windows instalado: atalho do Menu Iniciar com ícone, antes de o Electron criar o dele (ver win-shortcut.js)
@@ -511,6 +514,7 @@ class AppCore extends EventEmitter {
     this.handle('update:status', () => this.updater.status);
     this.handle('update:check', () => this.updater.check(true));
     this.handle('update:download', () => this.updater.download());
+    this.handle('update:cancel', () => this.updater.cancel());
     this.handle('update:install', () => this.installUpdate());
 
     if (!app.isPackaged) {

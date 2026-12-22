@@ -1,23 +1,183 @@
-// Atualização automática na interface: banner, barra fina de download, ponto na versão e
-// a seção "Atualizações" das Configurações (padrão Tecius).
-import { h, clear, button, banner } from './ui.js';
-import { formatBytes } from './format.js';
+// Atualização automática na interface, igual no Alexandria e no Admin:
+//  - a janela de atualização: pergunta se quer atualizar, mostra o download com andamento (dá
+//    para cancelar ou continuar usando o app) e, no fim, pergunta se reinicia agora ou depois;
+//  - o aviso acima do conteúdo (para quem disse "agora não" ou fechou a janela), a barra fina
+//    no topo durante o download, o ponto na versão e a linha "Atualizações" das Configurações.
+// O app instala sozinho, sem abrir o instalador: "Reiniciar agora" fecha, atualiza e reabre;
+// "Mais tarde" instala quando o app for fechado.
+import { h, clear, icon, button, busyButton, banner, toast, modal } from './ui.js';
+import { formatBytes, formatEta } from './format.js';
 
 const api = window.api;
 let status = { state: 'idle' };
+let appName = 'Alexandria';
 const listeners = new Set();
-const dismissed = new Set();
+const dismissed = new Set(); // avisos fechados nesta sessão (estado:versão)
+const asked = new Set();     // versões que a janela já perguntou nesta sessão
+const offered = new Set();   // versões cujo "reiniciar agora ou depois" já foi mostrado
+let dialog = null;           // a janela aberta: { close }
+let waiting = 0;
 
-export async function initUpdates() {
+export async function initUpdates(name) {
+  if (name) appName = name;
   status = await api.update.status();
-  api.on('update', (st) => { status = st; listeners.forEach((fn) => fn(st)); });
+  api.on('update', (st) => {
+    const prev = status;
+    status = st;
+    listeners.forEach((fn) => fn(st));
+    react(prev, st);
+  });
   listeners.forEach((fn) => fn(status));
+  react({ state: 'idle' }, status);
 }
 
 export function onUpdate(fn) { listeners.add(fn); fn(status); return () => listeners.delete(fn); }
-export const hasUpdate = (st = status) => ['available', 'downloading', 'downloaded'].includes(st.state);
+export const hasUpdate = (st = status) => ['available', 'downloading', 'downloaded', 'installing'].includes(st.state);
 
-/** Banner acima do conteúdo; some sozinho quando não há nada a dizer. */
+/** A tela está livre para uma pergunta? (sem outra janela aberta e sem uma obra aberta para ler) */
+const screenFree = () => !document.querySelector('.modal-backdrop') && !document.documentElement.classList.contains('viewer-open');
+
+/** Abre a janela assim que a tela estiver livre, se o estado ainda for o mesmo. */
+function openWhenFree(state) {
+  clearInterval(waiting);
+  const tryOpen = () => {
+    if (status.state !== state || dialog) { clearInterval(waiting); return true; }
+    if (!screenFree()) return false;
+    clearInterval(waiting);
+    openUpdateDialog();
+    return true;
+  };
+  if (!tryOpen()) waiting = setInterval(tryOpen, 1500);
+}
+
+/** O que a tela faz sozinha quando o estado muda. */
+function react(prev, st) {
+  // Achou versão nova: pergunta uma vez por versão, a cada abertura do app
+  if (st.state === 'available' && !asked.has(st.version)) { asked.add(st.version); openWhenFree('available'); }
+  // Terminou de baixar com a janela fechada (a pessoa continuou usando o app): reiniciar agora ou depois?
+  if (st.state === 'downloaded' && !offered.has(st.version)) { offered.add(st.version); if (!dialog) openWhenFree('downloaded'); }
+  // Download cancelado: a janela fecha e o aviso de "nova versão" continua lá em cima
+  if (prev.state === 'downloading' && st.state === 'available') {
+    dialog?.close();
+    toast('info', 'Atualização cancelada. O que já tinha sido baixado foi apagado.');
+  }
+}
+
+/** "Atualizar": começa a baixar e mostra o andamento (no modo manual, abre a página da versão). */
+function startUpdate() {
+  api.update.download();
+  if (!status.manual) openUpdateDialog();
+}
+
+async function restartNow() {
+  const r = await api.update.install();
+  // Com algo em andamento (um envio, por exemplo) o app avisa e não reinicia
+  return r?.ok !== false;
+}
+
+const downloadDetail = (st) => {
+  if (!st.total) return 'Começando…';
+  const left = st.bytesPerSecond > 0 ? formatEta((st.total - (st.transferred || 0)) / st.bytesPerSecond) : '';
+  return [`${formatBytes(st.transferred || 0)} de ${formatBytes(st.total)}`, st.bytesPerSecond ? `${formatBytes(st.bytesPerSecond)}/s` : '', left ? `falta ${left}` : ''].filter(Boolean).join(' · ');
+};
+
+// ── A janela de atualização ──────────────────────────────────────────────
+
+/** Uma tela da janela por estado; `update` só troca os números (o andamento chega várias vezes por segundo). */
+function viewFor(st, close) {
+  const actions = (...kids) => h('div.upd-actions', ...kids);
+  const versions = () => h('div.upd-versions', h('span.upd-from', `v${st.current}`), icon('arrow-right'), h('span.upd-to', `v${st.version}`));
+
+  if (st.state === 'available') {
+    const notes = st.notesUrl ? button('Ver as novidades', { kind: 'ghost', size: 'small', iconName: 'external', onClick: () => api.openExternal(st.notesUrl) }) : null;
+    if (st.manual) {
+      return { el: h('div.upd', versions(),
+        h('p', `Há uma versão nova do ${appName}. Neste tipo de instalação o app não consegue se atualizar sozinho: a versão nova é baixada na página do ${appName}.`),
+        actions(notes, h('span.spacer'), button('Agora não', { onClick: close }), button('Abrir a página de download', { kind: 'primary', iconName: 'external', onClick: () => { api.update.download(); close(); } }))) };
+    }
+    return { el: h('div.upd', versions(),
+      h('p', `Há uma versão nova do ${appName}. Ela baixa aqui mesmo, com o andamento na tela, e o app reinicia sozinho: não é preciso acompanhar nenhum instalador.`),
+      actions(notes, h('span.spacer'), button('Agora não', { onClick: close }), button('Atualizar', { kind: 'primary', iconName: 'download', onClick: () => api.update.download() }))) };
+  }
+
+  if (st.state === 'downloading') {
+    const percent = h('span.upd-percent');
+    const label = h('span.upd-label');
+    const bar = h('div.progress.signal', h('div'));
+    const detail = h('div.upd-detail');
+    // Fica em "Cancelando…" até o download parar de fato (aí a janela fecha sozinha, em react())
+    const cancel = busyButton('Cancelar', { kind: 'ghost danger', iconName: 'x', busyLabel: 'Cancelando…', title: 'Para o download e apaga o que já foi baixado' }, async () => { await api.update.cancel(); await new Promise((r) => setTimeout(r, 4000)); });
+    const update = (s) => {
+      const checking = s.resumed || (s.percent >= 100 && s.total > 0); // conferindo o arquivo já baixado
+      percent.textContent = `${s.percent || 0}%`;
+      label.textContent = s.resumed ? `Conferindo a versão ${s.version}, já baixada…` : checking ? 'Conferindo o download…' : `Baixando a versão ${s.version}`;
+      bar.classList.toggle('indeterminate', checking || !s.total);
+      bar.firstChild.style.width = `${s.percent || 0}%`;
+      detail.textContent = s.resumed ? 'Não é preciso baixar de novo.' : downloadDetail(s);
+    };
+    update(st);
+    return { update, el: h('div.upd',
+      h('div.upd-head', percent, label), bar, detail,
+      h('p.small.muted', `Pode continuar usando o ${appName}: quando o download terminar, você escolhe se reinicia na hora ou depois.`),
+      actions(cancel, h('span.spacer'), button('Continuar usando o app', { kind: 'primary', onClick: close }))) };
+  }
+
+  if (st.state === 'downloaded') {
+    return { el: h('div.upd',
+      h('div.upd-ready', icon('check-circle'), h('div', h('div.upd-title', `Versão ${st.version} pronta`), h('div.small.muted', 'Falta só reiniciar.'))),
+      h('p', `O ${appName} fecha, atualiza e abre de novo sozinho, em alguns segundos. Se preferir depois, é só continuar: a versão nova entra quando você fechar o app, e na próxima abertura ele já estará atualizado.`),
+      actions(h('span.spacer'), button('Mais tarde', { onClick: close }), busyButton('Reiniciar agora', { kind: 'primary', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow))) };
+  }
+
+  if (st.state === 'installing') {
+    return { el: h('div.upd',
+      h('div.upd-ready', icon('loader', 'spin'), h('div', h('div.upd-title', 'Reiniciando para atualizar…'), h('div.small.muted', `O ${appName} vai fechar e abrir de novo sozinho. Não é preciso fazer nada.`))),
+      h('div.progress.signal.indeterminate', h('div'))) };
+  }
+
+  if (st.state === 'error') {
+    return { el: h('div.upd',
+      banner('error', 'A atualização não terminou', st.error || 'Algo deu errado.'),
+      h('p.small.muted', 'Nada ficou pela metade: o que tinha sido baixado foi apagado e o app continua na versão atual.'),
+      actions(h('span.spacer'), button('Fechar', { onClick: close }), button('Tentar de novo', { kind: 'primary', iconName: 'refresh', onClick: () => api.update.check() }))) };
+  }
+
+  if (st.state === 'checking') {
+    return { el: h('div.upd', h('div.upd-ready', icon('loader', 'spin'), h('div', h('div.upd-title', 'Procurando a versão nova…')))) };
+  }
+
+  return { el: h('div.upd',
+    h('div.upd-ready', icon('check-circle'), h('div', h('div.upd-title', 'Você está na versão mais recente'), h('div.small.muted', `${appName} v${st.current || ''}`))),
+    actions(h('span.spacer'), button('Fechar', { kind: 'primary', onClick: close }))) };
+}
+
+/** Abre a janela de atualização (uma só), que acompanha o estado até ser fechada. */
+export function openUpdateDialog() {
+  if (dialog) return;
+  const host = h('div');
+  let view = null;
+  let kind = '';
+  let stop = () => {};
+  modal({
+    title: `Atualização do ${appName}`, iconName: 'download',
+    body: (close) => {
+      dialog = { close };
+      stop = onUpdate((st) => {
+        // Estado novo: troca a tela; o mesmo estado: só atualiza os números
+        const k = `${st.state}:${st.manual ? 'manual' : ''}`;
+        if (k === kind && view?.update) { view.update(st); return; }
+        kind = k;
+        view = viewFor(st, close);
+        clear(host, view.el);
+      });
+      return host;
+    },
+  }).then(() => { stop(); dialog = null; });
+}
+
+// ── Aviso, Configurações e versão ────────────────────────────────────────
+
+/** Aviso acima do conteúdo; some sozinho quando não há nada a dizer. */
 export function updateBanner() {
   const host = h('div');
   const bar = h('div.update-bar', h('div', { style: { width: '0%' } }));
@@ -30,14 +190,16 @@ export function updateBanner() {
     const close = button('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Fechar', onClick: () => { dismissed.add(key); clear(host); } });
     if (st.state === 'available') {
       clear(host, banner('info', `Nova versão disponível: ${st.version}`, `Você está na ${st.current}.`,
-        button('Ver novidades', { kind: 'ghost', size: 'small', onClick: () => api.openExternal(st.notesUrl) }),
-        button(st.manual ? 'Baixar no site' : 'Baixar atualização', { kind: 'primary', size: 'small', iconName: 'download', onClick: () => api.update.download() }), close));
+        st.notesUrl ? button('Ver novidades', { kind: 'ghost', size: 'small', onClick: () => api.openExternal(st.notesUrl) }) : null,
+        button(st.manual ? 'Baixar no site' : 'Atualizar', { kind: 'primary', size: 'small', iconName: 'download', onClick: startUpdate }), close));
     } else if (st.state === 'downloading') {
-      const detail = st.total ? `${formatBytes(st.transferred || 0)} de ${formatBytes(st.total)}${st.bytesPerSecond ? ` · ${formatBytes(st.bytesPerSecond)}/s` : ''}` : 'Iniciando…';
-      clear(host, banner('info', `Baixando a versão ${st.version || ''} — ${st.percent || 0}%`, detail));
+      clear(host, banner('info', st.resumed ? `Conferindo a versão ${st.version || ''}, já baixada…` : `Baixando a versão ${st.version || ''}: ${st.percent || 0}%`, st.resumed ? '' : downloadDetail(st),
+        button('Ver andamento', { size: 'small', onClick: openUpdateDialog })));
     } else if (st.state === 'downloaded') {
-      clear(host, banner('ok', `Versão ${st.version} pronta para instalar`, 'Ela também é instalada sozinha quando você fechar o app.',
-        button('Reiniciar e instalar', { kind: 'primary', size: 'small', iconName: 'refresh', onClick: () => api.update.install() }), close));
+      clear(host, banner('ok', `Versão ${st.version} pronta`, 'Ela entra quando você reiniciar, ou sozinha quando fechar o app.',
+        busyButton('Reiniciar agora', { kind: 'primary', size: 'small', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow), close));
+    } else if (st.state === 'installing') {
+      clear(host, banner('info', 'Reiniciando para atualizar…', `O ${appName} vai fechar e abrir de novo sozinho.`));
     } else if (st.state === 'error' && st.error) {
       clear(host, banner('error', 'A atualização falhou', st.error, button('Tentar de novo', { size: 'small', iconName: 'refresh', onClick: () => api.update.check() }), close));
     } else clear(host);
@@ -46,27 +208,29 @@ export function updateBanner() {
 }
 
 /** Linha "App vX.Y.Z" com status e botão que muda conforme o estado. */
-export function updateSettingsRow(appName) {
+export function updateSettingsRow(name) {
   const host = h('div.setting-row');
   onUpdate((st) => {
     const when = st.checkedAt ? ` · verificado às ${new Date(st.checkedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
     const text = {
       dev: 'Modo de desenvolvimento — atualizações desativadas.',
-      idle: `Verificação automática a cada 6 horas${when}.`,
+      idle: `Verificação automática ao abrir o app e a cada 6 horas${when}.`,
       checking: 'Procurando atualizações…',
       'not-available': `Você está na versão mais recente${when}.`,
       available: `Versão ${st.version} disponível.`,
       downloading: `Baixando a versão ${st.version || ''}… ${st.percent || 0}%`,
-      downloaded: `Versão ${st.version} pronta. Reinicie para instalar.`,
+      downloaded: `Versão ${st.version} pronta. Entra ao reiniciar, ou sozinha ao fechar o app.`,
+      installing: 'Reiniciando para atualizar…',
       error: st.error || 'Falha ao verificar.',
     }[st.state] || '';
     let action;
-    if (st.state === 'available') action = button(st.manual ? 'Baixar no site' : 'Baixar', { kind: 'primary', iconName: 'download', onClick: () => api.update.download() });
-    else if (st.state === 'downloaded') action = button('Reiniciar e instalar', { kind: 'primary', iconName: 'refresh', onClick: () => api.update.install() });
-    else action = button(st.state === 'checking' ? 'Verificando…' : 'Verificar agora', { iconName: st.state === 'checking' ? 'loader' : 'refresh', disabled: ['checking', 'downloading', 'dev'].includes(st.state), onClick: () => api.update.check() });
+    if (st.state === 'available') action = button(st.manual ? 'Baixar no site' : 'Atualizar', { kind: 'primary', iconName: 'download', onClick: startUpdate });
+    else if (st.state === 'downloading') action = button('Ver andamento', { onClick: openUpdateDialog });
+    else if (st.state === 'downloaded') action = busyButton('Reiniciar agora', { kind: 'primary', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow);
+    else action = button(st.state === 'checking' ? 'Verificando…' : 'Verificar agora', { iconName: st.state === 'checking' ? 'loader' : 'refresh', disabled: ['checking', 'installing', 'dev'].includes(st.state), onClick: () => api.update.check() });
     if (st.state === 'checking') action.querySelector('.icon')?.classList.add('spin');
     clear(host,
-      h('div.info', h('div.label', `${appName} v${st.current || ''}`), h('div.desc', st.state === 'error' ? h('span', { style: { color: 'var(--err)' } }, text) : text)),
+      h('div.info', h('div.label', `${name} v${st.current || ''}`), h('div.desc', st.state === 'error' ? h('span', { style: { color: 'var(--err)' } }, text) : text)),
       action);
   });
   return host;
@@ -77,4 +241,3 @@ export function versionLabel(version) {
   onUpdate((st) => clear(el, hasUpdate(st) ? h('span.version-dot') : null, h('span.faint', `v${version}`)));
   return el;
 }
-

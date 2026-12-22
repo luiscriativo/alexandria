@@ -378,6 +378,25 @@ table.data tr.selected td { background: var(--accent-soft); }
 /* ── Atualização (barra fina no topo enquanto baixa) ────────────────────── */
 .update-bar { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 950; background: transparent; }
 .update-bar > div { height: 100%; background: var(--signal); transition: width .3s var(--ease); }
+
+/* Janela de atualização (shared/renderer/update.js): perguntar, baixar com andamento, reiniciar */
+.upd { display: flex; flex-direction: column; gap: 16px; }
+.upd p { line-height: 1.55; }
+.upd-versions { display: flex; align-items: center; gap: 12px; font-family: var(--font-mono); letter-spacing: .02em; }
+.upd-versions .icon { width: 16px; height: 16px; color: var(--text-3); }
+.upd-from { font-size: 14px; color: var(--text-3); }
+.upd-to { font-size: 20px; font-weight: 600; padding: 3px 12px; border: 1px solid var(--signal); border-radius: var(--radius-s); background: var(--signal-soft); }
+.upd-head { display: flex; align-items: baseline; gap: 14px; }
+.upd-percent { font-family: var(--font-mono); font-size: 40px; font-weight: 500; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; min-width: 2.6ch; }
+.upd-label { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-2); }
+.upd .progress { height: 8px; }
+.upd-detail { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; min-height: 1.4em; margin-top: -8px; }
+.upd-ready { display: flex; align-items: center; gap: 14px; }
+.upd-ready > .icon { width: 34px; height: 34px; flex: none; color: var(--ok); }
+.upd-ready > .icon.spin { color: var(--signal); }
+.upd-title { font-size: 17px; font-weight: 600; }
+.upd-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.upd-actions .btn { margin-left: 0; }
 .version-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); display: inline-block; }
 
 kbd { font-family: var(--font-mono); font-size: .8em; padding: .1em .45em; border-radius: 3px; border: 1px solid var(--border-strong); background: var(--surface-2); }

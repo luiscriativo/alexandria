@@ -213,11 +213,13 @@ Como funciona por dentro, como testar sem conta do Telegram e como gerar o APK a
 
 | Instalação | Como atualiza |
 |---|---|
-| Windows (instalador) e Linux AppImage | O app baixa e instala sozinho; avisa quando está pronta (instala ao reiniciar). |
+| Windows (instalador) e Linux AppImage | Ao abrir, o app procura uma versão nova e **pergunta** se você quer atualizar. O download aparece numa janela com o andamento (dá para cancelar ou continuar usando o app). No fim você escolhe: **Reiniciar agora** (o app fecha, atualiza e abre de novo sozinho, sem instalador para acompanhar) ou **Mais tarde** (a versão nova entra quando o app for fechado). |
 | macOS, Windows portátil, `.deb` e `.rpm` | O app avisa da versão nova e abre a página da release. |
 | Servidor (ZimaOS / Docker) | "Atualizar" nas configurações do app no ZimaOS (imagem `latest`), ou `docker compose pull && docker compose up -d`. |
 
 Os dois apps saem na mesma release, cada um com o seu arquivo de atualização (`latest*.yml` e `admin*.yml`), e a imagem do servidor é publicada logo depois, com a mesma versão.
+
+A atualização não deixa nada sobrando no computador: o instalador baixado é apagado depois de usado, o pedaço de um download cancelado sai na hora, e o app não guarda cópia de instalador para a vez seguinte (por isso, no Windows, cada atualização baixa o instalador inteiro).
 
 ## 🔒 Seus dados
 

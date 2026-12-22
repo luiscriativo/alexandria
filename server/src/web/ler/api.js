@@ -156,7 +156,7 @@ window.api = {
     setFullScreen: async (on) => { try { if (on) await document.documentElement.requestFullscreen(); else if (document.fullscreenElement) await document.exitFullscreen(); } catch { /* o navegador recusou */ } return { ok: true }; },
     isFullScreen: async () => !!document.fullscreenElement,
   },
-  update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, install: fine },
+  update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, cancel: fine, install: fine },
   catalog: { get: () => invoke('reader:catalog'), refresh: async () => { const st = await invoke('reader:catalog'); if (st && st.status) emit('catalog:state', st); refreshRequests(); return st; } },
   progress: {
     all: () => invoke('reader:progress:all'),

@@ -2117,7 +2117,7 @@ async function boot() {
   if (hasOffline()) { const st = await api.offline.state(); if (st?.ok) S.offline = st; }
   await refreshKindle();
   installPasswordPrompt();
-  await initUpdates();
+  await initUpdates('Alexandria');
   refreshCached();
 
   api.on('tg:status', (st) => {

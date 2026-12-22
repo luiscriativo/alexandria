@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld('api', {
   diag: { run: () => invoke('diag:run') },
   cache: { clear: () => invoke('cache:clear') },
   win: { setFullScreen: (on) => invoke('win:setFullScreen', on), isFullScreen: () => invoke('win:isFullScreen') },
-  update: { status: () => invoke('update:status'), check: () => invoke('update:check'), download: () => invoke('update:download'), install: () => invoke('update:install') },
+  update: { status: () => invoke('update:status'), check: () => invoke('update:check'), download: () => invoke('update:download'), cancel: () => invoke('update:cancel'), install: () => invoke('update:install') },
   catalog: {
     get: () => invoke('catalog:get'),
     reload: () => invoke('catalog:reload'),

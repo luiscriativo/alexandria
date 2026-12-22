@@ -211,7 +211,7 @@ window.api = {
   diag: { run: () => invoke('diag:run') },
   cache: { clear: () => invoke('cache:clear') },
   win: { setFullScreen: async (on) => { setImmersive(on); return { ok: true }; }, isFullScreen: async () => immersive },
-  update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, install: fine },
+  update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, cancel: fine, install: fine },
   catalog: { get: () => invoke('catalog:get'), refresh: () => invoke('catalog:refresh') },
   progress: {
     all: () => invoke('progress:all'),
