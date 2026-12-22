@@ -251,9 +251,60 @@ html.viewer-open #app { visibility: hidden; }
 .app-pass-steps a { cursor: pointer; }
 .app-pass-steps .icon { width: 12px; height: 12px; vertical-align: -1px; }
 
-/* Página de uma obra da estante: trocar a capa e voltar à que veio do arquivo */
+/* Página de uma obra da estante: "Trocar capa" abre a janela da capa */
 .cover-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .cover-tools .btn { margin-left: 0; }
+/* A escolha da capa (a janela da capa e cada linha da revisão de uma pesquisa): os quadros
+   "Do computador" e "Procurar com o Claude", o × que exclui uma imagem achada, e as miniaturas */
+.pick.add { border-style: dashed; background: transparent; align-items: stretch; text-align: center; color: var(--text-2); }
+.pick.add .pick-img { background: transparent; }
+.pick.add .pick-img .icon { width: 24px; height: 24px; }
+.pick.add .pick-cap { font-family: var(--font-mono); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; white-space: normal; }
+.pick.add .pick-src { margin-top: 0; white-space: normal; }
+.pick.add:disabled { opacity: .5; cursor: default; transform: none; }
+.pick-wrap { position: relative; display: flex; min-width: 0; }
+.pick-wrap > .pick { flex: 1; min-width: 0; }
+.pick-x { position: absolute; top: 4px; left: 4px; z-index: 2; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); cursor: pointer; opacity: 0; transition: opacity .15s; }
+.pick-wrap:hover .pick-x, .pick-wrap:focus-within .pick-x { opacity: 1; }
+.pick-x:hover, .pick-x:focus-visible { color: var(--err); border-color: var(--err); }
+.pick-x .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+@media (hover: none) { .pick-x { opacity: 1; } }
+.pick-grid.thumbs { display: flex; flex-wrap: wrap; gap: 8px; max-height: none; overflow: visible; padding: 2px; margin-top: 6px; }
+.pick-grid.thumbs .pick { width: 66px; padding: 4px; gap: 3px; }
+.pick-grid.thumbs .pick-wrap > .pick { flex: none; }
+.pick-grid.thumbs .pick-cap { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0; text-transform: none; color: var(--text-3); text-align: center; white-space: nowrap; }
+.pick-grid.thumbs .pick.add .pick-img .icon { width: 18px; height: 18px; }
+.pick-grid.thumbs .pick-mark { top: 3px; right: 3px; width: 16px; height: 16px; }
+.pick-grid.thumbs .pick-mark .icon { width: 10px; height: 10px; }
+.pick-grid.thumbs .pick-x { top: -6px; left: -6px; }
+
+/* Pesquisar com o Claude: a janela única (Conferir · Pesquisar · Rever) */
+.wiz-steps { display: flex; align-items: center; gap: 10px; padding: 9px 18px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.wiz-step { display: flex; align-items: center; gap: 7px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--text-3); white-space: nowrap; }
+.wiz-step i { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: 3px; font-style: normal; }
+.wiz-step.on { color: var(--text); font-weight: 600; }
+.wiz-step.on i { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.wiz-step.done { color: var(--text-2); }
+.wiz-step.done i { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.wiz-step.done .icon { width: 13px; height: 13px; stroke-width: 2.6; }
+.wiz-line { flex: 0 1 26px; height: 1px; background: var(--border-strong); }
+.modal.wiz footer { align-items: center; flex-wrap: wrap; }
+.modal.wiz .segmented { flex: none; flex-wrap: wrap; }
+.wiz-busy { display: flex; flex-direction: column; gap: 14px; padding: 36px 0; }
+.wiz-done { display: grid; justify-items: center; gap: 10px; padding: 30px 0 22px; text-align: center; }
+.wiz-done .ok-mark { width: 54px; height: 54px; border-radius: 50%; background: var(--ok-bg); color: var(--ok); display: grid; place-items: center; }
+.wiz-done .ok-mark .icon { width: 28px; height: 28px; stroke-width: 2.4; }
+.wiz-done h3 { font-size: 20px; }
+.wiz-done .banner { text-align: left; }
+/* Rever: uma obra por linha, a capa à esquerda e o que mudou na ficha à direita */
+.rev-list { display: flex; flex-direction: column; gap: 10px; }
+.rev-row { display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); }
+.rev-row.flat { flex-direction: row; align-items: center; gap: 10px; padding: 7px 12px; }
+.rev-row .btn { margin-left: 0; flex: none; }
+.rev-cols { display: grid; grid-template-columns: minmax(0, 448px) minmax(0, 1fr); gap: 18px; }
+.rev-changes { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 3px 10px; margin-top: 6px; font-size: 12.5px; overflow-wrap: anywhere; }
+.rev-changes s { color: var(--text-3); margin-right: 6px; }
+@media (max-width: 760px) { .rev-cols { grid-template-columns: 1fr; } }
 /* Minhas obras: o painel do Claude, a busca, o filtro e a marcação nas capas */
 .claude-panel { display: flex; flex-direction: column; gap: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 3px; background: var(--surface); }
 .claude-panel > .row > .icon { width: 16px; height: 16px; flex: none; color: var(--signal); }

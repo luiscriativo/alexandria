@@ -43,11 +43,13 @@ async function setup(t, claudeBody, { withCovers = false } = {}) {
   const shelf = new Shelf({ dir: path.join(root, 'estante'), telegram, stream, ReadingCache, cache, pagesDir: path.join(root, 'paginas'), getChannelId: () => settings.shelfChannelId, setChannelId: (id) => { settings.shelfChannelId = id; }, store: { publishDelayMs: 20, confirmDelayMs: 20 } });
   const exe = claudeBody ? fakeClaude(root, claudeBody) : '';
   // Como no leitor: as capas achadas ficam numa pasta temporária, do jeito que vieram da internet
-  const picks = withCovers ? new CoverPicks({ dir: () => path.join(root, 'estante', 'capas-achadas'), imaging: keepAsIs, exposeFiles: true, keep: 52 }) : null;
+  const newPicks = () => new CoverPicks({ dir: () => path.join(root, 'estante', 'capas-achadas'), imaging: keepAsIs, exposeFiles: true, keep: 52, maxAge: 30 * 24 * 60 * 60 * 1000 });
+  const picks = withCovers ? newPicks() : null;
+  const reopen = () => new ShelfResearch({ shelf, dir: path.join(root, 'estante'), getSettings: () => ({ model: settings.model, batch: settings.batch, path: exe }), picks: newPicks(), fileUrl: (file) => stream.registerLocal(file, 'image/*') });
   const research = new ShelfResearch({ shelf, dir: path.join(root, 'estante'), getSettings: () => ({ model: settings.model, batch: settings.batch, path: exe }), ...(picks ? { picks, fileUrl: (file) => stream.registerLocal(file, 'image/*') } : {}) });
   t.after(async () => { shelf.flush(); await stream.stop(); await new Promise((r) => setTimeout(r, 150)); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
   await shelf.create();
-  return { root, shelf, research, settings };
+  return { root, shelf, research, settings, reopen };
 }
 
 async function comic(dir, name) {
@@ -289,10 +291,10 @@ test('Claude acha capas junto com os dados: baixa as imagens e entrega para a pe
   assert.ok(busy.some((b) => b && /Baixando as capas que o Claude achou \(1 de 2\)/.test(b.message)), 'avisa que está baixando as capas');
   assert.equal(busy[busy.length - 1], null);
 
-  // A pessoa escolheu (ou dispensou): as imagens baixadas somem do disco
+  // A pessoa escolheu (ou dispensou) todas: as imagens baixadas somem do disco
   const tmp = path.join(root, 'estante', 'capas-achadas');
   assert.ok(fs.readdirSync(tmp).length >= 2);
-  assert.deepEqual(research.handlers()['shelf:claude:coversDone'](), { ok: true });
+  assert.deepEqual(research.handlers()['shelf:claude:coversDone'](), { ok: true, pendingIds: [] });
   assert.equal(fs.existsSync(tmp) ? fs.readdirSync(tmp).length : 0, 0);
   assert.equal((await fetch(tex.items[0].url)).status, 404);
 });
@@ -309,4 +311,129 @@ test('sem lugar para guardar as capas (Android), a pesquisa segue como antes e n
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'estante', 'claude', 'PEDIDO'), 'utf8'), /IMAGEM DA CAPA/);
   const call = JSON.parse(fs.readFileSync(path.join(root, 'chamadas.jsonl'), 'utf8').trim().split('\n').pop());
   assert.equal('covers' in JSON.parse(call.args[call.args.indexOf('--json-schema') + 1]).properties.works.items.properties, false);
+});
+
+test('capas achadas ficam guardadas por obra até a pessoa decidir, mesmo depois de fechar e abrir o app', async (t) => {
+  const site = await coverSite(t);
+  const { root, shelf, research, reopen } = await setup(t, `
+    const site = ${JSON.stringify(site)};
+    out({ type: 'result', is_error: false, structured_output: { summary: 'ok', works: [
+      { ref: 'W1', publisher: 'Vecchi', confidence: 'alta', covers: [{ url: site + '/tex-grande.png', type: 'image', site: 'Editora' }] },
+      { ref: 'W2', publisher: 'Vecchi', confidence: 'alta', covers: [{ url: site + '/zagor.png', type: 'image', site: 'Loja' }] },
+    ] } });
+  `, { withCovers: true });
+  const ids = await addAll(shelf, shelf.offer([{ path: await comic(root, 'Tex 001') }, { path: await comic(root, 'Zagor 012') }]));
+  const r = await research.run({ ids });
+  assert.deepEqual(r.pendingIds, ids, 'a tela sabe quais obras têm capa esperando a escolha');
+  assert.deepEqual(research.state().pendingIds, ids);
+  const tmp = path.join(root, 'estante', 'capas-achadas');
+  assert.equal(fs.readdirSync(tmp).length, 2);
+
+  // Pesquisar outra obra não joga fora o que esperava
+  const [late] = await addAll(shelf, shelf.offer([{ path: await comic(root, 'Mister No 003') }]));
+  await research.run({ ids: [late] });
+  assert.deepEqual(research.handlers()['shelf:claude:covers']().covers.map((c) => c.id), [ids[0], ids[1], late]);
+  assert.deepEqual(research.handlers()['shelf:claude:covers']([ids[1]]).covers.map((c) => c.title), ['Zagor nº 12'], 'dá para pedir só as de uma obra');
+
+  // Uma imagem que não serve pode ser excluída das guardadas; a última leva a obra da lista junto
+  const lateCover = research.handlers()['shelf:claude:covers']([late]).covers[0].items[0];
+  const gone = research.handlers()['shelf:claude:coverDrop'](late, lateCover.name);
+  assert.deepEqual(gone.covers, [], 'era a única imagem daquela obra');
+  assert.deepEqual(gone.pendingIds, ids);
+  assert.equal((await fetch(lateCover.url)).status, 404, 'a imagem saiu do disco');
+  assert.deepEqual(research.handlers()['shelf:claude:coverDrop'](ids[0], '99.jpg').covers.map((c) => c.items.length), [1], 'pedir para excluir o que não existe não estraga nada');
+  await research.run({ ids: [late] });
+
+  // Decidiu a capa do Tex: só as imagens dele saem do disco
+  assert.deepEqual(research.handlers()['shelf:claude:coversDone']([ids[0]]).pendingIds, [ids[1], late]);
+  assert.equal(fs.readdirSync(tmp).length, 2);
+  assert.equal((await fetch(r.covers[0].items[0].url)).status, 404);
+  assert.equal((await fetch(r.covers[1].items[0].url)).status, 200);
+
+  // Fechou e abriu o app: o que esperava volta, e o que sobrou na pasta sem dono é apagado
+  fs.mkdirSync(path.join(tmp, 'sobra-de-antes'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'sobra-de-antes', '1.jpg'), 'lixo');
+  const again = reopen();
+  assert.deepEqual(again.state().pendingIds, [ids[1], late]);
+  assert.equal(fs.readdirSync(tmp).length, 2, 'a sobra sem dono saiu');
+  const back = again.pendingCovers();
+  assert.deepEqual(back.map((c) => [c.id, c.items.length]), [[ids[1], 1], [late, 1]]);
+  assert.ok(Buffer.from(await (await fetch(back[0].items[0].url)).arrayBuffer()).includes(Buffer.from('zagor')), 'a imagem guardada abre de novo');
+
+  // A obra saiu da estante: as capas achadas para ela vão junto
+  await shelf.remove(ids[1]);
+  assert.deepEqual(again.pendingCovers().map((c) => c.id), [late]);
+  assert.equal(fs.readdirSync(tmp).length, 1);
+});
+
+test('desfazer: a ficha volta ao que era antes da pesquisa, menos o que a pessoa mudou depois', async (t) => {
+  const { root, shelf, research, reopen } = await setup(t, `
+    out({ type: 'result', is_error: false, structured_output: { summary: 'ok', works: [
+      { ref: 'W1', publisher: 'Editora Vecchi', year: 1975, category: 'Faroeste', confidence: 'alta' },
+      { ref: 'W2', confidence: 'baixa' },
+    ] } });
+  `);
+  const ids = await addAll(shelf, shelf.offer([{ path: await comic(root, 'Tex 001') }, { path: await comic(root, 'Tex 002') }]));
+  const before = JSON.parse(JSON.stringify(shelf.getWork(ids[0])));
+  const r = await research.run({ ids });
+  assert.equal(shelf.getWork(ids[0]).publisher, 'Editora Vecchi');
+  assert.equal(r.last.items[0].canUndo, true, 'a ficha que mudou pode ser desfeita');
+  assert.ok(!r.last.items[1].canUndo, 'a que não mudou não tem o que desfazer');
+  assert.throws(() => research.undo(ids[1]), /Não há o que desfazer/);
+
+  // A pessoa corrigiu o ano à mão depois da pesquisa: esse campo é dela
+  shelf.update(ids[0], { year: 1971 });
+  // …e o desfazer continua valendo depois de fechar e abrir o app
+  const again = reopen();
+  const u = again.undo(ids[0]);
+  assert.deepEqual(u.back.sort(), ['category', 'publisher']);
+  assert.deepEqual(u.kept, ['year']);
+  const w = shelf.getWork(ids[0]);
+  assert.equal(w.publisher || '', before.publisher || '');
+  assert.equal(w.category || '', before.category || '');
+  assert.equal(w.sources.publisher, before.sources?.publisher, 'a origem do dado também volta');
+  assert.equal(w.sources.category, before.sources?.category);
+  assert.equal(w.year, 1971);
+  assert.equal(w.sources.year, 'manual');
+  assert.ok(w.claudeReview, 'continua marcada como pesquisada: não entra de novo no próximo lote');
+  assert.equal(u.last.items[0].undone, true);
+  assert.ok(!u.last.items[0].canUndo);
+  assert.throws(() => again.undo(ids[0]), /Não há o que desfazer/);
+  assert.equal(reopen().state().last.items[0].undone, true, 'o relatório guardado mostra que foi desfeita');
+});
+
+test('só a capa: o Claude procura, as imagens ficam guardadas e a obra não muda', async (t) => {
+  const site = await coverSite(t);
+  const { root, shelf, research } = await setup(t, `
+    require('fs').writeFileSync('PEDIDO', input);
+    const site = ${JSON.stringify(site)};
+    out({ type: 'result', is_error: false, structured_output: { summary: 'Achei no site da editora.', covers: [
+      { url: site + '/tex-grande.png', type: 'image', site: 'Editora' },
+      { url: site + '/miniatura.png', type: 'image' },
+    ] } });
+  `, { withCovers: true });
+  const [id] = await addAll(shelf, shelf.offer([{ path: await comic(root, 'Tex 001') }]));
+  const before = JSON.stringify(shelf.getWork(id));
+  const busy = [];
+  research.on('busy', (b) => busy.push(b));
+  const r = await research.findCover(id);
+  assert.equal(r.summary, 'Achei no site da editora.');
+  assert.deepEqual(r.covers.map((c) => [c.id, c.items.map((i) => [i.width, i.height])]), [[id, [[800, 1200]]]]);
+  assert.deepEqual(r.pendingIds, [id]);
+  assert.equal(JSON.stringify(shelf.getWork(id)), before, 'nem a ficha nem a capa mudam: quem escolhe é a pessoa');
+  assert.match(fs.readFileSync(path.join(root, 'estante', 'claude', 'PEDIDO'), 'utf8'), /IMAGEM DA CAPA desta edição/);
+  assert.ok(busy.some((b) => b && /Procurando a capa de "Tex nº 1"/.test(b.message)));
+  assert.equal(busy[busy.length - 1], null);
+});
+
+test('só a capa: sem imagem que sirva, ou sem lugar para guardar, explica o que fazer', async (t) => {
+  const none = await setup(t, `out({ type: 'result', is_error: false, structured_output: { summary: 'Edição rara.', covers: [] } });`, { withCovers: true });
+  const [id] = await addAll(none.shelf, none.shelf.offer([{ path: await comic(none.root, 'Tex 001') }]));
+  await assert.rejects(none.research.findCover(id), /O Claude não achou a capa na internet\. Edição rara\./);
+  assert.deepEqual(none.research.state().pendingIds, []);
+  assert.equal(none.research.state().busy, false, 'nada fica pendurado');
+
+  const android = await setup(t, `out({ type: 'result', is_error: false, structured_output: { summary: '', covers: [] } });`);
+  const [other] = await addAll(android.shelf, android.shelf.offer([{ path: await comic(android.root, 'Tex 002') }]));
+  await assert.rejects(android.research.findCover(other), /não dá para procurar capas/);
 });

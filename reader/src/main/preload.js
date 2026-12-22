@@ -90,7 +90,11 @@ contextBridge.exposeInMainWorld('api', {
       suggest: (workId) => invoke('shelf:claude:suggest', workId),
       run: (opts) => invoke('shelf:claude:run', opts),
       stop: () => invoke('shelf:claude:stop'),
-      coversDone: () => invoke('shelf:claude:coversDone'),
+      undo: (workId) => invoke('shelf:claude:undo', workId),
+      findCover: (workId) => invoke('shelf:claude:findCover', workId),
+      covers: (ids) => invoke('shelf:claude:covers', ids),
+      dropCover: (workId, name) => invoke('shelf:claude:coverDrop', workId, name),
+      coversDone: (ids) => invoke('shelf:claude:coversDone', ids),
     },
   },
   kindle: {

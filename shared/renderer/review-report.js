@@ -34,14 +34,37 @@ export function reportLine(last) {
 const KIND = { comic: 'HQ', manga: 'mangá', book: 'livro', magazine: 'revista' };
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
+/** O nome de um campo da ficha como a tela mostra ("editora", "sinopse"). */
+export const fieldLabel = (f) => FIELD[f] || f;
+/** O valor de um campo do relatório como a tela mostra (o tipo vira "HQ", "livro"…). */
+export const fieldValue = (f, v) => (f === 'kind' ? KIND[v] || v : v);
+/** O selo "confiança alta/média/baixa" de uma ficha pesquisada. */
+export const confidenceBadge = (c) => h(`span.badge.${CONF[c] || 'outline'}`, { title: 'Quanto o Claude confia no que achou' }, `confiança ${c === 'media' ? 'média' : c}`);
+
+/** "Quanto esta pesquisa gastou", recolhido: tempo, buscas, tokens e o preço de tabela. */
+export function reportCost(last) {
+  const st = last.stats;
+  const t = totalTokens(st);
+  const kv = (k, v) => (v ? [h('dt', k), h('dd', v)] : []);
+  return h('details', h('summary.small', { style: { cursor: 'pointer', color: 'var(--text-2)' } }, 'Quanto esta pesquisa gastou'),
+    h('dl.kv', { style: { gridTemplateColumns: '150px 1fr', marginTop: '10px' } },
+      st ? [
+        kv('Tempo', time(st.durationMs)),
+        kv('Pesquisa', `${plural(st.searches, 'busca', 'buscas')} e ${plural(st.fetches, 'página lida', 'páginas lidas')}${st.turns ? `, em ${plural(st.turns, 'rodada', 'rodadas')}` : ''}`),
+        kv('Tokens lidos', `${formatTokens(st.inputTokens)}${st.cachedTokens ? ` (${formatTokens(st.cachedTokens)} do cache, mais baratos)` : ''}`),
+        kv('Tokens escritos', formatTokens(st.outputTokens)),
+        kv('Total', `${formatTokens(t)} tokens${last.count > 1 ? ` · ${formatTokens(t / last.count)} por obra` : ''}`),
+        kv('Preço de API', st.costUsd != null ? `${cost(st.costUsd)}${last.count > 1 ? ` · ${cost(st.costUsd / last.count)} por obra` : ''}` : ''),
+        kv('Modelo', st.model),
+      ] : kv('Gasto', 'O Claude Code não informou o gasto desta pesquisa.')),
+    st ? h('p.small.faint', { style: { marginTop: '8px' } }, 'Os tokens lidos incluem o que o próprio Claude Code carrega em toda conversa, além do pedido e das páginas abertas. O preço é o de tabela da API para esse uso; com o login de um plano (Pro, Max…) nada é cobrado à parte: sai da cota do plano.') : null);
+}
+
 /**
  * A janela do último lote: primeiro o que o Claude mudou em cada ficha (campo, como estava e como
  * ficou; é só para ver, já está gravado) e, recolhido embaixo, quanto a pesquisa gastou.
  */
 export function openReport(last, { title } = {}) {
-  const st = last.stats;
-  const t = totalTokens(st);
-  const kv = (k, v) => (v ? [h('dt', k), h('dd', v)] : []);
   const changed = last.items.filter((it) => it.fields.length);
   const same = last.items.filter((it) => !it.fields.length);
   const val = (f, v) => (f === 'kind' ? KIND[v] || v : v);
@@ -49,7 +72,7 @@ export function openReport(last, { title } = {}) {
     h('td.label', { style: { whiteSpace: 'nowrap', verticalAlign: 'top', width: '120px' } }, cap(FIELD[c.field] || c.field)),
     h('td.small', { style: { verticalAlign: 'top' } }, c.now ? [h('span.faint', { style: { textDecoration: 'line-through' } }, val(c.field, c.now)), h('br')] : null, val(c.field, c.next) || h('span.faint', '—')));
   const card = (it) => h('div.col', { style: { gap: '6px', padding: '12px 0', borderBottom: '1px dashed var(--border)' } },
-    h('div.row', { style: { gap: '8px' } }, h('b.grow', it.title || '—'), h(`span.badge.${CONF[it.confidence] || 'outline'}`, { title: 'Quanto o Claude confia no que achou' }, `confiança ${it.confidence === 'media' ? 'média' : it.confidence}`)),
+    h('div.row', { style: { gap: '8px' } }, h('b.grow', it.title || '—'), confidenceBadge(it.confidence)),
     it.note ? h('div.small.muted', it.note) : null,
     it.changes?.length ? h('table.data', h('tbody', it.changes.map(change))) : h('div.small', it.fields.map((f) => FIELD[f] || f).join(', ')));
   return modal({
@@ -58,18 +81,7 @@ export function openReport(last, { title } = {}) {
       h('p.small.muted', [`${changed.length ? plural(changed.length, 'ficha foi atualizada', 'fichas foram atualizadas') : 'Nenhuma ficha mudou'} em ${new Date(last.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}. Já está gravado: não é preciso confirmar nada.`, last.summary].filter(Boolean).join(' ')),
       changed.length ? h('div', changed.map(card)) : null,
       same.length ? h('p.small.faint', `Sem mudança (o Claude não achou nada melhor do que já estava): ${same.map((it) => it.title || '—').join(' · ')}.`) : null,
-      h('details', h('summary.small', { style: { cursor: 'pointer', color: 'var(--text-2)' } }, 'Quanto esta pesquisa gastou'),
-        h('dl.kv', { style: { gridTemplateColumns: '150px 1fr', marginTop: '10px' } },
-          st ? [
-            kv('Tempo', time(st.durationMs)),
-            kv('Pesquisa', `${plural(st.searches, 'busca', 'buscas')} e ${plural(st.fetches, 'página lida', 'páginas lidas')}${st.turns ? `, em ${plural(st.turns, 'rodada', 'rodadas')}` : ''}`),
-            kv('Tokens lidos', `${formatTokens(st.inputTokens)}${st.cachedTokens ? ` (${formatTokens(st.cachedTokens)} do cache, mais baratos)` : ''}`),
-            kv('Tokens escritos', formatTokens(st.outputTokens)),
-            kv('Total', `${formatTokens(t)} tokens${last.count > 1 ? ` · ${formatTokens(t / last.count)} por obra` : ''}`),
-            kv('Preço de API', st.costUsd != null ? `${cost(st.costUsd)}${last.count > 1 ? ` · ${cost(st.costUsd / last.count)} por obra` : ''}` : ''),
-            kv('Modelo', st.model),
-          ] : kv('Gasto', 'O Claude Code não informou o gasto desta pesquisa.')),
-        st ? h('p.small.faint', { style: { marginTop: '8px' } }, 'Os tokens lidos incluem o que o próprio Claude Code carrega em toda conversa, além do pedido e das páginas abertas. O preço é o de tabela da API para esse uso; com o login de um plano (Pro, Max…) nada é cobrado à parte: sai da cota do plano.') : null)),
+      reportCost(last)),
     actions: [{ label: 'Fechar', kind: 'primary', value: null }],
   });
 }

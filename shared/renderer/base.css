@@ -419,16 +419,12 @@ a[href] { cursor: pointer; }
 .pick-img img { width: 100%; height: 100%; object-fit: contain; }
 .pick-cap { display: block; font-size: 12.5px; min-width: 0; }
 .pick-src { display: block; min-width: 0; margin-top: -4px; font-family: var(--font-mono); font-size: 11px; }
-/* …e, com várias obras de uma vez (o leitor, depois de uma pesquisa): uma faixa por obra, com a
-   capa atual e as achadas lado a lado; a marcada é a que fica */
+/* …e, no leitor, a capa atual ao lado das outras opções: a marcada é a que fica */
 .pick.chosen { border-color: var(--signal); box-shadow: 0 0 0 2px var(--signal-soft); }
 .pick-img { position: relative; }
 .pick-mark { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; display: none; place-items: center; border-radius: 50%; background: var(--signal); color: #fff; }
 .pick-mark .icon { width: 14px; height: 14px; }
 .pick.chosen .pick-mark { display: grid; }
-.cover-choices { display: flex; flex-direction: column; gap: 20px; max-height: 58vh; overflow: auto; padding: 2px 4px 4px 2px; }
-.cover-choices .pick-grid { max-height: none; overflow: visible; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 12px; padding: 0; }
-.cover-choice { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 
 /* Cores da marca do app (logos.js) */
 :root { --mark-bg: #F1ECDF; --mark-fg: #1B1A16; --mark-signal: #B0522B; }

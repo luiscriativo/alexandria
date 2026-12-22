@@ -3,6 +3,8 @@
 // .tmp/capas-escolha/<lote>/ da biblioteca; no Admin, na pasta de dados do app): 1.jpg, 2.jpg…
 // A tela mostra as miniaturas e, ao escolher, a imagem vira a capa. Os lotes velhos somem
 // sozinhos (no máximo 6 ao mesmo tempo, por 2 horas) e a pasta é esvaziada a cada abertura.
+// No leitor, as capas achadas esperam a pessoa decidir: lá os lotes duram mais (maxAge) e os
+// que ainda esperam voltam a valer depois de fechar e abrir o app (restore).
 'use strict';
 
 const fs = require('fs');
@@ -25,11 +27,13 @@ class CoverPicks {
    * @param {object} o.imaging
    * @param {boolean} [o.exposeFiles] devolver também o caminho de cada imagem (o Admin mostra direto do disco)
    * @param {number} [o.keep] quantos lotes guardar ao mesmo tempo (o leitor pesquisa várias obras de uma vez)
+   * @param {number} [o.maxAge] por quanto tempo um lote vale, em ms
    * @param {(m: string) => void} [o.log]
    */
-  constructor({ dir, imaging, exposeFiles = false, keep = KEEP, log = () => {} }) {
+  constructor({ dir, imaging, exposeFiles = false, keep = KEEP, maxAge = MAX_AGE, log = () => {} }) {
     this.exposeFiles = exposeFiles;
     this.keep = keep;
+    this.maxAge = maxAge;
     this.dirFn = dir;
     this.imaging = imaging;
     this.log = log;
@@ -69,7 +73,7 @@ class CoverPicks {
 
   _prune() {
     const now = Date.now();
-    for (const [id, s] of this.sets) if (now - s.at > MAX_AGE) this._drop(id);
+    for (const [id, s] of this.sets) if (now - s.at > this.maxAge) this._drop(id);
     const old = [...this.sets.values()].sort((a, b) => a.at - b.at);
     while (old.length >= this.keep) this._drop(old.shift().id);
   }
@@ -128,6 +132,35 @@ class CoverPicks {
     return this._public(set);
   }
 
+  /**
+   * Retoma os lotes guardados de antes: os que foram dados (e ainda têm imagens no disco) voltam
+   * a valer; todo o resto da pasta é apagado, para nada ficar sobrando.
+   * sets: [{ set, at, items: [{ name, width, height, label, source }] }]. Devolve os lotes retomados.
+   */
+  restore(sets = []) {
+    const root = this.dirFn();
+    if (!root) return [];
+    this.swept = root; // a pasta já foi conferida aqui: _root() não a esvazia
+    this.sets.clear();
+    for (const s of sets) {
+      const id = String(s?.set || '');
+      if (!SET_RE.test(id) || this.sets.has(id)) continue;
+      const dir = path.join(root, id);
+      const items = (Array.isArray(s.items) ? s.items : [])
+        .filter((it) => NAME_RE.test(String(it?.name)))
+        .map((it) => ({ name: it.name, file: path.join(dir, it.name), width: Number(it.width) || 0, height: Number(it.height) || 0, label: String(it.label || ''), source: String(it.source || '') }))
+        .filter((it) => fs.existsSync(it.file));
+      if (items.length && Date.now() - (Number(s.at) || 0) <= this.maxAge) this.sets.set(id, { id, dir, at: Number(s.at) || Date.now(), items });
+    }
+    let names = [];
+    try { names = fs.readdirSync(root); } catch { /* a pasta ainda não existe */ }
+    for (const n of names) {
+      if (this.sets.has(n)) continue;
+      try { fs.rmSync(path.join(root, n), { recursive: true, force: true, maxRetries: 3 }); } catch { /* fica para a próxima */ }
+    }
+    return [...this.sets.values()].map((s) => this._public(s));
+  }
+
   /** O arquivo de uma imagem de um lote (para mostrar ou usar), ou null. */
   file(setId, name) {
     if (!SET_RE.test(String(setId)) || !NAME_RE.test(String(name))) return null;
@@ -141,6 +174,19 @@ class CoverPicks {
     const f = this.file(setId, name);
     if (!f) throw userError('Essa imagem não está mais disponível. Procure de novo.', 'GONE');
     return f;
+  }
+
+  /** Tira uma imagem de um lote (a pessoa não quer mais vê-la). Sem imagens, o lote some. Devolve as que ficaram. */
+  remove(setId, name) {
+    const s = this.sets.get(setId);
+    if (!s) return [];
+    const i = s.items.findIndex((x) => x.name === name);
+    if (i >= 0) {
+      try { fs.rmSync(s.items[i].file, { force: true }); } catch { /* some com o lote */ }
+      s.items.splice(i, 1);
+    }
+    if (!s.items.length) { this._drop(setId); return []; }
+    return this._public(s).items;
   }
 
   /** Um lote que não vai mais ser usado (a escolha foi feita ou desistiram dela). */

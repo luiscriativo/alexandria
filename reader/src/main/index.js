@@ -90,7 +90,7 @@ let downloads;
 let opener;
 let sender;
 let research; // pesquisa dos dados das obras da estante com o Claude Code
-let coverPicks; // capas que o Claude achou, numa pasta temporária, até a pessoa escolher
+let coverPicks; // capas que o Claude achou, guardadas na pasta do app até a pessoa escolher
 let requests; // pedidos de obras a quem administra o acervo
 let shelf; // a estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js)
 
@@ -179,9 +179,10 @@ app.whenReady().then(async () => {
   shelf.on('pages', (p) => core.send('book:pages', p));
   shelf.on('toast', (kind, message) => core.toast(kind, message));
   // As capas achadas ficam como vieram da internet (o leitor não tem conversor de imagens no
-  // processo principal): a tela mostra e, na escolhida, faz o JPEG de envio
-  coverPicks = new CoverPicks({ dir: () => path.join(ud, 'estante', 'capas-achadas'), imaging: keepAsIs, exposeFiles: true, keep: review.BATCH_MAX + 2 });
-  try { fs.rmSync(path.join(ud, 'estante', 'capas-achadas'), { recursive: true, force: true, maxRetries: 3 }); } catch { /* sobra de uma sessão anterior: sai na próxima pesquisa */ }
+  // processo principal): a tela mostra e, na escolhida, faz o JPEG de envio. Elas esperam a
+  // pessoa decidir, mesmo depois de fechar o app: no máximo as de 52 obras, por 30 dias; ao
+  // abrir, a pesquisa retoma as que ainda esperam e apaga o resto da pasta (ShelfResearch).
+  coverPicks = new CoverPicks({ dir: () => path.join(ud, 'estante', 'capas-achadas'), imaging: keepAsIs, exposeFiles: true, keep: review.BATCH_MAX + 2, maxAge: 30 * 24 * 60 * 60 * 1000 });
   research = new ShelfResearch({
     shelf, dir: path.join(ud, 'estante'), otherWorks: works,
     picks: coverPicks, fileUrl: (file) => core.stream.registerLocal(file, 'image/*'),
@@ -323,7 +324,6 @@ app.on('second-instance', () => core.showMain());
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   progress?.flush();
-  coverPicks?.clear();
   shelf?.flush();
   catalog?.stop();
   opener?.closeAll();
