@@ -1,4 +1,23 @@
-# ✨ Alexandria 0.6.0 — Minhas obras e o Claude, mais simples
+# ✨ Alexandria 0.7.0 — Atualização sem instalador, capas em Minhas obras
+
+### 🔄 Atualização (Alexandria e Admin)
+- **O app pergunta antes de atualizar.** Ao abrir, ele procura uma versão nova e, se houver, pergunta se você quer atualizar agora.
+- **Download com andamento na tela**: porcentagem, MB baixados, velocidade e tempo que falta. Dá para **cancelar** ou **continuar usando o app** enquanto baixa.
+- **Sem instalador para acompanhar.** No fim você escolhe: **Reiniciar agora** (o app fecha, atualiza e abre de novo sozinho, em alguns segundos) ou **Mais tarde** (a versão nova entra quando você fechar o app).
+- **Nada fica sobrando no computador.** O instalador baixado é apagado depois de usado, e um download cancelado é apagado na hora. A cópia do instalador que cada app guardava (mais de 100 MB) também sai.
+- Só esta atualização, da 0.6.0 para a 0.7.0, ainda abre o instalador do jeito antigo. Da próxima em diante vale o jeito novo.
+
+### 🖼️ Capas em Minhas obras (Alexandria, no computador)
+- **O Claude também procura a capa.** Na mesma pesquisa dos dados, ele acha imagens da capa de cada obra. No fim, elas aparecem ao lado da capa atual e você escolhe qual fica. Nenhuma capa muda sozinha; só a obra que estava sem capa e teve uma única imagem achada já a recebe.
+- **Trocar capa**: na página da obra, use uma imagem do seu computador.
+- **Voltar à capa inicial**: a capa que veio do arquivo continua guardada e volta com um clique, em qualquer aparelho.
+- "Buscar dados com o Claude" na página da obra funciona mesmo sem ter aberto Minhas obras antes.
+
+### 📶 Conexão com o Telegram (Alexandria, Admin e Android)
+- **Abrir o app sem internet não trava mais em "Conectando".** Antes era preciso fechar e abrir o app depois que a internet voltava. Agora ele tenta de novo sozinho.
+- **No Android**, quando o Wi-Fi ou os dados voltam, o app reconecta na hora.
+
+## Na 0.6.0 — Minhas obras e o Claude, mais simples
 
 ### 📚 Minhas obras (Alexandria)
 - **Busca só nas suas obras**, por título, série, editora e autores. No Android também.
