@@ -1,4 +1,27 @@
-# ✨ Alexandria 0.8.0 — Pesquisar com o Claude numa janela só, capas guardadas até você decidir
+# ✨ Alexandria 0.9.0 — Compartilhar a estante com um amigo, Fontes do Telegram sem travar
+
+### 🤝 Compartilhar a estante (Alexandria e Android)
+- **A sua estante para um amigo, por um link.** Em Minha estante › Minhas obras, o botão "Compartilhar" gera um link de convite. É só copiar e mandar para quem você quiser.
+- **Quem recebe cola o link em Minha estante › De amigos** e passa a ver as suas obras como "Estante de Fulano", só para ler: não muda nem apaga nada. Elas também aparecem em HQs, Livros, Revistas e na busca.
+- **O que você adicionar depois aparece sozinho** para quem entrou. E a estante vale em todo aparelho em que a pessoa entrar com a mesma conta, sem colar o link de novo.
+- **Você decide quem vê**: a mesma janela mostra quem entrou, tem "Tirar o acesso" para cada pessoa e "Desativar o link", para ninguém mais entrar por ele.
+- **Quem recebeu sai quando quiser.** No Android, dá para baixar as obras do amigo para ler offline.
+- É a estante inteira: ainda não dá para compartilhar só algumas obras.
+- Para o amigo saber de quem é a estante, o seu nome do Telegram fica na descrição do canal dela. Só vê quem tem o link ou já entrou.
+
+### ✈️ Fontes do Telegram (Admin)
+- **"Já verifiquei" responde na hora**, mesmo com "Ocultar os que já tenho" ligado. Com muitos arquivos nas fontes, cada clique deixava o Admin parado por vários segundos.
+- **Ligar "Ocultar os que já tenho" não trava mais o Admin.** A primeira conferência com o acervo leva alguns segundos: a lista esmaece e a tela avisa que está conferindo. Depois disso, é na hora.
+- **O cartão acompanha o download**: Na fila, Baixando, Entrando na importação e, no fim, "Baixado". Antes ele ficava parado em "Na fila".
+- **"Já verifiquei" também no arquivo que está baixando ou já baixou**, para tirá-lo da lista sem esperar ele entrar no acervo.
+
+### 📚 Alexandria e Android
+- As estantes de amigos não aparecem em "Canal do acervo", como a sua já não aparecia.
+
+### 🗂️ Servidor
+- Sem mudanças; acompanha a versão dos outros apps.
+
+## Na 0.8.0 — Pesquisar com o Claude numa janela só, capas guardadas até você decidir
 
 ### ✨ Pesquisar com o Claude (Alexandria, Admin e servidor)
 - **Uma janela só, em três passos**: Conferir, Pesquisar e Rever. Acabou o abre e fecha de janelas, e no fim uma tela "Pronto" diz quantas fichas e quantas capas mudaram.
