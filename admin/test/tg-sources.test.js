@@ -369,3 +369,61 @@ test('verificados: o que você já olhou some da busca, volta pelo filtro, e fic
   s.src.folderChanged();
   assert.deepEqual(fs.existsSync(path.join(s.root, 'tg-fontes', 'verificados')) ? fs.readdirSync(path.join(s.root, 'tg-fontes', 'verificados')) : [], []);
 });
+
+test('a busca fica guardada: marcar verificado não percorre o índice de novo, e "ocultar os que já tenho" acompanha o acervo', async () => {
+  const s = await setup({ docs: 40 });
+  await s.src.refresh();
+  let asked = 0;
+  let resets = 0;
+  let owned = /Dom Casmurro/;
+  const src = new TelegramSources({
+    dir: s.root, telegram: {}, getFolderId: () => 7,
+    ownedOf: (name) => { asked++; return owned.test(name) ? { id: 'w', title: name } : null; },
+    ownedReset: () => { resets++; },
+  });
+  let scans = 0; // quantas vezes o índice inteiro foi percorrido
+  const real = src._match.bind(src);
+  src._match = (o) => { scans++; return real(o); };
+  const opts = { hideOwned: true, sort: 'name', limit: 100 };
+
+  // A primeira busca confere cada nome com o acervo uma vez; a página seguinte sai da lista guardada
+  const first = await src.find({ ...opts, limit: 10 });
+  assert.deepEqual([first.total, first.results.length, asked, scans], [42, 10, 43, 1]);
+  assert.equal((await src.find({ ...opts, offset: 10, limit: 10 })).results.length, 10);
+  const full = src.search(opts).results.map((r) => r.ref);
+  assert.deepEqual([full.length, asked, scans], [42, 43, 1]);
+
+  // Marcar como verificado: os marcados saem da lista guardada, na mesma ordem, sem nova busca
+  const gone = full.slice(0, 3);
+  assert.equal(src.markSeen(gone).changed, 3);
+  const after = src.search(opts);
+  assert.deepEqual([after.total, after.results.map((r) => r.ref)], [39, full.slice(3)]);
+  assert.deepEqual([asked, scans], [43, 1], 'nem o índice nem o acervo são consultados de novo');
+
+  // Voltar um para "a verificar": ele volta para a lista (aí a busca é refeita)
+  assert.equal(src.markSeen([gone[0]], false).changed, 1);
+  assert.deepEqual([src.search(opts).total, src.search(opts).results[0].ref, scans], [40, gone[0], 2]);
+  // No filtro "Verificados" é o contrário: desmarcar tira da lista guardada
+  assert.deepEqual([src.search({ seen: 'only', sort: 'name' }).total, scans], [2, 3]);
+  src.markSeen([gone[1]], false);
+  assert.deepEqual([src.search({ seen: 'only', sort: 'name' }).results.map((r) => r.ref), scans], [[gone[2]], 3]);
+  // Em "Todos" ninguém sai: só a marca muda
+  assert.equal(src.search({ seen: 'all', sort: 'name' }).results.find((r) => r.ref === gone[2]).seen, true);
+  src.markSeen([gone[2]], false);
+  assert.deepEqual([src.search({ seen: 'all', sort: 'name' }).results.find((r) => r.ref === gone[2]).seen, src.search({ seen: 'all', sort: 'name' }).total, scans], [false, 43, 4]);
+
+  // O acervo ganhou uma obra: quando o Admin avisa, o "já tenho" é conferido de novo
+  owned = /Dom Casmurro|Tex 001/;
+  assert.equal(src.search(opts).total, 42);
+  src.catalogChanged();
+  const later = await src.find(opts);
+  assert.deepEqual([later.total, resets, asked], [41, 1, 86]);
+  assert.equal(later.results.some((r) => /Tex 001/.test(r.name)), false);
+  assert.deepEqual(src.search({ q: 'tex 1', sort: 'name' }).results.map((r) => r.owned?.id), ['w'], 'sem esconder, o arquivo aparece com a obra do acervo');
+
+  // Um arquivo apagado na fonte sai também da lista guardada
+  src.telegram = { chatMessagesExist: async () => new Set() };
+  assert.deepEqual(await src.verify([later.results[0].ref]), [later.results[0].ref]);
+  assert.deepEqual([src.search(opts).total, src.search(opts).results.some((r) => r.ref === later.results[0].ref)], [40, false]);
+  clearTimeout(src.seenTimer);
+});

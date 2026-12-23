@@ -93,6 +93,22 @@ export function onTgsState(st) {
   // Só o andamento mudou: troca a faixa de leitura e a dos downloads, sem mexer na lista
   document.querySelector('.tgs-sync')?.replaceWith(syncStrip());
   document.querySelector('.tgs-downloads')?.replaceWith(downloadsStrip());
+  // Um download mudou de estado (entrou na fila, terminou, falhou): o cartão dele mostra o de agora
+  const states = (x) => new Map((x?.downloads || []).map((d) => [d.ref, d.state]));
+  const was = states(before);
+  const now = states(st);
+  for (const ref of new Set([...was.keys(), ...now.keys()])) if (was.get(ref) !== now.get(ref)) refreshItem(ref);
+}
+
+/** Refaz só o cartão (ou a linha) de um arquivo que está na tela. */
+function refreshItem(ref) {
+  const r = T.results.find((x) => x.ref === ref);
+  const old = document.querySelector(`.page [data-ref="${CSS.escape(ref)}"]`);
+  if (!r || !old) return;
+  const el = T.mode === 'grid' ? tile(r) : row(r);
+  old.replaceWith(el);
+  const box = el.querySelector('[data-cover]');
+  if (box && !covers.has(ref)) loadCover(ref).then((url) => { if (url && box.isConnected) box._put(url); });
 }
 
 async function loadState() {
@@ -300,9 +316,9 @@ async function markSeen(refs, on = true) {
     T.results = T.results.filter((x) => !set.has(x.ref));
     T.total = Math.max(0, T.total - (before - T.results.length));
   }
-  // A tela ficou curta: busca mais para completar
-  if (T.results.length < Math.min(PAGE, T.total)) { search({ keep: true }); return; }
   repaintImpl({ keepTop: true });
+  // A tela ficou curta: busca mais para completar
+  if (T.results.length < Math.min(PAGE, T.total)) search({ keep: true });
 }
 
 /** Marca de uma vez tudo o que a busca e os filtros de agora mostram (depois de você confirmar). */
@@ -327,6 +343,12 @@ async function markSeenAll() {
 const seenButton = (r, extra = {}) => button(extra.label || '', { size: 'small', kind: 'ghost', iconName: r.seen ? 'undo' : 'eye-off', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', onClick: () => markSeen([r.ref], !r.seen) });
 
 const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['waiting', 'downloading', 'importing'].includes(d.state));
+/** Já foi baixado nesta sessão (e ainda não foi tirado da lista de downloads). */
+const doneOf = (r) => (T.st?.downloads || []).some((d) => d.ref === r.ref && d.state === 'done');
+/** A etiqueta de um arquivo: baixando, já no acervo ou já baixado. */
+const statusBadge = (r, busy) => (busy ? h('span.badge.signal', DL_STATE[busy.state])
+  : r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}", que já está no acervo` }, icon('check'), 'No acervo')
+    : doneOf(r) ? h('span.badge.ok', { title: 'Você já baixou este arquivo' }, icon('download'), 'Baixado') : null);
 
 function setChecked(r, on) {
   if (on) T.checked.add(r.ref); else T.checked.delete(r.ref);
@@ -356,7 +378,7 @@ async function openDetails(r) {
         h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } },
           h('span.badge.outline', (r.ext || '?').toUpperCase()),
           r.owned ? h('span.badge.ok', icon('check'), 'No acervo') : null,
-          busy ? h('span.badge.signal', DL_STATE[busy.state]) : null),
+          busy ? h('span.badge.signal', DL_STATE[busy.state]) : doneOf(r) ? h('span.badge.ok', icon('download'), 'Baixado') : null),
         kvTable([
           ['Arquivo', h('span', { style: { overflowWrap: 'anywhere' } }, r.name)],
           ['Fonte', r.source],
@@ -368,7 +390,7 @@ async function openDetails(r) {
         status)),
     actions: [
       { label: 'Fechar', value: null },
-      busy ? null : { label: r.seen ? 'Voltar para a verificar' : 'Já verifiquei', iconName: r.seen ? 'undo' : 'eye-off', value: 'seen' },
+      { label: r.seen ? 'Voltar para a verificar' : 'Já verifiquei', iconName: r.seen ? 'undo' : 'eye-off', value: 'seen' },
       busy ? null : { label: 'Identificar…', iconName: 'edit', value: 'identify' },
       busy ? null : { label: 'Baixar', kind: 'primary', iconName: 'download', value: 'download', autofocus: true },
     ].filter(Boolean),
@@ -400,8 +422,8 @@ function tile(r) {
     coverTile(r),
     h('span.cover-badge', (r.ext || '?').toUpperCase()),
     busy ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
-    busy ? null : h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen([r.ref], !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
-    h('div.dl-status', busy ? h('span.badge.signal', DL_STATE[busy.state]) : r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}"` }, icon('check'), 'No acervo') : null)),
+    h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen([r.ref], !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
+    h('div.dl-status', statusBadge(r, busy))),
   h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: (e) => { e.stopPropagation(); openDetails(r); } }, cleanName(r.name)),
   h('div.book-sub.ellipsis', r.source),
   h('div.dl-meta', h('span.mono', formatBytes(r.size)), r.date ? h('span', relativeTime(r.date)) : null));
@@ -415,9 +437,9 @@ function row(r) {
     h('span.badge.outline', { style: { flex: 'none', minWidth: '44px', justifyContent: 'center' } }, (r.ext || '?').toUpperCase()),
     h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
       h('div.row', { style: { gap: '8px' } }, h('button.tgs-name.ellipsis', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: () => openDetails(r) }, r.name),
-        r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}", que já está no acervo` }, icon('check'), 'No acervo') : null),
+        busy ? null : statusBadge(r, null)),
       h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · '))),
-    busy ? h('span.badge.signal', DL_STATE[busy.state])
+    busy ? h('div.row', { style: { gap: '6px', flex: 'none' } }, h('span.badge.signal', DL_STATE[busy.state]), seenButton(r))
       : h('div.row', { style: { gap: '6px', flex: 'none' } },
         seenButton(r),
         button('Identificar…', { size: 'small', iconName: 'edit', title: 'Corrigir título, autor, série, número e tipo antes de baixar', onClick: () => identify(r) }),
@@ -480,9 +502,10 @@ export function tgSourcesView() {
       // Marcar tudo de uma vez só vale com uma busca ou um filtro: sem eles seria o acervo inteiro das fontes
       T.seen !== 'all' && T.total > 0 && (T.q || T.format || T.source)
         ? button(T.seen === 'only' ? `Voltar ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca para a verificar` : `Já verifiquei ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca`, { size: 'small', kind: 'ghost', iconName: T.seen === 'only' ? 'undo' : 'eye-off', title: 'Vale para tudo o que a busca e os filtros de agora mostram, não só para a página que está na tela', onClick: markSeenAll })
-        : null),
+        : null,
+      T.loading && list.length ? h('span.count-label.tgs-wait', { role: 'status' }, icon('loader', 'spin'), T.hideOwned ? 'Conferindo as fontes com o acervo…' : 'Procurando…') : null),
     bulkBar(),
-    h('div.panel.pad',
+    h(`div.panel.pad${T.loading && list.length ? '.tgs-stale' : ''}`,
       !live.length ? h('div.empty-line', icon('send'), sources.length ? 'Nenhuma fonte ligada e no ar. Veja em Fontes.' : 'A pasta não tem canais nem grupos. Ponha as fontes nela pelo Telegram e atualize.')
         : T.loading && !list.length ? h('div.empty-line', icon('loader'), 'Procurando…')
           : !list.length ? h('div.empty-line', icon('search'), T.q || T.format || T.source || T.hideOwned ? 'Nada encontrado com essa busca e esses filtros.' : st.syncing ? 'As fontes ainda estão sendo lidas. Os arquivos aparecem aqui conforme entram no índice.' : 'Nenhum arquivo de HQ, livro ou revista nas fontes.')

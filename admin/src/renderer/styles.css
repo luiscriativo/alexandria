@@ -207,6 +207,12 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 
 /* Fontes do Telegram: as faixas (leitura, downloads, marcados) não ocupam espaço quando estão vazias */
 .tgs-sync:empty, .tgs-downloads:empty, .tgs-bulk:empty { display: none; }
+/* Uma busca que demora (a primeira conferência com o acervo leva alguns segundos): depois de um
+   instante a lista esmaece e um aviso aparece. Busca rápida não chega a mostrar nada. */
+.tgs-wait { display: inline-flex; align-items: center; gap: 6px; opacity: 0; animation: tgs-wait .15s .3s forwards; }
+.tgs-stale { animation: tgs-stale .15s .3s forwards; }
+@keyframes tgs-wait { to { opacity: 1; } }
+@keyframes tgs-stale { to { opacity: .45; } }
 /* A capa de cada arquivo (a miniatura do Telegram ou a foto postada antes dele) */
 .tgs-cover { width: 46px; height: 64px; flex: none; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 2px; background: var(--surface-2); color: var(--text-3); overflow: hidden; }
 .tgs-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }

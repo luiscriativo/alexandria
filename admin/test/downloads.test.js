@@ -10,7 +10,7 @@ const path = require('path');
 const { tmpDir } = require('../../scripts/test-tmp');
 const { startFake } = require('../../scripts/fake-downloads');
 const { parseRelease } = require('../src/main/downloads/release-title');
-const { indexWorks, findOwned, knownAuthor } = require('../src/main/downloads/owned');
+const { indexWorks, findOwned, findOwnedKeys, ownedKeys, knownAuthor } = require('../src/main/downloads/owned');
 const { Prowlarr, bookTargets, onePerSite, cleanGuid } = require('../src/main/downloads/prowlarr');
 const { Transmission } = require('../src/main/downloads/transmission');
 const { Capybara } = require('../src/main/downloads/capybara');
@@ -75,6 +75,24 @@ test('já tenho: não confunde título curto, outro autor ou livro parecido', ()
   assert.equal(has('It'), null, 'sem autor, uma palavra só não convence');
   assert.equal(has('Dom Casmurro'), '6', 'sem autor, o título inteiro de duas palavras vale');
   assert.equal(findOwned(parseRelease('qualquer'), indexWorks([])), null);
+});
+
+test('já tenho: os pedaços do nome podem ser guardados e comparados depois, com o mesmo resultado', () => {
+  const idx = indexWorks(WORKS);
+  const names = ['O Senhor dos Aneis_ A Sociedade - J.R.R. Tolkien.epub', 'Xiran Jay Zhao - Viuva de ferro.mobi', 'Lacerda - Mário Magalhães', 'It a Coisa - Stephen King.epub', 'Dom Casmurro - Outro Autor Qualquer.epub', 'Dom Casmurro', 'It', 'As bactérias que nos curam (Alexandra Vasconcelos).epub'];
+  for (const n of names) assert.deepEqual(findOwnedKeys(ownedKeys(parseRelease(n)), idx), findOwned(parseRelease(n, { knownAuthor: knownAuthor(idx) }), idx), n);
+  assert.equal(findOwnedKeys(ownedKeys(parseRelease(names[0])), idx).id, '1');
+  // O acervo guarda o título sem o subtítulo: vale o começo do nome que termina numa palavra
+  const short = indexWorks([{ id: 'a', title: 'O Guia do Mochileiro', authors: ['Douglas Adams'], format: 'epub' }, { id: 'b', title: 'O Guia', authors: ['Douglas Adams'], format: 'epub' }]);
+  assert.equal(findOwned(parseRelease('O Guia do Mochileiro das Galáxias - Douglas Adams.epub'), short)?.id, 'a', '"O Guia" é curto demais para valer como começo');
+  // Título cortado de uma palavra só: vale a palavra inteira do título, não um pedaço dela
+  const long = [{ id: 'a', title: 'Otorrinolaringologistasdomundo', authors: [], format: 'epub' }, { id: 'b', title: 'Otorrinolaringologistas Unidos', authors: [], format: 'epub' }];
+  assert.equal(findOwned(parseRelease('Otorrinolaringologistas - Fulano de Tal.epub'), indexWorks(long))?.id, 'b');
+  assert.equal(findOwned(parseRelease('Otorrinolaringologistas - Fulano de Tal.epub'), indexWorks(long.slice(0, 1))), null);
+  // Dois títulos servem: ganha o igual; entre iguais, o que entrou primeiro no acervo
+  const twins = indexWorks([{ id: 'x', title: 'A Volta ao Mundo em Oitenta Dias Ilustrada', authors: [], format: 'pdf' }, { id: 'y', title: 'A Volta ao Mundo em Oitenta Dias', authors: [], format: 'epub' }, { id: 'z', title: 'A Volta ao Mundo em Oitenta Dias', authors: [], format: 'mobi' }]);
+  assert.equal(findOwned(parseRelease('A Volta ao Mundo em Oitenta Dias - Júlio Verne.epub'), twins)?.id, 'y');
+  assert.equal(findOwned(parseRelease('A Volta ao Mundo em Oitenta - Júlio Verne.epub'), twins)?.id, 'x', 'cortado: o primeiro título que começa assim');
 });
 
 // ── Fontes ───────────────────────────────────────────────────────────────

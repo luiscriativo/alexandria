@@ -52,10 +52,11 @@ class TelegramSources extends EventEmitter {
    * @param {object} o.telegram
    * @param {() => number|null} o.getFolderId   a pasta escolhida (null = nenhuma)
    * @param {(name: string) => object|null} [o.ownedOf]  a obra do acervo que este arquivo parece ser
+   * @param {() => void} [o.ownedReset]         o acervo mudou: quem responde ownedOf refaz o que guardava
    * @param {(x: object) => Promise<void>} [o.onDownloaded]  { file, target, meta, entry }: entrega o arquivo baixado
    * @param {() => Set<string>} [o.inUse]       caminhos (em minúsculas) que a importação e a fila ainda usam
    */
-  constructor({ dir, telegram, getFolderId, ownedOf = () => null, onDownloaded = async () => {}, inUse = () => new Set(), pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
+  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
     super();
     this.dir = path.join(dir, 'tg-fontes');
     this.indexDir = path.join(this.dir, 'indice');
@@ -71,7 +72,16 @@ class TelegramSources extends EventEmitter {
     this.file = path.join(this.dir, 'fontes.json');
     this.telegram = telegram;
     this.getFolderId = getFolderId;
-    this.ownedOf = ownedOf;
+    // "Já tenho?" é perguntado para o índice inteiro (centenas de milhares de nomes): a resposta de
+    // cada nome fica guardada até o acervo mudar
+    this.ownedAsk = ownedOf;
+    this.ownedReset = ownedReset;
+    this.owned = new Map();     // nome do arquivo → a obra do acervo (ou null)
+    this.ownedGen = 0;          // muda quando o acervo muda
+    this.ownedWarm = -1;        // a geração em que o índice inteiro já foi conferido
+    this.warming = null;
+    this.rev = 0;               // muda quando o índice perde uma entrada ou os verificados mudam em bloco
+    this.last = null;           // a última busca: { key, hideOwned, seen, list } (a lista já filtrada e em ordem)
     this.onDownloaded = onDownloaded;
     this.inUse = inUse;
     this.pauseMs = pauseMs;
@@ -442,11 +452,17 @@ class TelegramSources extends EventEmitter {
   /** Marca (ou desmarca) estes resultados como verificados. → quantos mudaram */
   markSeen(refs, on = true) {
     let changed = 0;
+    const moved = new Set();
     for (const ref of refs || []) {
       const x = this._entry(ref);
       if (!x) continue;
       const set = this._seen(x.s.key);
-      if (on ? !set.has(x.e.id) : set.has(x.e.id)) { if (on) set.add(x.e.id); else set.delete(x.e.id); changed++; this._saveSeenSoon(x.s.key); }
+      if (on ? !set.has(x.e.id) : set.has(x.e.id)) { if (on) set.add(x.e.id); else set.delete(x.e.id); changed++; moved.add(x.e); this._saveSeenSoon(x.s.key); }
+    }
+    // A busca guardada continua valendo: os que mudaram só saem dela (em vez de percorrer o índice
+    // inteiro de novo a cada clique). Se eles passam a caber na lista, aí sim ela é refeita.
+    if (changed && this.last && this.last.seen !== 'all') {
+      if ((this.last.seen === 'hide') === on) this.last.list = this.last.list.filter((x) => !moved.has(x.e)); else this.last = null;
     }
     if (changed) this._changed();
     return { ok: true, changed, state: this.state() };
@@ -462,7 +478,7 @@ class TelegramSources extends EventEmitter {
       changed++;
       this._saveSeenSoon(src.key);
     }
-    if (changed) this._changed();
+    if (changed) { this.rev++; this._changed(); }
     return { ok: true, changed, state: this.state() };
   }
 
@@ -499,14 +515,88 @@ class TelegramSources extends EventEmitter {
    * → { total, results: [{ ref, key, id, name, ext, size, caption, date, source, owned, seen }] }
    */
   search({ q = '', format = '', source = '', hideOwned = false, seen = 'hide', sort = 'date', offset = 0, limit = 100 } = {}) {
-    const out = this._match({ q, format, source, seen });
-    const cmp = { date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[sort] || null;
-    if (cmp) out.sort(cmp);
+    const list = this._list({ q, format, source, hideOwned: !!hideOwned, seen, sort });
     const shape = ({ s, e, ext }) => ({ ref: `${s.key}:${e.id}`, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n), seen: this._seen(s.key).has(e.id) });
-    if (!hideOwned) return { ok: true, total: out.length, results: out.slice(offset, offset + limit).map(shape) };
+    return { ok: true, total: list.length, results: list.slice(offset, offset + limit).map(shape) };
+  }
+
+  /**
+   * A busca para a tela: igual a search, mas se "esconder o que já tenho" ainda precisa conferir o
+   * índice inteiro com o acervo, confere antes em fatias, sem parar o resto do Admin.
+   */
+  async find(opts = {}) {
+    if (opts.hideOwned) await this._warmOwned();
+    return this.search(opts);
+  }
+
+  /** Marcar tudo o que a busca mostra, para a tela: confere antes com o acervo, em fatias, se precisar. */
+  async markSeenFound(opts = {}, on = true) {
+    if (opts.hideOwned) await this._warmOwned();
+    return this.markSeenQuery(opts, on);
+  }
+
+  /** O que identifica uma busca: os filtros, as fontes no ar com o tamanho do índice de cada uma e o acervo. */
+  _listKey(o) {
+    const live = this._live().map((s) => `${s.key}:${this._entries(s.key).length}`).join(',');
+    return JSON.stringify([o.q, o.format, o.source, o.hideOwned, o.seen, o.sort, this.rev, o.hideOwned ? this.ownedGen : 0, live]);
+  }
+
+  /**
+   * Os arquivos da busca, já filtrados e em ordem. A última fica guardada: pedir a página seguinte
+   * ou marcar um arquivo como verificado não percorre o índice de novo.
+   */
+  _list(o) {
+    const key = this._listKey(o);
+    if (this.last?.key === key) return this.last.list;
+    let list = this._match(o);
+    const cmp = { date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[o.sort] || null;
+    if (cmp) list.sort(cmp);
     // Esconder o que já está no acervo: a conta só pode ser feita olhando cada um
-    const kept = out.map(shape).filter((r) => !r.owned);
-    return { ok: true, total: kept.length, results: kept.slice(offset, offset + limit) };
+    if (o.hideOwned) list = list.filter((x) => !this.ownedOf(x.e.n));
+    this.last = { key, hideOwned: o.hideOwned, seen: o.seen, list };
+    return list;
+  }
+
+  // ── "Já tenho?" ──────────────────────────────────────────────────────────
+
+  /** A obra do acervo que este arquivo parece ser (ou null). A resposta de cada nome fica guardada. */
+  ownedOf(name) {
+    let v = this.owned.get(name);
+    if (v === undefined) { v = this.ownedAsk(name) || null; this.owned.set(name, v); }
+    return v;
+  }
+
+  /** O acervo mudou: o que era "já tenho" pode não ser mais, e o contrário. */
+  catalogChanged() {
+    this.owned.clear();
+    this.ownedGen++;
+    this.ownedReset();
+  }
+
+  /**
+   * Confere o índice inteiro com o acervo, um pouco de cada vez (a primeira conferência de
+   * centenas de milhares de nomes leva alguns segundos; de uma vez só, o Admin ficaria parado).
+   */
+  _warmOwned() {
+    if (this.ownedWarm === this.ownedGen) return Promise.resolve();
+    if (this.warming) return this.warming;
+    this.warming = (async () => {
+      for (let again = true; again;) {
+        const gen = this.ownedGen;
+        let t = Date.now();
+        let n = 0;
+        for (const s of this._live()) {
+          for (const e of [...this._entries(s.key)]) {
+            this.ownedOf(e.n);
+            if (++n % 500 === 0 && Date.now() - t > 14) { await new Promise((r) => setImmediate(r)); t = Date.now(); }
+          }
+        }
+        // O acervo mudou no meio: confere de novo (o que já foi lido dos nomes não se perde)
+        again = gen !== this.ownedGen;
+        if (!again) this.ownedWarm = gen;
+      }
+    })().finally(() => { this.warming = null; });
+    return this.warming;
   }
 
   _entry(ref) {
@@ -521,6 +611,7 @@ class TelegramSources extends EventEmitter {
     const i = list.findIndex((x) => x.id === Number(id));
     if (i < 0) return;
     list.splice(i, 1);
+    this.rev++;
     if (this._seen(key).delete(Number(id))) this._saveSeenSoon(key);
     fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg`), { force: true });
     fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg.no`), { force: true });

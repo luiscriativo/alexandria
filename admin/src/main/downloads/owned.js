@@ -18,9 +18,19 @@ const nameTokens = (s) => key(s).split(' ').filter((w) => w.length > 2);
  */
 function indexWorks(works) {
   const byWord = new Map(); // primeira palavra do título → obras
+  const exact = new Map(); // título inteiro → obras com esse título, na ordem em que entraram
   const issues = new Map(); // HQs e revistas: "série número", título e nome do arquivo → obra
   const authors = new Set();
-  const add = (k, entry) => { const w = k.split(' ')[0]; if (!w) return; if (!byWord.has(w)) byWord.set(w, []); byWord.get(w).push({ k, entry }); };
+  let pos = 0;
+  const add = (k, entry) => {
+    const w = k.split(' ')[0];
+    if (!w) return;
+    const item = { k, entry, pos: pos++ };
+    if (!byWord.has(w)) byWord.set(w, []);
+    byWord.get(w).push(item);
+    if (!exact.has(k)) exact.set(k, []);
+    exact.get(k).push(item);
+  };
   for (const w of works || []) {
     if (!w?.id || !w.title) continue;
     const entry = {
@@ -36,7 +46,7 @@ function indexWorks(works) {
       for (const n of names) { const k = issueKey(n); if (k && k.split(' ').length >= 2 && !issues.has(k)) issues.set(k, entry); }
     }
   }
-  return { byWord, authors, issues, size: (works || []).length };
+  return { byWord, exact, sorted: null, authors, issues, size: (works || []).length };
 }
 
 /** O texto é um autor do acervo? (para o palpite de quem é o autor no nome do torrent) */
@@ -44,44 +54,82 @@ const knownAuthor = (index) => (name) => index.authors.has(key(name)) || index.a
 
 function authorMatches(entry, others) {
   if (!entry.authors.length) return true; // obra sem autor no acervo: vale o título
-  const text = ` ${others.map(key).join(' ')} `;
+  const text = ` ${others.join(' ')} `;
   // Basta o sobrenome (a última palavra) de um dos autores aparecer no resto do nome
   return entry.authors.some((tokens) => text.includes(` ${tokens[tokens.length - 1]} `));
+}
+
+/**
+ * Os pedaços do nome ("Título", "Autor") já prontos para comparar. Não dependem do acervo: quem
+ * compara muitos nomes muitas vezes (as fontes do Telegram) guarda isto e não lê o nome de novo.
+ * @param {{ parts: string[], title: string }} parsed  de parseRelease
+ */
+const ownedKeys = (parsed) => (parsed.parts?.length ? parsed.parts : [parsed.title]).filter(Boolean).map(key);
+
+/**
+ * As obras cujo título combina com este pedaço do nome, na ordem em que entraram no índice.
+ * Vai direto nas que podem combinar (o acervo tem milhares de títulos e a pergunta é feita para
+ * centenas de milhares de nomes): o título igual, os começos do pedaço e os títulos que começam por ele.
+ */
+function candidates(pk, index) {
+  const out = [];
+  const take = (list, score) => { if (list) for (const c of list) out.push({ score, pos: c.pos, entry: c.entry }); };
+  take(index.exact.get(pk), 3);
+  // O acervo guarda só o título sem o subtítulo: vale um começo do pedaço que termine numa palavra
+  // (só com bastante texto igual: "Sherlock Holmes" sozinho não é "Sherlock Holmes: Um Estudo em Vermelho")
+  for (let i = pk.indexOf(' ', MIN_PREFIX); i > 0; i = pk.indexOf(' ', i + 1)) take(index.exact.get(pk.slice(0, i)), 2);
+  // Título cortado no site: os títulos do acervo que começam por ele
+  if (pk.length >= MIN_CUT) {
+    const sorted = index.sorted || (index.sorted = [...index.exact.keys()].sort());
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < pk) lo = mid + 1; else hi = mid; }
+    const oneWord = !pk.includes(' ');
+    for (let i = lo; i < sorted.length && sorted[i].startsWith(pk); i++) {
+      const k = sorted[i];
+      // Uma palavra só: vale se for a primeira palavra inteira do título, não um pedaço dela
+      if (k === pk || (oneWord && k[pk.length] !== ' ')) continue;
+      take(index.exact.get(k), 2);
+    }
+  }
+  if (out.length > 1) out.sort((x, y) => x.pos - y.pos);
+  return out;
+}
+
+/**
+ * A obra do acervo que estes pedaços (de ownedKeys) parecem ser, ou null.
+ */
+function findOwnedKeys(pks, index) {
+  if (!index?.exact?.size) return null;
+  let best = null;
+  for (let i = 0; i < pks.length; i++) {
+    const pk = pks[i];
+    if (!pk) continue;
+    const found = candidates(pk, index);
+    if (!found.length) continue;
+    const others = pks.filter((_, j) => j !== i);
+    for (const c of found) {
+      // Sem autor no nome do torrent, só o título inteiro e comprido convence
+      if (!others.length) { if (c.score < 3 || !pk.includes(' ')) continue; } else if (!authorMatches(c.entry, others)) continue;
+      if (!best || c.score > best.score) best = c;
+    }
+  }
+  return best ? { id: best.entry.id, title: best.entry.title, formats: best.entry.formats, size: best.entry.size, exact: best.score === 3 } : null;
 }
 
 /**
  * A obra do acervo que este resultado parece ser, ou null.
  * @param {{ parts: string[], title: string, author: string }} parsed  de parseRelease
  */
-function findOwned(parsed, index) {
-  if (!index?.byWord?.size) return null;
-  const parts = (parsed.parts?.length ? parsed.parts : [parsed.title]).filter(Boolean);
-  let best = null;
-  parts.forEach((part, i) => {
-    const pk = key(part);
-    if (!pk) return;
-    const others = parts.filter((_, j) => j !== i);
-    for (const { k, entry } of index.byWord.get(pk.split(' ')[0]) || []) {
-      let score = 0;
-      if (k === pk) score = 3;
-      // Título cortado no site, ou o acervo guarda só o título sem o subtítulo
-      // (só com bastante texto igual: "Sherlock Holmes" sozinho não é "Sherlock Holmes: Um Estudo em Vermelho")
-      else if (pk.length >= MIN_CUT && k.startsWith(pk)) score = 2;
-      else if (k.length >= MIN_PREFIX && pk.startsWith(`${k} `)) score = 2;
-      if (!score) continue;
-      // Sem autor no nome do torrent, só o título inteiro e comprido convence
-      if (!others.length) { if (score < 3 || pk.split(' ').length < 2) continue; } else if (!authorMatches(entry, others)) continue;
-      if (!best || score > best.score) best = { score, entry };
-    }
-  });
-  return best ? { id: best.entry.id, title: best.entry.title, formats: best.entry.formats, size: best.entry.size, exact: best.score === 3 } : null;
-}
+const findOwned = (parsed, index) => findOwnedKeys(ownedKeys(parsed), index);
 
 /** HQ ou revista: a obra do acervo com o mesmo nome (série e número), ou null. Só igualdade: "Tex 12" não é "Tex 120". */
-function findOwnedIssue(title, index) {
-  const k = issueKey(title);
+const findOwnedIssue = (title, index) => findOwnedIssueKey(issueKey(title), index);
+
+/** O mesmo, para quem já tem a chave do nome (issueKey) guardada. */
+function findOwnedIssueKey(k, index) {
   const e = k && index?.issues?.get(k);
   return e ? { id: e.id, title: e.title, formats: e.formats, size: e.size, exact: true } : null;
 }
 
-module.exports = { indexWorks, findOwned, findOwnedIssue, knownAuthor };
+module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, knownAuthor };

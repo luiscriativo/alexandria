@@ -38,8 +38,8 @@ const dlWire = require('./downloads/wire');
 const { ZimaInbox } = require('./downloads/zima');
 const { RequestsAdmin } = require('./requests-admin');
 const { TelegramSources } = require('./tg-sources');
-const { indexWorks, findOwned, findOwnedIssue, knownAuthor } = require('./downloads/owned');
-const { parseRelease } = require('./downloads/release-title');
+const { indexWorks, findOwnedKeys, ownedKeys, findOwnedIssueKey } = require('./downloads/owned');
+const { parseRelease, issueKey } = require('./downloads/release-title');
 const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
 const { thumbFor } = require('./shared/book-search');
 
@@ -123,23 +123,32 @@ function applyImportHint(d, s) {
 function setupTgSources() {
   const zima = new ZimaInbox(() => core.settings.get('zimaInbox'));
   let idx = null;
-  const seen = new Map(); // nome do arquivo → a obra do acervo (ou null); refeito quando o catálogo muda
+  // As fontes têm centenas de milhares de arquivos e a pergunta "já tenho?" é feita para todos.
+  // Ler o nome é o que mais demora e não depende do acervo: fica guardado (uma linha por pedaço,
+  // a primeira é a chave de HQ). A resposta, que depende do acervo, quem guarda é o tg-sources.
+  const probes = new Map(); // nome do arquivo → "chave de HQ\npedaço\npedaço"
   const COMIC = new Set(['cbz', 'cbr', 'cb7', 'cbt']);
+  const probe = (name) => {
+    let p = probes.get(name);
+    if (p === undefined) {
+      const issue = COMIC.has(path.extname(name).slice(1).toLowerCase()) ? issueKey(String(name).replace(/\.[a-z0-9]{2,5}$/i, '')) : '';
+      p = [issue, ...ownedKeys(parseRelease(name))].join('\n');
+      if (probes.size > 2000000) probes.clear();
+      probes.set(name, p);
+    }
+    return p;
+  };
   const ownedOf = (name) => {
-    if (seen.has(name)) return seen.get(name);
     idx = idx || indexWorks(works());
-    const base = String(name).replace(/\.[a-z0-9]{2,5}$/i, '');
-    const byName = () => findOwned(parseRelease(name, { knownAuthor: knownAuthor(idx) }), idx);
-    const has = COMIC.has(path.extname(name).slice(1).toLowerCase()) ? findOwnedIssue(base, idx) || byName() : byName();
-    const out = has ? { id: has.id, title: has.title } : null;
-    if (seen.size > 200000) seen.clear();
-    seen.set(name, out);
-    return out;
+    const [issue, ...keys] = probe(name).split('\n');
+    const has = findOwnedIssueKey(issue, idx) || findOwnedKeys(keys, idx);
+    return has ? { id: has.id, title: has.title } : null;
   };
   tgSources = new TelegramSources({
     dir: userDir(), telegram: core.telegram,
     getFolderId: () => core.settings.get('tgSourceFolder'),
     ownedOf,
+    ownedReset: () => { idx = null; },
     inUse: () => new Set([
       ...(session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : []),
       ...queue.list().filter((j) => !['done', 'canceled'].includes(j.stage)).map((j) => j.file),
@@ -152,7 +161,6 @@ function setupTgSources() {
       }
     },
   });
-  tgSources.catalogChanged = () => { idx = null; seen.clear(); };
   let last = 0;
   let pending = null;
   // Durante a leitura e os downloads o estado muda várias vezes por segundo: a tela recebe no máximo 4 por segundo
@@ -178,11 +186,11 @@ function setupTgSources() {
   core.handle('tgs:stop', () => { tgSources.stop(); return tgSources.state(); });
   core.handle('tgs:setEnabled', (key, on) => tgSources.setEnabled(key, on));
   core.handle('tgs:forget', (key) => tgSources.forget(key));
-  core.handle('tgs:search', (opts) => tgSources.search(opts || {}));
+  core.handle('tgs:search', (opts) => tgSources.find(opts || {}));
   core.handle('tgs:cover', async (ref) => ({ ok: true, file: await tgSources.cover(String(ref)) }));
   core.handle('tgs:coversDrop', () => { tgSources.dropCoverQueue(); return { ok: true }; });
   core.handle('tgs:seen', (refs, on) => tgSources.markSeen(refs, on !== false));
-  core.handle('tgs:seenQuery', (opts, on) => tgSources.markSeenQuery(opts || {}, on !== false));
+  core.handle('tgs:seenQuery', (opts, on) => tgSources.markSeenFound(opts || {}, on !== false));
   core.handle('tgs:verify', async (refs) => ({ ok: true, gone: await tgSources.verify(refs) }));
   core.handle('tgs:download', (items, target) => tgSources.download(items, target));
   core.handle('tgs:cancel', (ref) => tgSources.cancel(ref));
