@@ -217,7 +217,7 @@ export function channelPicker({ selectedId, requireAdmin = false, onSelected, au
     const own = channels.filter((c) => c.isBroadcast && c.isCreator);
     let base = own;
     if (requireAdmin) { if (!own.length) base = channels.filter((c) => c.isBroadcast && c.canPost); }
-    else base = channels.filter((c) => c.isBroadcast && (c.isCreator || c.isPrivate) && !(c.isCreator && c.title === SHELF_TITLE));
+    else base = channels.filter((c) => c.isBroadcast && (c.isCreator || c.isPrivate) && c.title !== SHELF_TITLE);
     const cur = channels.find(isSel);
     return cur && !base.includes(cur) ? [cur, ...base] : base;
   }

@@ -27,6 +27,14 @@ const { friendlyError, userError } = require('./errors');
 
 const TITLE = 'Alexandria · Minha estante';
 const ABOUT = 'Obras que você adicionou no Alexandria. O app cuida destas mensagens: não apague nem edite por aqui.';
+/** O nome do link de convite na lista de convites do canal (é por ele que o app reconhece o seu). */
+const INVITE_LABEL = 'Alexandria';
+/**
+ * Estante compartilhada: o nome de quem compartilha vai na primeira linha da descrição do canal.
+ * É por ela que o app de quem recebe o convite sabe de quem é a estante.
+ */
+const aboutFor = (name) => (name ? `Estante de ${String(name).replace(/\s+/g, ' ').trim().slice(0, 60)}\n${ABOUT}` : ABOUT);
+const ownerFromAbout = (about) => (/^Estante de (.+)$/m.exec(String(about || '')) || [])[1]?.trim() || '';
 const MARK = 'e';
 const COVER_MAX_BYTES = 6 * 1024 * 1024;
 const FINAL = new Set(['done', 'error', 'canceled', 'interrupted']);
@@ -377,6 +385,46 @@ class Shelf extends EventEmitter {
     if (this.o.imageDir) fs.rm(path.join(this.o.imageDir, `${this.o.getChannelId() || 'estante'}-${id}.jpg`), { force: true }, () => {});
   }
 
+  // ── Compartilhar ─────────────────────────────────────────────────────────
+  // A estante inteira, por um link de convite do canal. Quem entra pelo link só lê (é
+  // participante de um canal de transmissão); o app dela mostra as obras como "Estante de …"
+  // (friend-shelves.js).
+
+  /**
+   * O link para mandar a um amigo e quem já entrou. Na primeira vez cria o link e escreve o
+   * nome de quem compartilha na descrição do canal.
+   * → { ok, link, name, members: [{ id, name, username }] }
+   */
+  async share() {
+    this._requireReady();
+    const name = this.main.status.user?.name || '';
+    const link = await this.tg.shareLink(INVITE_LABEL);
+    // O nome na descrição é só para a tela do amigo: se não der para gravar, o convite vale do mesmo jeito
+    await this.tg.setChannelAbout(aboutFor(name)).catch(() => {});
+    const members = await this.tg.channelMembers();
+    return { ok: true, link, name, members };
+  }
+
+  /** Quem já entrou na estante pelo convite. */
+  async shareMembers() {
+    this._requireReady();
+    return { ok: true, members: await this.tg.channelMembers() };
+  }
+
+  /** Tira o acesso de uma pessoa: ela sai do canal e não volta a entrar pelo link. */
+  async unshareWith(userId) {
+    this._requireReady();
+    await this.tg.removeChannelMember(String(userId));
+    return { ok: true, members: await this.tg.channelMembers() };
+  }
+
+  /** Desativa o link: ninguém mais entra por ele. Quem já entrou continua, até você tirar o acesso. */
+  async stopSharing(link) {
+    this._requireReady();
+    await this.tg.revokeShareLink(String(link || ''));
+    return { ok: true };
+  }
+
   cancelJob(id) { this.queue.cancel(id); return { ok: true }; }
   retryJob(id) { this.queue.retry(id); return { ok: true }; }
   /** Tira da lista um envio que falhou ou foi cancelado; a obra que ficou sem arquivo sai junto. */
@@ -461,8 +509,12 @@ class Shelf extends EventEmitter {
       'shelf:job:cancel': (id) => this.cancelJob(String(id)),
       'shelf:job:retry': (id) => this.retryJob(String(id)),
       'shelf:job:dismiss': (id) => this.dismissJob(String(id)),
+      'shelf:share': () => this.share(),
+      'shelf:share:members': () => this.shareMembers(),
+      'shelf:share:remove': (userId) => this.unshareWith(String(userId)),
+      'shelf:share:stop': (link) => this.stopSharing(String(link || '')),
     };
   }
 }
 
-module.exports = { Shelf, SHELF_TITLE: TITLE, SHELF_MARK: MARK, captionOf };
+module.exports = { Shelf, SHELF_TITLE: TITLE, SHELF_MARK: MARK, captionOf, aboutFor, ownerFromAbout };

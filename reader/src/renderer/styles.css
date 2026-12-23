@@ -200,7 +200,12 @@ html.viewer-open #app { visibility: hidden; }
 .shelf-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .shelf-bar p { flex: 1 1 240px; max-width: 760px; }
 /* O botão fica na ponta direita, alinhado com as listas de cima */
-.shelf-bar .btn { margin-left: auto; }
+.shelf-bar > .btn, .shelf-acts { margin-left: auto; }
+.shelf-acts { gap: 8px; flex-wrap: wrap; }
+/* Compartilhar a estante: o link de convite e o aviso de erro ao colar um link */
+.share-link .input { width: 100%; }
+.field-error { color: var(--err); min-height: 18px; }
+.field-error:empty { display: none; }
 .shelf-add { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 22px; align-items: start; }
 .shelf-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
 .shelf-fields .wide { grid-column: 1 / -1; }

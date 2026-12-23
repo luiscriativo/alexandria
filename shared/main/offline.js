@@ -32,8 +32,22 @@ class OfflineShelf extends EventEmitter {
     this.running = false;
     this.timer = null;
     // Os caches não apagam o que está aqui (nem na limpeza por limite, nem em "Apagar cópias")
-    for (const s of this.sources()) s.cache.keep = (name) => !!this.pins[name];
-    for (const s of this.sources()) s.cache.on('fetch', (p) => this._progress(p));
+    for (const s of this.sources()) this.adopt(s.cache);
+  }
+
+  /** Um cache de leitura passa a valer como origem (as estantes de amigos chegam depois de o app abrir). */
+  adopt(cache) {
+    cache.keep = (name) => !!this.pins[name];
+    cache.on('fetch', (p) => this._progress(p));
+  }
+
+  /** Uma origem saiu de vez (a pessoa saiu da estante de um amigo): as marcas dela não valem mais. */
+  forget(src) {
+    let dirty = false;
+    for (const [name, pin] of Object.entries(this.pins)) if (pin.src === src) { delete this.pins[name]; dirty = true; }
+    this.queue = this.queue.filter((q) => { const f = this._find(q.workId); return !f || f.src !== src; });
+    if (dirty) this._save();
+    this._changed();
   }
 
   _find(workId) {

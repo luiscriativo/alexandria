@@ -8,6 +8,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { userError } = require('./errors');
 const { readJson, writeJsonAtomic } = require('./store');
+const { inviteHash } = require('./telegram');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
@@ -85,8 +86,28 @@ class FakeTelegramService extends EventEmitter {
       ['Igreja Matriz', true, false, false], ['Turma 1985', false, false, true], ['Ofertas de Viagem', true, false, false],
     ].map(([title, isBroadcast, isAdmin, canPost], i) => ({ id: String(3000 + i), title, isBroadcast, isCreator: isAdmin && title !== 'Cursos', isAdmin, canPost, isPrivate: !/público/.test(title) }));
     const second = readJson(path.join(this.root, 'channel-2', 'info.json'), null);
-    return [DEMO_CHANNEL, ...(second ? [second] : []), ...others];
+    return [DEMO_CHANNEL, ...(second ? [second] : []), ...this._friends().filter((f) => f.joined && !this._friendChannel(f).gone).map((f) => this._friendInfo(f)), ...others];
   }
+
+  // ── Estantes de amigos: canais de outra conta em que esta entrou por convite ──
+  // <pasta>/amigos/<id>/info.json: { id, title, about, invite, joined, dir? }. As mensagens ficam
+  // na própria pasta ou, com "dir", na pasta do canal de outra conta de mentira (testes).
+
+  _friendsDir() { return path.join(this.root, 'amigos'); }
+  _friends() {
+    let names = [];
+    try { names = fs.readdirSync(this._friendsDir()); } catch { return []; }
+    return names.map((n) => { const f = readJson(path.join(this._friendsDir(), n, 'info.json'), null); return f && f.id ? { ...f, folder: path.join(this._friendsDir(), n) } : null; }).filter(Boolean);
+  }
+  _friendInfo(f) { return { id: String(f.id), title: f.title, isBroadcast: true, isCreator: false, isAdmin: false, canPost: false, isPrivate: true }; }
+  _saveFriend(f, patch) { const { folder, ...rest } = f; writeJsonAtomic(path.join(folder, 'info.json'), { ...rest, ...patch }); }
+  /** A pasta das mensagens de uma estante de amigo; a descrição vem do canal de verdade quando há "dir". */
+  _friendChannel(f) {
+    const dir = f.dir || f.folder;
+    const live = f.dir ? readJson(path.join(f.dir, 'info.json'), null) : null;
+    return { dir, about: live ? live.about || '' : f.about || '', gone: !!f.dir && (!live || (live.banned || []).includes(String(this.status.user?.id || ''))) };
+  }
+  _ownInfoFile() { return path.join(this.root, 'channel-2', 'info.json'); }
 
   /** Outro canal com a mesma conta (ver TelegramService.secondary): fica em <pasta>/channel-2. */
   secondary() {
@@ -111,11 +132,115 @@ class FakeTelegramService extends EventEmitter {
   }
 
   async useChannel(id) {
-    if (this.parent) this.info = readJson(path.join(this.dir, 'info.json'), null);
+    if (this.parent) {
+      const own = readJson(this._ownInfoFile(), null);
+      const friend = own && String(id) === own.id ? null : this._friends().find((f) => String(f.id) === String(id) && f.joined);
+      if (friend && !this._friendChannel(friend).gone) { this.dir = this._friendChannel(friend).dir; this.info = this._friendInfo(friend); this.friend = friend; } else { this.dir = path.join(this.root, 'channel-2'); this.info = own; this.friend = null; }
+    }
     if (!this.info || String(id) !== this.info.id) throw userError('O canal não foi encontrado nesta conta.', 'CHANNEL_NOT_FOUND');
     this.channel = { id: String(id) };
     this.channelInfo = this.info;
     return this.info;
+  }
+
+  // ── Compartilhar o canal por convite (a mesma interface do TelegramService) ──
+
+  async channelAbout() {
+    this._require();
+    await sleep(60);
+    if (this.friend) return this._friendChannel(this.friend).about;
+    return readJson(path.join(this.dir, 'info.json'), {})?.about || '';
+  }
+
+  async setChannelAbout(about) {
+    this._require();
+    const info = readJson(path.join(this.dir, 'info.json'), null);
+    if (info) writeJsonAtomic(path.join(this.dir, 'info.json'), { ...info, about: String(about) });
+  }
+
+  async shareLink() {
+    this._require();
+    await sleep(250);
+    const file = path.join(this.dir, 'info.json');
+    const info = readJson(file, null);
+    if (!info?.isCreator) throw new Error('CHAT_ADMIN_REQUIRED');
+    if (!info.invite) { info.invite = `Demo${info.id}x${Date.now().toString(36)}`; writeJsonAtomic(file, info); }
+    return `https://t.me/+${info.invite}`;
+  }
+
+  async revokeShareLink() {
+    this._require();
+    await sleep(200);
+    const file = path.join(this.dir, 'info.json');
+    const info = readJson(file, null);
+    if (info) writeJsonAtomic(file, { ...info, invite: '' });
+  }
+
+  async channelMembers() {
+    this._require();
+    await sleep(200);
+    const info = readJson(path.join(this.dir, 'info.json'), {});
+    return (info.members || []).map((m) => ({ id: String(m.id), name: m.name, username: m.username || '' }));
+  }
+
+  async removeChannelMember(userId) {
+    this._require();
+    await sleep(250);
+    const file = path.join(this.dir, 'info.json');
+    const info = readJson(file, null);
+    if (info) writeJsonAtomic(file, { ...info, members: (info.members || []).filter((m) => String(m.id) !== String(userId)), banned: [...(info.banned || []), String(userId)] });
+  }
+
+  /** O convite de uma estante de amigo (ou da própria estante desta conta). */
+  _invite(link) {
+    const hash = inviteHash(link);
+    if (!hash) throw userError('Isto não parece um link de convite do Telegram. Ele começa com https://t.me/+', 'BAD_INVITE');
+    const own = readJson(this._ownInfoFile(), null);
+    if (own?.invite && own.invite === hash) return { own };
+    for (const f of this._friends()) {
+      const live = f.dir ? readJson(path.join(f.dir, 'info.json'), null) : null;
+      if ((live ? live.invite : f.invite) !== hash) continue;
+      if (live && (live.banned || []).includes(String(this.status.user?.id || ''))) throw userError('Quem compartilhou tirou o acesso desta conta.', 'INVITE_BLOCKED');
+      return { friend: f, live };
+    }
+    throw userError('Este link de convite não vale mais. Peça um link novo a quem compartilhou.', 'INVITE_EXPIRED');
+  }
+
+  async checkInvite(link) {
+    this._requireLogin();
+    await sleep(250);
+    const { own, friend } = this._invite(link);
+    if (own) return { title: own.title, about: own.about || '', isBroadcast: true, joined: true, isCreator: true, id: String(own.id) };
+    return { title: friend.title, about: this._friendChannel(friend).about, isBroadcast: friend.isBroadcast !== false, joined: !!friend.joined, isCreator: false, id: friend.joined ? String(friend.id) : null };
+  }
+
+  async joinInvite(link) {
+    this._requireLogin();
+    await sleep(400);
+    const { own, friend, live } = this._invite(link);
+    if (own) return own;
+    this._saveFriend(friend, { joined: true });
+    if (this.parent) { this.dir = this._friendChannel(friend).dir; this.info = this._friendInfo(friend); this.friend = { ...friend, joined: true }; this.channel = { id: String(friend.id) }; this.channelInfo = this.info; }
+    // A conta de mentira que compartilhou passa a ver esta entre os participantes
+    if (live) {
+      const u = this.status.user || {};
+      if (!(live.members || []).some((m) => String(m.id) === String(u.id))) writeJsonAtomic(path.join(friend.dir, 'info.json'), { ...live, members: [...(live.members || []), { id: String(u.id || 'eu'), name: u.name || 'Leitor de demonstração', username: u.username || '' }] });
+    }
+    return this._friendInfo(friend);
+  }
+
+  async leaveChannel() {
+    this._require();
+    await sleep(250);
+    const f = this.friend;
+    if (f) {
+      this._saveFriend({ ...f, ...readJson(path.join(f.folder, 'info.json'), {}), folder: f.folder }, { joined: false });
+      const live = f.dir ? readJson(path.join(f.dir, 'info.json'), null) : null;
+      if (live) writeJsonAtomic(path.join(f.dir, 'info.json'), { ...live, members: (live.members || []).filter((m) => String(m.id) !== String(this.status.user?.id || '')) });
+    }
+    this.channel = null;
+    this.channelInfo = null;
+    this.friend = null;
   }
 
   _require() {

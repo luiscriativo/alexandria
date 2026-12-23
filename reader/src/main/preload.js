@@ -7,7 +7,7 @@ const invoke = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',
-  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy', 'requests:state', 'requests:arrived', 'requests:removed',
+  'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy', 'friends:state', 'requests:state', 'requests:arrived', 'requests:removed',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -82,6 +82,11 @@ contextBridge.exposeInMainWorld('api', {
     // Capa: trocar por uma imagem (do computador ou achada pelo Claude) e voltar à que veio do arquivo
     setCover: (workId, payload) => invoke('shelf:cover:set', workId, payload),
     resetCover: (workId) => invoke('shelf:cover:reset', workId),
+    // Compartilhar a estante inteira por um link de convite
+    share: () => invoke('shelf:share'),
+    shareMembers: () => invoke('shelf:share:members'),
+    shareRemove: (userId) => invoke('shelf:share:remove', userId),
+    shareStop: (link) => invoke('shelf:share:stop', link),
     // Só no desktop: arquivos e pastas soltos na tela, e a pesquisa dos dados com o Claude Code
     drop: (paths) => invoke('shelf:drop', paths),
     claude: {
@@ -96,6 +101,13 @@ contextBridge.exposeInMainWorld('api', {
       dropCover: (workId, name) => invoke('shelf:claude:coverDrop', workId, name),
       coversDone: (ids) => invoke('shelf:claude:coversDone', ids),
     },
+  },
+  // Estantes que amigos compartilharam com esta conta (só para ler)
+  friends: {
+    state: () => invoke('friends:state'),
+    refresh: () => invoke('friends:refresh'),
+    join: (link) => invoke('friends:join', link),
+    leave: (id) => invoke('friends:leave', id),
   },
   kindle: {
     status: () => invoke('kindle:status'),

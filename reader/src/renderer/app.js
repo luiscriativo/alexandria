@@ -31,6 +31,7 @@ const S = {
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
   shelf: { status: 'off', error: null, works: [], jobs: [] },
+  friends: { status: 'off', error: null, shelves: [], works: [] }, // estantes que amigos compartilharam com esta conta
   requests: { enabled: false, to: '', list: [] }, // pedidos de obras a quem cuida do acervo
   offline: { items: [], queue: [], bytes: 0 }, // obras baixadas para ler sem internet (Android) // estante pessoal: as obras que a própria pessoa adicionou
   welcomeStep: null,
@@ -62,8 +63,17 @@ const shelfWorks = () => (hasShelf() ? S.shelf.works || [] : []);
 /** Soltar arquivos na tela só existe no desktop (o caminho do arquivo vem do sistema). */
 const canDropOnShelf = () => hasShelf() && !!api.filePath && !!api.shelf.drop;
 const shelfJob = (workId) => (S.shelf.jobs || []).find((j) => j.workId === workId) || null;
-const allWorks = () => [...(S.cat.catalog?.works || []), ...shelfWorks()];
-/** O catálogo do acervo com as obras que a tela mostra (inclui as da estante pessoal). */
+/**
+ * Estantes de amigos: quem tem uma estante pessoal pode compartilhá-la por um link de convite;
+ * quem recebe o link o cola aqui e passa a ler as obras dela ("Estante de Fulano"), sem poder
+ * mudar nada. Como a estante pessoal, não existem no servidor.
+ */
+const hasFriends = () => hasShelf() && !!api.friends;
+const friendWorks = () => (hasFriends() ? S.friends.works || [] : []);
+/** Obra de uma estante (a da própria pessoa ou a de um amigo): não vem do acervo. */
+const fromShelf = (w) => !!(w.mine || w.friend);
+const allWorks = () => [...(S.cat.catalog?.works || []), ...shelfWorks(), ...friendWorks()];
+/** O catálogo do acervo com as obras que a tela mostra (inclui as da estante pessoal e as de amigos). */
 const shownCatalog = () => ({ ...(S.cat.catalog || {}), works: works() });
 /**
  * No servidor a biblioteca abre mostrando o que está no HD; as obras que só existem no canal
@@ -372,7 +382,7 @@ function hero(w, p, { eyebrow }) {
       h('div.row.wrap',
         w.file ? button(st === 'reading' ? (p?.pages ? `Continuar da página ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : 'Começar a ler', { kind: 'primary', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
         w.series ? button('Ver a série', { iconName: 'layers', onClick: () => go('seriesDetail', { name: w.series }) }) : button('Detalhes', { iconName: 'info', onClick: () => go('work', { id: w.id }) }),
-        w.file && !onMobile() && !w.mine ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
+        w.file && !onMobile() && !fromShelf(w) ? button('Baixar', { iconName: 'download', onClick: () => download([w]) }) : null)),
     h('div.record',
       h('div.label', 'Código do registro'),
       h('div.code', code),
@@ -669,14 +679,14 @@ function workView() {
         st === 'finished' ? h('span.cover-done', icon('check')) : null),
         coverTools(w)),
       h('div', { style: { minWidth: 0 } },
-        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, w.mine ? h('span.chip', { title: 'Você adicionou esta obra; ela fica num canal privado só seu' }, icon('bookmark'), 'Minha estante') : null, statusBadge(w), hasOffline() && isOffline(w.id) ? h('span.badge.ok', { title: 'Baixada: abre sem internet' }, icon('download'), 'No aparelho') : S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
+        h('div.row.wrap', { style: { gap: '6px' } }, h('span.chip.active', `${KIND_LABEL[w.kind]} · ${(FORMAT_NAME[w.format] || w.format).split(' ')[0]}`), w.category ? h('span.chip', w.category) : null, w.language ? h('span.chip', langName(w.language)) : null, w.mine ? h('span.chip', { title: 'Você adicionou esta obra; ela fica num canal privado seu' }, icon('bookmark'), 'Minha estante') : null, w.friend ? h('span.chip', { title: 'Esta obra é de uma estante que compartilharam com você. Só quem compartilhou pode mudá-la.' }, icon('user'), w.friend.label) : null, statusBadge(w), hasOffline() && isOffline(w.id) ? h('span.badge.ok', { title: 'Baixada: abre sem internet' }, icon('download'), 'No aparelho') : S.cached.has(w.id) ? h('span.badge.outline', `Neste ${device()}`) : null),
         h('div.work-title', displayTitle(w)),
         h('div.hero-sub', { style: { fontSize: '16px' } }, [w.series && numberLabel(w) && !displayTitle(w).startsWith(w.series) ? `${w.series} ${numberLabel(w)}` : '', (w.authors || []).join(', '), w.year, w.publisher].filter(Boolean).join(' · ')),
         w.description ? h('div.prose.selectable', { style: { maxWidth: '780px', margin: '18px 0 20px', fontSize: '15px', color: 'var(--text-2)' } }, w.description.split(/\n{2,}/).map((t) => h('p', t))) : h('p.faint', { style: { margin: '18px 0' } }, 'Sem descrição.'),
         h('div.row.wrap', { style: { gap: '10px' } },
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
-          ...(onMobile() || w.mine ? [] : downloadButtons(w)),
-          offDesktop() || w.mine ? null : kindleButton(w),
+          ...(onMobile() || fromShelf(w) ? [] : downloadButtons(w)),
+          offDesktop() || fromShelf(w) ? null : kindleButton(w),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }),
           ...offlineControls(w),
           w.mine ? button('Editar ficha', { size: 'large', iconName: 'edit', onClick: () => editShelfWork(w) }) : null,
@@ -701,13 +711,14 @@ function readingView() {
   };
   const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
   if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
+  if (hasFriends()) { lists.friends = friendWorks(); labels.friends = 'De amigos'; }
   if (hasOffline()) { lists.device = (S.offline.items || []).filter((i) => workById(i.workId)); labels.device = 'No aparelho'; }
   if (hasRequests()) { lists.requests = openRequests(); labels.requests = 'Pedidos'; }
   const list = lists[tab] || [];
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    tab === 'mine' ? shelfPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+    tab === 'mine' ? shelfPanel() : tab === 'friends' ? friendsPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
       { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
 }
 
@@ -1006,7 +1017,7 @@ function shelfPanel() {
   if (st.status === 'error') return emptyState('x-circle', 'A sua estante não abriu', st.error || 'Erro desconhecido.', busyButton('Tentar de novo', { kind: 'primary', iconName: 'refresh' }, () => api.shelf.open()));
   if (st.status === 'none') {
     return emptyState('bookmark', 'Sua estante pessoal',
-      `Coloque aqui as suas próprias HQs e livros para ler neste ${device()} e em qualquer outro em que você entrar com a mesma conta. O Alexandria cria um canal privado só seu no Telegram para guardá-los: ninguém mais vê, e o acervo não muda.`,
+      `Coloque aqui as suas próprias HQs e livros para ler neste ${device()} e em qualquer outro em que você entrar com a mesma conta. O Alexandria cria um canal privado seu no Telegram para guardá-los: só você vê (a não ser que você compartilhe a estante com alguém), e o acervo não muda.`,
       busyButton('Criar minha estante', { kind: 'primary', iconName: 'plus', busyLabel: 'Criando…' }, async () => {
         const r = await api.shelf.create();
         if (r?.error) toast('error', r.error); else toast('success', 'Estante criada. Agora é só adicionar as suas obras.');
@@ -1016,12 +1027,150 @@ function shelfPanel() {
   const jobs = st.jobs || [];
   return h('div.col.shelf-drop', { style: { gap: '18px' } },
     h('div.shelf-bar',
-      h('p.muted.grow', works.length ? `${plural(works.length, 'obra sua', 'obras suas')} num canal privado do Telegram que só você vê. Também ${works.length === 1 ? 'aparece' : 'aparecem'} em HQs, Livros e Revistas.${canDropOnShelf() ? ' Para adicionar várias de uma vez, arraste arquivos ou pastas para esta tela.' : ''}` : `Suas HQs e livros ficam num canal privado do Telegram que só você vê, e aparecem em todo aparelho em que você entrar com a mesma conta.${canDropOnShelf() ? ' Arraste arquivos ou pastas para esta tela, ou use o botão.' : ''}`),
-      busyButton('Adicionar obra', { kind: 'primary', iconName: 'plus', busyLabel: 'Abrindo…' }, () => addToShelf())),
+      h('p.muted.grow', works.length ? `${plural(works.length, 'obra sua', 'obras suas')} num canal privado do Telegram, que só você vê e quem você convidar em "Compartilhar". Também ${works.length === 1 ? 'aparece' : 'aparecem'} em HQs, Livros e Revistas.${canDropOnShelf() ? ' Para adicionar várias de uma vez, arraste arquivos ou pastas para esta tela.' : ''}` : `Suas HQs e livros ficam num canal privado do Telegram, que só você vê e quem você convidar em "Compartilhar", e aparecem em todo aparelho em que você entrar com a mesma conta.${canDropOnShelf() ? ' Arraste arquivos ou pastas para esta tela, ou use o botão.' : ''}`),
+      h('div.row.shelf-acts',
+        hasFriends() && api.shelf.share ? busyButton('Compartilhar', { iconName: 'send', busyLabel: 'Preparando o link…', title: 'Gera um link para um amigo ver a sua estante inteira no Alexandria dele' }, () => shareShelf()) : null,
+        busyButton('Adicionar obra', { kind: 'primary', iconName: 'plus', busyLabel: 'Abrindo…' }, () => addToShelf()))),
     jobs.length ? section('Enviando', h('div.dl-list', jobs.map(shelfJobRow))) : null,
     claudePanel(works),
     works.length ? mineBody(works) : h('div.empty-line', icon('bookmark'), 'Nenhuma obra sua ainda. Use "Adicionar obra" e escolha um arquivo CBZ, CBR, PDF, EPUB…'));
 }
+
+// ── Compartilhar a estante e as estantes de amigos ───────────────────────
+
+/** Copia um texto (o link de convite). No Android e no desktop; se o sistema negar, a pessoa copia à mão. */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* sem permissão: tenta do jeito antigo */ }
+  const ta = h('textarea', { value: text, style: { position: 'fixed', opacity: 0 } });
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+/**
+ * "Compartilhar" em Minhas obras: o link de convite da estante, quem já entrou por ele e como
+ * tirar o acesso. Quem entra só lê: vê a estante inteira no Alexandria dele, como "Estante de …".
+ */
+async function shareShelf() {
+  const r = await api.shelf.share();
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível preparar o link. Confira a conexão com o Telegram.'); return; }
+  let link = r.link;
+  let members = r.members || [];
+  // Sem esperar a janela fechar: o botão "Compartilhar" volta ao normal assim que ela abre
+  modal({
+    title: 'Compartilhar minha estante', iconName: 'send', wide: true,
+    body: (close) => {
+      const input = h('input.input.mono', { type: 'text', readOnly: true, value: link, 'aria-label': 'Link de convite da sua estante', onfocus: (e) => e.target.select() });
+      const people = h('div.col', { style: { gap: '8px' } });
+      const paintPeople = () => clear(people,
+        h('div.label', members.length ? `Quem vê a sua estante (${members.length})` : 'Quem vê a sua estante'),
+        members.length ? h('div.dl-list', members.map((m) => h('div.dl-row', { dataset: { member: m.id } },
+          h('div.dl-cover', icon('user')),
+          h('div.grow.col', { style: { gap: '2px', minWidth: 0 } }, h('div.dl-title.ellipsis', m.name), m.username ? h('div.small.faint.ellipsis', `@${m.username}`) : null),
+          busyButton('Tirar o acesso', { kind: 'ghost danger', size: 'small', iconName: 'x', busyLabel: 'Tirando…' }, async () => {
+            if (!(await confirmDialog({ title: `Tirar o acesso de ${m.name}?`, message: 'A sua estante some do Alexandria desta pessoa e ela não volta a entrar pelo link. As suas obras continuam como estão.', confirmLabel: 'Tirar o acesso', danger: true }))) return;
+            const x = await api.shelf.shareRemove(m.id);
+            if (!x?.ok) { toast('error', x?.error || 'Não foi possível tirar o acesso.'); return; }
+            members = x.members || [];
+            paintPeople();
+            toast('success', `${m.name} não vê mais a sua estante.`);
+          }))))
+          : h('div.empty-line', icon('user'), 'Ninguém além de você, por enquanto. Quem colar o link no Alexandria aparece aqui.'));
+      paintPeople();
+      return h('div.col', { style: { gap: '16px' } },
+        h('p.muted', { style: { margin: 0 } }, 'Mande este link para quem você quer que veja a sua estante. A pessoa abre o Alexandria dela, vai em Minha estante › De amigos e cola o link. Ela vê todas as suas obras e as que você adicionar depois, só para ler: não muda nem apaga nada.'),
+        h('div.row.share-link', { style: { gap: '8px' } }, h('div.grow', input),
+          button('Copiar', { kind: 'primary', iconName: 'copy', onClick: async () => { if (await copyText(link)) toast('success', 'Link copiado. Agora é só mandar para o seu amigo.'); else { input.focus(); input.select(); toast('info', 'Selecione o link e copie.'); } } })),
+        people,
+        h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } },
+          busyButton('Atualizar a lista', { size: 'small', kind: 'ghost', iconName: 'refresh', busyLabel: 'Conferindo…' }, async () => {
+            const x = await api.shelf.shareMembers();
+            if (!x?.ok) { toast('error', x?.error || 'Não foi possível conferir quem entrou.'); return; }
+            members = x.members || [];
+            paintPeople();
+          }),
+          busyButton('Desativar o link', { size: 'small', kind: 'ghost danger', iconName: 'link', busyLabel: 'Desativando…', title: 'Ninguém mais entra por este link' }, async () => {
+            if (!(await confirmDialog({ title: 'Desativar o link?', message: members.length ? 'Ninguém mais entra por este link. Quem já entrou continua vendo a sua estante até você tirar o acesso de cada um. Para compartilhar de novo, o app gera outro link.' : 'Ninguém mais entra por este link. Para compartilhar de novo, o app gera outro link.', confirmLabel: 'Desativar', danger: true }))) return;
+            const x = await api.shelf.shareStop(link);
+            if (!x?.ok) { toast('error', x?.error || 'Não foi possível desativar o link.'); return; }
+            toast('success', 'Link desativado.');
+            close(null);
+          })));
+    },
+    actions: [{ label: 'Fechar', kind: 'primary', value: null }],
+  });
+}
+
+/** "Adicionar a estante de um amigo": cola o link que ele mandou. */
+async function addFriendShelf() {
+  await modal({
+    title: 'Adicionar a estante de um amigo', iconName: 'user',
+    body: (close) => {
+      const input = h('input.input', { type: 'text', placeholder: 'https://t.me/+…', spellcheck: false, autocomplete: 'off', 'aria-label': 'Link de convite' });
+      const error = h('div.small.field-error', { role: 'alert' });
+      const add = busyButton('Adicionar', { kind: 'primary', iconName: 'plus', busyLabel: 'Entrando na estante…' }, async () => {
+        const link = input.value.trim();
+        clear(error);
+        if (!link) { error.textContent = 'Cole aqui o link que o seu amigo mandou.'; input.focus(); return; }
+        const r = await api.friends.join(link);
+        if (!r?.ok) { error.textContent = r?.error || 'Não foi possível adicionar a estante.'; input.focus(); return; }
+        toast('success', r.already ? `A ${r.label.replace(/^E/, 'e')} já estava aqui.` : `${r.label} adicionada: ${plural(r.works, 'obra', 'obras')} para ler.`);
+        close(true);
+      });
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add.click(); } });
+      input.addEventListener('input', () => clear(error));
+      setTimeout(() => input.focus(), 60);
+      return h('div.col', { style: { gap: '12px' } },
+        h('p.muted', { style: { margin: 0 } }, 'Peça ao seu amigo o link que aparece em Minha estante › Minhas obras › Compartilhar, no Alexandria dele, e cole aqui. Você passa a ver as obras da estante dele, só para ler.'),
+        h('div.field', h('label', 'Link de convite'), input, error),
+        h('div.row', { style: { justifyContent: 'flex-end', gap: '8px' } }, button('Cancelar', { onClick: () => close(null) }), add));
+    },
+    actions: [],
+  });
+}
+
+async function leaveFriendShelf(s) {
+  if (!(await confirmDialog({ title: `Sair da ${s.label.replace(/^E/, 'e')}?`, message: `As ${plural(s.count, 'obra', 'obras')} dela somem do seu Alexandria, neste e nos outros aparelhos. Para ver de novo, peça o link outra vez.`, confirmLabel: 'Sair da estante', danger: true }))) return;
+  const r = await api.friends.leave(s.id);
+  if (!r?.ok) toast('error', r?.error || 'Não foi possível sair da estante.'); else toast('success', `Você saiu da ${s.label.replace(/^E/, 'e')}.`);
+}
+
+/** Minha estante › De amigos: uma seção por estante compartilhada com esta conta. */
+function friendsPanel() {
+  const st = S.friends;
+  const addButton = () => button('Adicionar a estante de um amigo', { kind: 'primary', iconName: 'plus', onClick: () => addFriendShelf() });
+  if (S.tg?.state !== 'ready' && !st.shelves.length) return emptyState('user', 'Estantes de amigos', 'Entre na conta do Telegram para ver as estantes que compartilharam com você.', button('Conta e canal', { iconName: 'settings', onClick: () => go('settings', { section: 'telegram' }) }));
+  if (st.status === 'loading' && !st.shelves.length) return h('div.empty', h('div.empty-icon', icon('loader', 'spin')), h('h2', 'Procurando as estantes de amigos…'));
+  if (!st.shelves.length) {
+    return emptyState('user', 'Estantes de amigos',
+      'Quem tem uma estante no Alexandria pode compartilhá-la com você por um link. Cole o link aqui e as obras dela aparecem para ler, junto das suas.' + (st.error ? ` (Agora não deu para conferir: ${st.error})` : ''),
+      addButton());
+  }
+  const byShelf = new Map(st.shelves.map((s) => [s.id, []]));
+  for (const w of friendWorks()) byShelf.get(w.friend.id)?.push(w);
+  return h('div.col', { style: { gap: '18px' } },
+    h('div.shelf-bar',
+      h('p.muted.grow', `${plural(st.shelves.length, 'estante compartilhada', 'estantes compartilhadas')} com você. As obras também aparecem em HQs, Livros e Revistas. Você só lê: quem cuida de cada estante é o dono dela.`),
+      h('div.row.shelf-acts',
+        busyButton('', { kind: 'ghost', iconName: 'refresh', title: 'Conferir se chegou obra nova', busyLabel: '' }, async () => { const r = await api.friends.refresh(); if (r?.error) toast('error', r.error); }),
+        addButton())),
+    st.error ? banner('warn', 'Não deu para conferir as estantes agora', `${st.error} O que aparece abaixo é o que já estava guardado.`) : null,
+    st.shelves.map((s) => {
+      const list = byShelf.get(s.id) || [];
+      return section(`${s.label} (${list.length})`,
+        s.status === 'opening' ? h('div.empty-line', icon('loader', 'spin'), 'Abrindo a estante…')
+          : s.status === 'error' ? h('div.empty-line', icon('alert'), `Esta estante não abriu: ${s.error || 'erro desconhecido'}`)
+            : list.length ? bookGrid(list)
+              : h('div.empty-line', icon('bookmark'), 'Esta estante ainda não tem obras. O que o dono adicionar aparece aqui.'),
+        busyButton('Sair', { kind: 'ghost', size: 'small', iconName: 'log-out', busyLabel: 'Saindo…', title: 'Tira esta estante do seu Alexandria' }, () => leaveFriendShelf(s)));
+    }));
+}
+
+/** O que muda o desenho das estantes de amigos. */
+const friendsShape = (st) => [st.status, st.error, (st.shelves || []).map((s) => `${s.id}:${s.label}:${s.status}:${s.error || ''}`).join(','), (st.works || []).map((w) => `${w.id}:${w.updatedAt}:${w.cover?.messageId || 0}`).join(',')].join('|');
 
 /** Atualiza só o andamento dos envios (os avisos chegam várias vezes por segundo). */
 function paintShelfJobs() {
@@ -1980,6 +2129,7 @@ async function boot() {
   [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
   if (hasShelf()) { const st = await api.shelf.state(); if (st && st.status) S.shelf = st; }
+  if (hasFriends()) { const st = await api.friends.state(); if (st && st.status) S.friends = st; }
   if (api.requests) api.requests.info().then(applyRequests);
   if (hasOffline()) { const st = await api.offline.state(); if (st?.ok) S.offline = st; }
   await refreshKindle();
@@ -2021,6 +2171,13 @@ async function boot() {
     if (S.welcomeStep || isViewerOpen()) return;
     if (same) { paintShelfJobs(); return; }
     redrawSoon();
+  });
+  if (hasFriends()) api.on('friends:state', (st) => {
+    const same = friendsShape(st) === friendsShape(S.friends);
+    S.friends = st;
+    if (same || S.welcomeStep || isViewerOpen()) return;
+    // Com uma janela aberta por cima (colando o link), a tela de baixo é redesenhada do mesmo jeito
+    if (['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
   });
   api.on('dl:item', (i) => {
     S.dl.set(i.id, i);

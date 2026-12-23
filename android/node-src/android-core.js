@@ -31,6 +31,7 @@ const { ProgressStore } = require('./progress-store');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
+const { FriendShelves } = require('./shared/friend-shelves');
 const { OfflineShelf } = require('./shared/offline');
 const { RequestsClient } = require('./shared/requests-client');
 
@@ -142,17 +143,35 @@ class AndroidCore extends EventEmitter {
     this.shelf.on('fetch', (p) => this.send('book:fetch', p));
     this.shelf.on('pages', (p) => this.send('book:pages', p));
     this.shelf.on('toast', (kind, message) => this.toast(kind, message));
+    // Estantes que amigos compartilharam com esta conta, só para ler (shared/main/friend-shelves.js)
+    this.friends = new FriendShelves({
+      dir: path.join(this.dataDir, 'estantes-de-amigos'), telegram: this.telegram, stream: this.stream, ReadingCache, cache: this.cache, pagesDir: path.join(this.dataDir, 'paginas'),
+      imageDir: path.join(this.cacheDir, 'images'), streamComics: true,
+    });
+    this.friends.on('state', (st) => this.send('friends:state', st));
+    this.friends.on('fetch', (p) => this.send('book:fetch', p));
+    this.friends.on('pages', (p) => this.send('book:pages', p));
+    this.friends.on('toast', (kind, message) => this.toast(kind, message));
     const acervoFile = this.stream.resolveFile;
     const acervoImage = this.stream.resolveImage;
-    this.stream.resolveFile = (id) => (this.shelf.ownsId(id) ? this.shelf.fileSource(id) : acervoFile(id));
-    this.stream.resolveImage = async (id) => { if (!this.shelf.ownsId(id)) return acervoImage(id); const buffer = await this.shelf.image(id); return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null; };
+    this.stream.resolveFile = (id) => (this.shelf.ownsId(id) ? this.shelf.fileSource(id) : this.friends.ownsId(id) ? this.friends.fileSource(id) : acervoFile(id));
+    this.stream.resolveImage = async (id) => {
+      const from = this.shelf.ownsId(id) ? this.shelf : this.friends.ownsId(id) ? this.friends : null;
+      if (!from) return acervoImage(id);
+      const buffer = await from.image(id);
+      return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null;
+    };
 
-    // Obras baixadas para ler sem internet (do acervo e da estante pessoal)
+    // Obras baixadas para ler sem internet (do acervo, da estante pessoal e das estantes de amigos)
     this.offline = new OfflineShelf({ dir: this.dataDir, sources: () => [
       { name: 'acervo', works: () => this.catalog.state.catalog?.works || [], cache: this.cache, ready: () => !!this.catalog.state.catalog },
       { name: 'estante', works: () => this.shelf.works(), cache: this.shelf.cache, ready: () => this.shelf.status === 'ready' },
+      ...this.friends.sources(),
     ] });
     this.offline.on('state', (st) => this.send('offline:state', st));
+    // As estantes de amigos chegam depois de o app abrir: cada uma entra como origem quando aparece
+    this.friends.on('cache', (cache) => this.offline.adopt(cache));
+    this.friends.on('left', (src) => this.offline.forget(src));
 
     // Pedidos de obras a quem administra o acervo
     this.requests = new RequestsClient({ dir: this.dataDir, telegram: this.telegram, getChannelId: () => this.settings.get('channelId'), getWorks: () => this.catalog.state.catalog?.works || [] });
@@ -164,9 +183,9 @@ class AndroidCore extends EventEmitter {
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
     this.cache.on('fetch', (p) => this.send('book:fetch', p));
     this.opener.on('pages', (p) => this.send('book:pages', p));
-    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); });
+    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); this.friends.refresh().catch(() => {}); });
     this.on('channel-changed', () => { this.opener.closeAll(); this.catalog.reset(); });
-    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); });
+    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); });
 
     this.registerHandlers();
   }
@@ -180,6 +199,7 @@ class AndroidCore extends EventEmitter {
     this.clearTemp();
     this.catalog.loadCached(); // mostra o acervo mesmo antes de conectar
     this.catalog.startPolling();
+    this.friends.start();
     this.ensureConnected().catch(() => {});
     return this.port;
   }
@@ -189,6 +209,8 @@ class AndroidCore extends EventEmitter {
     this.progress?.flush();
     this.shelf?.flush();
     this.catalog?.stop();
+    this.friends?.stop();
+    this.friends?.closeAll();
     this.opener?.closeAll();
     for (const res of this.clients) { try { res.end(); } catch { /* fechando */ } }
     try { await this.stream.stop(); } catch { /* fechando */ }
@@ -542,21 +564,28 @@ class AndroidCore extends EventEmitter {
 
     this.handle('book:open', async (workId) => {
       const mine = this.shelf.getWork(workId);
+      if (!mine && this.friends.getWork(workId)) return { ok: true, book: await this.friends.openWork(workId) };
       const w = mine || workById(workId);
       if (!w) return { ok: false, error: 'Esta obra não está mais no acervo.' };
       return { ok: true, book: await (mine ? this.shelf.openWork(w) : this.opener.open(w)) };
     });
-    this.handle('book:close', (key) => { this.opener.close(key); this.shelf.opener.close(key); return { ok: true }; });
+    this.handle('book:close', (key) => { this.opener.close(key); this.shelf.opener.close(key); this.friends.closeBook(key); return { ok: true }; });
     this.handle('book:assets', () => ({ ok: true, pdfjs: `${this.stream.base()}/s/${this.stream.token}/pdfjs/` }));
-    this.handle('book:cancel', (workId) => { this.cache.cancel(workId); this.shelf.cache.cancel(workId); return { ok: true }; });
+    this.handle('book:cancel', (workId) => { this.cache.cancel(workId); this.shelf.cache.cancel(workId); this.friends.cancel(workId); return { ok: true }; });
 
     this.handle('library:status', () => ({
       ok: true, cacheBytes: this.cache.size(), pagesBytes: this.opener.pagesSize(), limitBytes: this.settings.get('cacheLimitGb') * GB,
-      cached: [...works().filter((w) => this.cache.isCached(w)), ...this.shelf.works().filter((w) => this.shelf.isCached(w))].map((w) => w.id), downloadsDir: '',
+      cached: [...[...works().filter((w) => this.cache.isCached(w)), ...this.shelf.works().filter((w) => this.shelf.isCached(w))].map((w) => w.id), ...this.friends.cachedIds()], downloadsDir: '',
     }));
-    this.handle('library:clear', () => { this.opener.closeAll(); this.shelf.opener.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
-    this.handle('library:remove', (workId) => { const mine = this.shelf.getWork(workId); const w = mine || workById(workId); if (w) (mine ? this.shelf.cache : this.cache).remove(w); return { ok: true }; });
-    for (const [channel, fn] of Object.entries({ ...this.shelf.handlers(), ...this.offline.handlers(), ...this.requests.handlers() })) this.handle(channel, fn);
+    this.handle('library:clear', () => { this.opener.closeAll(); this.shelf.opener.closeAll(); this.friends.closeAll(); this.cache.clear(); this.opener.clearPages(); return { ok: true }; });
+    this.handle('library:remove', (workId) => {
+      const mine = this.shelf.getWork(workId);
+      if (!mine && this.friends.getWork(workId)) { this.friends.removeCached(workId); return { ok: true }; }
+      const w = mine || workById(workId);
+      if (w) (mine ? this.shelf.cache : this.cache).remove(w);
+      return { ok: true };
+    });
+    for (const [channel, fn] of Object.entries({ ...this.shelf.handlers(), ...this.friends.handlers(), ...this.offline.handlers(), ...this.requests.handlers() })) this.handle(channel, fn);
   }
 
   // ── Arquivos recebidos da tela (estante pessoal) ─────────────────────────

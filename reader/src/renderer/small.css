@@ -195,7 +195,10 @@
   /* Minha estante: as quatro listas à vista (duas por linha), sem rolar para o lado */
   .page-head .segmented { overflow: visible; flex-wrap: wrap; width: 100%; }
   .page-head .segmented button { flex: 1 1 40%; justify-content: center; }
-  .shelf-bar .btn { flex: 1 1 100%; }
+  .shelf-bar > .btn, .shelf-acts { flex: 1 1 100%; }
+  .shelf-acts .btn:not(.icon-only) { flex: 1 1 auto; justify-content: center; }
+  .share-link { flex-wrap: wrap; }
+  .share-link .btn { flex: 1 1 100%; justify-content: center; }
   .modal .body { padding: 14px; }
 
   /* Avisos e janelas */

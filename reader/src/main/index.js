@@ -11,6 +11,7 @@ const { ProgressStore } = require('./progress-store');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
+const { FriendShelves } = require('./shared/friend-shelves');
 const { RequestsClient } = require('./shared/requests-client');
 const { ShelfResearch, MODELS } = require('./shared/shelf-research');
 const { CoverPicks } = require('./shared/cover-picks');
@@ -93,12 +94,13 @@ let research; // pesquisa dos dados das obras da estante com o Claude Code
 let coverPicks; // capas que o Claude achou, guardadas na pasta do app até a pessoa escolher
 let requests; // pedidos de obras a quem administra o acervo
 let shelf; // a estante pessoal: as obras que a própria pessoa adiciona (shared/main/shelf.js)
+let friends; // as estantes que amigos compartilharam com esta conta, só para ler (shared/main/friend-shelves.js)
 
 const downloadsDir = () => core.settings.get('downloadsDir') || path.join(app.getPath('downloads'), 'Alexandria');
 const works = () => catalog?.state.catalog?.works || [];
 const workById = (id) => works().find((w) => w.id === id) || null;
 /** Obra do acervo ou da estante pessoal. */
-const anyWork = (id) => workById(id) || shelf?.getWork(id) || null;
+const anyWork = (id) => workById(id) || shelf?.getWork(id) || friends?.getWork(id) || null;
 
 function readerChecks() {
   const st = catalog.state;
@@ -178,6 +180,14 @@ app.whenReady().then(async () => {
   shelf.on('fetch', (p) => core.send('book:fetch', p));
   shelf.on('pages', (p) => core.send('book:pages', p));
   shelf.on('toast', (kind, message) => core.toast(kind, message));
+  friends = new FriendShelves({
+    dir: path.join(ud, 'estantes-de-amigos'), telegram: core.telegram, stream: core.stream, ReadingCache, cache, pagesDir: path.join(ud, 'paginas'),
+    imageDir: path.join(core.cacheDir, 'images'),
+  });
+  friends.on('state', (st) => core.send('friends:state', st));
+  friends.on('fetch', (p) => core.send('book:fetch', p));
+  friends.on('pages', (p) => core.send('book:pages', p));
+  friends.on('toast', (kind, message) => core.toast(kind, message));
   // As capas achadas ficam como vieram da internet (o leitor não tem conversor de imagens no
   // processo principal): a tela mostra e, na escolhida, faz o JPEG de envio. Elas esperam a
   // pessoa decidir, mesmo depois de fechar o app: no máximo as de 52 obras, por 30 dias; ao
@@ -189,11 +199,17 @@ app.whenReady().then(async () => {
     getSettings: () => ({ model: core.settings.get('claudeModel') || '', batch: core.settings.get('reviewBatch') || review.BATCH_DEFAULT, path: (!app.isPackaged && process.env.ALEXANDRIA_CLAUDE) || '' }), // em desenvolvimento, ALEXANDRIA_CLAUDE aponta outro executável (testes)
   });
   research.on('busy', (b) => core.send('shelf:busy', b));
-  // As capas e os arquivos da estante saem pelo mesmo servidor local, com a marca dela no número
+  // As capas e os arquivos das estantes (a pessoal e as de amigos) saem pelo mesmo servidor
+  // local, com a marca de cada uma no número
   const acervoFile = core.stream.resolveFile;
   const acervoImage = core.stream.resolveImage;
-  core.stream.resolveFile = (id) => (shelf.ownsId(id) ? shelf.fileSource(id) : acervoFile(id));
-  core.stream.resolveImage = async (id) => { if (!shelf.ownsId(id)) return acervoImage(id); const buffer = await shelf.image(id); return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null; };
+  core.stream.resolveFile = (id) => (shelf.ownsId(id) ? shelf.fileSource(id) : friends.ownsId(id) ? friends.fileSource(id) : acervoFile(id));
+  core.stream.resolveImage = async (id) => {
+    const from = shelf.ownsId(id) ? shelf : friends.ownsId(id) ? friends : null;
+    if (!from) return acervoImage(id);
+    const buffer = await from.image(id);
+    return buffer?.length ? { buffer, mimeType: 'image/jpeg' } : null;
+  };
   sender.on('item', (i) => core.send('kindle:item', i));
   sender.on('failed', (i) => core.notify('Não foi para o Kindle', `${i.title}: ${i.error}`));
 
@@ -220,9 +236,9 @@ app.whenReady().then(async () => {
     if (doneInBatch) core.notify('Downloads concluídos', `${plural(doneInBatch, 'obra baixada', 'obras baixadas')} em ${downloadsDir()}. Clique para abrir a pasta.`, () => shell.openPath(downloadsDir()));
     doneInBatch = 0;
   });
-  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); shelf.open(); });
+  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); shelf.open(); friends.refresh().catch(() => {}); });
   core.on('channel-changed', () => { opener.closeAll(); catalog.reset(); });
-  core.on('logged-out', () => { catalog.reset(); shelf.reset(); });
+  core.on('logged-out', () => { catalog.reset(); shelf.reset(); friends.reset(); });
 
   handle('catalog:get', () => {
     if (catalog.state.status === 'empty') catalog.loadCached();
@@ -236,26 +252,32 @@ app.whenReady().then(async () => {
 
   handle('book:open', async (workId) => {
     const mine = shelf.getWork(workId);
+    if (!mine && friends.getWork(workId)) return { ok: true, book: await friends.openWork(workId) };
     const w = mine || workById(workId);
     if (!w) return { ok: false, error: 'Esta obra não está mais no acervo.' };
     return { ok: true, book: await (mine ? shelf.openWork(w) : opener.open(w)) };
   });
-  handle('book:close', (key) => { opener.close(key); shelf.opener.close(key); return { ok: true }; });
+  handle('book:close', (key) => { opener.close(key); shelf.opener.close(key); friends.closeBook(key); return { ok: true }; });
   // Fontes, mapas de caracteres e decodificadores (JBIG2/JPEG 2000) do PDF.js, servidos pelo
   // servidor local: o leitor de PDF busca com fetch(), que não lê arquivos file://
   core.stream.addStatic('pdfjs', path.dirname(require.resolve('pdfjs-dist/package.json')));
   handle('book:assets', () => ({ ok: true, pdfjs: `${core.stream.base()}/s/${core.stream.token}/pdfjs/` }));
-  handle('book:cancel', (workId) => { cache.cancel(workId); shelf.cache.cancel(workId); return { ok: true }; });
+  handle('book:cancel', (workId) => { cache.cancel(workId); shelf.cache.cancel(workId); friends.cancel(workId); return { ok: true }; });
 
   handle('library:status', () => ({
     ok: true, cacheBytes: cache.size(), pagesBytes: opener.pagesSize(), limitBytes: core.settings.get('cacheLimitGb') * GB,
-    cached: [...works().filter((w) => cache.isCached(w)), ...shelf.works().filter((w) => shelf.isCached(w))].map((w) => w.id), downloadsDir: downloadsDir(),
+    cached: [...[...works().filter((w) => cache.isCached(w)), ...shelf.works().filter((w) => shelf.isCached(w))].map((w) => w.id), ...friends.cachedIds()], downloadsDir: downloadsDir(),
   }));
-  handle('library:clear', () => { opener.closeAll(); shelf.opener.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
-  handle('library:remove', (workId) => { const w = anyWork(workId); if (w) (shelf.getWork(workId) ? shelf.cache : cache).remove(w); return { ok: true }; });
+  handle('library:clear', () => { opener.closeAll(); shelf.opener.closeAll(); friends.closeAll(); cache.clear(); opener.clearPages(); return { ok: true }; });
+  handle('library:remove', (workId) => {
+    if (!shelf.getWork(workId) && friends.getWork(workId)) { friends.removeCached(workId); return { ok: true }; }
+    const w = anyWork(workId);
+    if (w) (shelf.getWork(workId) ? shelf.cache : cache).remove(w);
+    return { ok: true };
+  });
 
   // Estante pessoal: as chamadas são as mesmas do Android; só escolher os arquivos é daqui
-  for (const [channel, fn] of Object.entries({ ...shelf.handlers(), ...research.handlers(), ...requests.handlers() })) handle(channel, fn);
+  for (const [channel, fn] of Object.entries({ ...shelf.handlers(), ...friends.handlers(), ...research.handlers(), ...requests.handlers() })) handle(channel, fn);
   // Arquivos e pastas soltos na tela (os caminhos vêm do próprio sistema, pelo preload)
   handle('shelf:drop', async (paths) => ({ ok: true, ...(await shelf.offerPaths(paths)) }));
   handle('shelf:pick', async () => {
@@ -317,6 +339,7 @@ app.whenReady().then(async () => {
   win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(ZOOM[core.settings.get('textSize')] || 1));
   catalog.loadCached(); // mostra o acervo mesmo antes de conectar
   catalog.startPolling();
+  friends.start();
   core.start().catch(() => {});
 });
 
@@ -326,6 +349,8 @@ app.on('before-quit', () => {
   progress?.flush();
   shelf?.flush();
   catalog?.stop();
+  friends?.stop();
+  friends?.closeAll();
   opener?.closeAll();
   core.shutdown();
 });

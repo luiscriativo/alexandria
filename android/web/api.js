@@ -252,6 +252,18 @@ window.api = {
     retryJob: (id) => invoke('shelf:job:retry', id),
     dismissJob: (id) => invoke('shelf:job:dismiss', id),
     update: (workId, patch, opts) => invoke('shelf:update', workId, patch, opts),
+    // Compartilhar a estante inteira por um link de convite
+    share: () => invoke('shelf:share'),
+    shareMembers: () => invoke('shelf:share:members'),
+    shareRemove: (userId) => invoke('shelf:share:remove', userId),
+    shareStop: (link) => invoke('shelf:share:stop', link),
+  },
+  // Estantes que amigos compartilharam com esta conta (só para ler)
+  friends: {
+    state: () => invoke('friends:state'),
+    refresh: () => invoke('friends:refresh'),
+    join: (link) => invoke('friends:join', link),
+    leave: (id) => invoke('friends:leave', id),
   },
   // Obras baixadas para ler sem internet: ficam no aparelho até a pessoa remover
   offline: {

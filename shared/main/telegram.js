@@ -31,6 +31,28 @@ function lib() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const DIALOGS_TTL_MS = 20 * 1000; // a lista de conversas lida há pouco serve para as aberturas seguidas
+
+/**
+ * O código de um link de convite do Telegram ("https://t.me/+AbCd", "t.me/joinchat/AbCd",
+ * "tg://join?invite=AbCd"), ou '' se o texto não for um.
+ */
+function inviteHash(link) {
+  const t = String(link || '').trim();
+  const m = /(?:^|\/\/|\s)(?:t|telegram)\.(?:me|dog)\/(?:\+|joinchat\/)([\w-]{8,})/i.exec(t) || /^tg:\/\/join\?invite=([\w-]{8,})/i.exec(t) || /^\+([\w-]{8,})$/.exec(t);
+  return m ? m[1] : '';
+}
+
+/** O convite não serve (venceu, foi cancelado, a conta foi tirada do canal…): a mensagem para a pessoa. */
+function inviteError(err) {
+  const raw = rawMessage(err);
+  if (/INVITE_HASH_EXPIRED|INVITE_HASH_INVALID|INVITE_HASH_EMPTY/.test(raw)) return userError('Este link de convite não vale mais. Peça um link novo a quem compartilhou.', 'INVITE_EXPIRED');
+  if (/USER_CHANNELS_TOO_MUCH|CHANNELS_TOO_MUCH/.test(raw)) return userError('Esta conta já participa do máximo de canais que o Telegram permite. Saia de algum canal e tente de novo.', 'TOO_MANY_CHANNELS');
+  if (/INVITE_REQUEST_SENT/.test(raw)) return userError('Este convite pede a aprovação de quem compartilhou. O pedido foi enviado; tente de novo depois de aprovado.', 'INVITE_PENDING');
+  if (/CHANNEL_PRIVATE|USER_BANNED_IN_CHANNEL|CHANNEL_BANNED/.test(raw)) return userError('Quem compartilhou tirou o acesso desta conta.', 'INVITE_BLOCKED');
+  return err;
+}
+
 const abortError = () => Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
 
 function fileNameOf(doc) {
@@ -335,12 +357,25 @@ class TelegramService extends EventEmitter {
   /** Canais e grupos da conta (para escolher o canal do catálogo). */
   async listChannels() {
     const { Api } = lib();
-    const client = this._requireClient();
-    const dialogs = await client.getDialogs({ limit: 500 });
+    const dialogs = await this._dialogs({ fresh: true });
     return dialogs
       .filter((d) => d.entity instanceof Api.Channel)
       .map((d) => this._describeChannel(d.entity))
       .sort((a, b) => Number(b.isBroadcast) - Number(a.isBroadcast) || a.title.localeCompare(b.title, 'pt-BR'));
+  }
+
+  /**
+   * As conversas da conta. Abrir o acervo, a estante e as estantes de amigos em seguida usa uma
+   * leitura só (cada uma é uma ida ao Telegram, e ele limita quantas se faz).
+   */
+  async _dialogs({ fresh = false } = {}) {
+    const client = this._requireClient();
+    const root = this.parent || this;
+    const c = root.dialogCache;
+    if (!fresh && c && c.client === client && Date.now() - c.at < DIALOGS_TTL_MS) return c.list;
+    const list = client.getDialogs({ limit: 500 });
+    root.dialogCache = { client, at: Date.now(), list };
+    try { return await list; } catch (err) { if (root.dialogCache?.list === list) root.dialogCache = null; throw err; }
   }
 
   _describeChannel(ch) {
@@ -363,8 +398,9 @@ class TelegramService extends EventEmitter {
     if (this.channel && String(this.channel.id) === String(channelId)) return this.channelInfo;
     this.channel = null;
     this.messageCache.clear();
-    const dialogs = await client.getDialogs({ limit: 500 });
-    const d = dialogs.find((x) => x.entity instanceof Api.Channel && String(x.entity.id) === String(channelId));
+    const find = (dialogs) => dialogs.find((x) => x.entity instanceof Api.Channel && String(x.entity.id) === String(channelId));
+    // Não está na lista lida há pouco: pode ter entrado agora (um convite aceito), então lê de novo
+    const d = find(await this._dialogs()) || find(await this._dialogs({ fresh: true }));
     if (!d) throw userError('O canal não foi encontrado nesta conta. Confira se a conta participa do canal (e se o convite foi aceito).', 'CHANNEL_NOT_FOUND');
     this.channel = d.entity;
     this.channelClient = client;
@@ -406,7 +442,134 @@ class TelegramService extends EventEmitter {
     this.channel = ch;
     this.channelClient = client;
     this.channelInfo = this._describeChannel(ch);
+    (this.parent || this).dialogCache = null;
     return this.channelInfo;
+  }
+
+  // ── Compartilhar um canal por convite (a estante pessoal, shelf.js e friend-shelves.js) ──
+
+  /** A descrição do canal aberto. */
+  async channelAbout() {
+    const { Api } = lib();
+    const full = await this._requireClient().invoke(new Api.channels.GetFullChannel({ channel: this._requireChannel() }));
+    return String(full.fullChat?.about || '');
+  }
+
+  /** Troca a descrição do canal aberto (só quem administra). */
+  async setChannelAbout(about) {
+    const { Api } = lib();
+    try { await this._requireClient().invoke(new Api.messages.EditChatAbout({ peer: this._requireChannel(), about: String(about).slice(0, 250) })); } catch (err) {
+      if (!/CHAT_ABOUT_NOT_MODIFIED/.test(rawMessage(err))) throw err;
+    }
+  }
+
+  /**
+   * O link de convite do canal aberto, criado por este app (o mesmo de antes, enquanto valer;
+   * senão cria um). Só quem administra o canal.
+   * @param {string} label  o nome do link na lista de convites do canal (é por ele que o app o reconhece)
+   */
+  async shareLink(label = 'Alexandria') {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    const old = await client.invoke(new Api.messages.GetExportedChatInvites({ peer: channel, adminId: new Api.InputUserSelf(), limit: 50 })).catch(() => null);
+    const kept = (old?.invites || []).find((i) => i.link && !i.revoked && i.title === label && !i.expireDate && !i.usageLimit && !i.requestNeeded);
+    if (kept) return kept.link;
+    const made = await client.invoke(new Api.messages.ExportChatInvite({ peer: channel, title: label }));
+    if (!made?.link) throw userError('O Telegram não devolveu o link de convite. Tente de novo.', 'NO_INVITE');
+    return made.link;
+  }
+
+  /** Cancela um link de convite do canal aberto: ninguém mais entra por ele (quem já entrou continua). */
+  async revokeShareLink(link) {
+    const { Api } = lib();
+    try { await this._requireClient().invoke(new Api.messages.EditExportedChatInvite({ peer: this._requireChannel(), link: String(link), revoked: true })); } catch (err) {
+      if (!/INVITE_HASH_EXPIRED|INVITE_REVOKED_MISSING|CHAT_INVITE_PERMANENT/.test(rawMessage(err))) throw err;
+    }
+  }
+
+  /** Quem participa do canal aberto, fora esta conta. → [{ id, name, username }] (só quem administra vê) */
+  async channelMembers() {
+    const client = this._requireClient();
+    const users = await client.getParticipants(this._requireChannel(), { limit: 200 });
+    this.memberEntities = new Map();
+    const out = [];
+    for (const u of users || []) {
+      if (!u || u.self || u.deleted || u.bot) continue;
+      this.memberEntities.set(String(u.id), u);
+      out.push({ id: String(u.id), name: [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || 'Conta do Telegram', username: u.username || '' });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }
+
+  /** Tira uma pessoa do canal aberto; ela não volta a entrar pelo convite. */
+  async removeChannelMember(userId) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    if (!this.memberEntities?.has(String(userId))) await this.channelMembers();
+    const user = this.memberEntities.get(String(userId));
+    if (!user) return; // já não participa
+    await client.invoke(new Api.channels.EditBanned({ channel, participant: user, bannedRights: new Api.ChatBannedRights({ untilDate: 0, viewMessages: true }) }));
+    this.memberEntities.delete(String(userId));
+  }
+
+  /**
+   * O que há por trás de um link de convite, sem entrar.
+   * → { title, about, isBroadcast, joined, isCreator, id } (id só quando a conta já participa)
+   */
+  async checkInvite(link) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const hash = inviteHash(link);
+    if (!hash) throw userError('Isto não parece um link de convite do Telegram. Ele começa com https://t.me/+', 'BAD_INVITE');
+    let r;
+    try { r = await client.invoke(new Api.messages.CheckChatInvite({ hash })); } catch (err) { throw inviteError(err); }
+    if (r.chat) {
+      const ch = r.chat;
+      const joined = r instanceof Api.ChatInviteAlready && !ch.left;
+      return { title: ch.title || '', about: '', isBroadcast: ch instanceof Api.Channel && !!ch.broadcast, joined, isCreator: !!ch.creator, id: joined ? String(ch.id) : null };
+    }
+    return { title: r.title || '', about: r.about || '', isBroadcast: !!(r.channel && r.broadcast), joined: false, isCreator: false, id: null, needsApproval: !!r.requestNeeded };
+  }
+
+  /** Entra no canal do convite. → os dados do canal (como useChannel). Num "outro canal" (secondary), já o deixa aberto. */
+  async joinInvite(link) {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const hash = inviteHash(link);
+    if (!hash) throw userError('Isto não parece um link de convite do Telegram. Ele começa com https://t.me/+', 'BAD_INVITE');
+    (this.parent || this).dialogCache = null;
+    let ch = null;
+    try {
+      const r = await client.invoke(new Api.messages.ImportChatInvite({ hash }));
+      ch = (r.chats || []).find((c) => c instanceof Api.Channel) || null;
+    } catch (err) {
+      if (!/USER_ALREADY_PARTICIPANT/.test(rawMessage(err))) throw inviteError(err);
+    }
+    if (!ch) {
+      // Já participava (ou o Telegram não devolveu o canal): o próprio convite diz qual é
+      const r = await client.invoke(new Api.messages.CheckChatInvite({ hash })).catch(() => null);
+      ch = r?.chat instanceof Api.Channel ? r.chat : null;
+    }
+    if (!ch) throw userError('O Telegram não devolveu o canal do convite. Tente de novo.', 'NO_CHANNEL');
+    // Chamado num "outro canal" (secondary): ele já fica aberto, sem procurar de novo nas conversas
+    if (this.parent) { this.messageCache.clear(); this.channel = ch; this.channelClient = client; this.channelInfo = this._describeChannel(ch); }
+    return this._describeChannel(ch);
+  }
+
+  /** Sai do canal aberto (um canal em que a conta só participa). */
+  async leaveChannel() {
+    const { Api } = lib();
+    const client = this._requireClient();
+    const channel = this._requireChannel();
+    try { await client.invoke(new Api.channels.LeaveChannel({ channel })); } catch (err) {
+      if (!/USER_NOT_PARTICIPANT|CHANNEL_PRIVATE/.test(rawMessage(err))) throw err;
+    }
+    this.channel = null;
+    this.channelInfo = null;
+    this.messageCache.clear();
+    (this.parent || this).dialogCache = null;
   }
 
   async getMessage(id, { fresh = false } = {}) {
@@ -1005,4 +1168,4 @@ class TelegramService extends EventEmitter {
   }
 }
 
-module.exports = { TelegramService, CATALOG_FILENAME };
+module.exports = { TelegramService, CATALOG_FILENAME, inviteHash };
