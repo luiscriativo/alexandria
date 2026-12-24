@@ -224,7 +224,11 @@ export function countdown(until) {
 let ticking = false;
 
 export function banner(kind, title, text, ...actions) {
-  return h(`div.banner.${kind}`, icon(BANNER_ICON[kind] || 'info'), h('div.grow', title ? h('div.title', title) : null, text ? h('div.text', typeof text === 'string' ? linkify(text) : text) : null), ...actions);
+  // O mesmo aviso refeito com ele ainda na tela (a tela foi redesenhada, ou o estado chegou de
+  // novo) não repete a animação de entrada: sem isso ele piscava a cada redesenho
+  const key = `${kind}|${typeof title === 'string' ? title : ''}`;
+  const again = [...document.querySelectorAll('.banner')].some((b) => b.dataset.key === key);
+  return h(`div.banner.${kind}${again ? '.still' : ''}`, { dataset: { key } }, icon(BANNER_ICON[kind] || 'info'), h('div.grow', title ? h('div.title', title) : null, text ? h('div.text', typeof text === 'string' ? linkify(text) : text) : null), ...actions);
 }
 
 export function emptyState(iconName, title, text, ...actions) {

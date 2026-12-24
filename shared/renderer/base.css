@@ -285,6 +285,7 @@ table.data tr.selected td { background: var(--accent-soft); }
 
 /* ── Banners ────────────────────────────────────────────────────────────── */
 .banner { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface); animation: slide-down .25s var(--ease); }
+.banner.still { animation: none; }
 .banner > .icon { width: 1.3em; height: 1.3em; }
 .banner.info { border-color: color-mix(in srgb, var(--info) 45%, var(--border)); background: color-mix(in srgb, var(--info-bg) 60%, var(--surface)); } .banner.info > .icon { color: var(--info); }
 .banner.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok-bg) 60%, var(--surface)); } .banner.ok > .icon { color: var(--ok); }
@@ -397,8 +398,8 @@ table.data tr.selected td { background: var(--accent-soft); }
 .upd-title { font-size: 17px; font-weight: 600; }
 .upd-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .upd-actions .btn { margin-left: 0; }
-.version-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); display: inline-block; }
 .upd-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; line-height: 1.5; }
+.version-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); display: inline-block; }
 
 kbd { font-family: var(--font-mono); font-size: .8em; padding: .1em .45em; border-radius: 3px; border: 1px solid var(--border-strong); background: var(--surface-2); }
 

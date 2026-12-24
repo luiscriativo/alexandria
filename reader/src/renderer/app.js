@@ -2168,10 +2168,14 @@ async function boot() {
     if (before?.state !== st.state || before?.channel?.id !== st.channel?.id || before?.channelError !== st.channelError) render();
     else refreshTop();
   });
+  // O que as telas mostram do acervo. A conferência com o canal acontece a cada poucos minutos e
+  // ao voltar para o app; quando nada disso mudou, a tela não é refeita (ela piscava à toa)
+  const catShape = (c) => [c?.status, c?.error, (c?.warnings || []).length, c?.catalog?.revision, c?.catalog?.updatedAt, (c?.catalog?.works || []).length].join('|');
   api.on('catalog:state', (st) => {
     const had = !!S.cat.catalog;
+    const same = catShape(st) === catShape(S.cat);
     S.cat = st;
-    if (S.welcomeStep || isViewerOpen()) return;
+    if (same || S.welcomeStep || isViewerOpen()) return;
     if (!had || ['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
     else refreshTop();
   });

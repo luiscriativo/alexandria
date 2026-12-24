@@ -216,19 +216,32 @@ export function updateBanner() {
   const host = h('div');
   const bar = h('div.update-bar', h('div', { style: { width: '0%' } }));
   document.body.append(bar);
+  let shown = '';  // o aviso que está na tela
+  let live = null; // durante o download: troca só o que muda (os números)
   onUpdate((st) => {
     bar.style.display = st.state === 'downloading' ? '' : 'none';
     bar.firstChild.style.width = `${st.percent || 0}%`;
     const key = `${st.state}:${st.version}`;
-    if (dismissed.has(key)) { clear(host); return; }
+    if (dismissed.has(key)) { clear(host); shown = ''; live = null; return; }
+    // O estado chega de novo muitas vezes (no download, várias por segundo). Refazer o aviso a
+    // cada vez repetia a animação de entrada dele e o deixava piscando: com o mesmo aviso na
+    // tela, só os números mudam
+    const sig = [st.state, st.version, st.manual, st.mobile, st.resumed, st.error].join('|');
+    if (sig === shown) { live?.(st); return; }
+    shown = sig;
+    live = null;
     const close = button('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Fechar', onClick: () => { dismissed.add(key); clear(host); } });
     if (st.state === 'available') {
       clear(host, banner('info', `Nova versão disponível: ${st.version}`, `Você está na ${st.current}.`,
         st.notesUrl ? button('Ver novidades', { kind: 'ghost', size: 'small', onClick: () => api.openExternal(st.notesUrl) }) : null,
         button(st.manual ? 'Baixar no site' : 'Atualizar', { kind: 'primary', size: 'small', iconName: 'download', onClick: startUpdate }), close));
     } else if (st.state === 'downloading') {
-      clear(host, banner('info', st.resumed ? `Conferindo a versão ${st.version || ''}, já baixada…` : `Baixando a versão ${st.version || ''}: ${st.percent || 0}%`, st.resumed ? '' : downloadDetail(st),
-        button('Ver andamento', { size: 'small', onClick: openUpdateDialog })));
+      const title = (s2) => (s2.resumed ? `Conferindo a versão ${s2.version || ''}, já baixada…` : `Baixando a versão ${s2.version || ''}: ${s2.percent || 0}%`);
+      const el = banner('info', title(st), st.resumed ? '' : downloadDetail(st), button('Ver andamento', { size: 'small', onClick: openUpdateDialog }));
+      const titleEl = el.querySelector('.title');
+      const textEl = el.querySelector('.text');
+      live = (s2) => { titleEl.textContent = title(s2); if (textEl) textEl.textContent = downloadDetail(s2); };
+      clear(host, el);
     } else if (st.state === 'downloaded' && st.mobile) {
       clear(host, banner('ok', `Versão ${st.version} pronta para instalar`, 'O Android pede a sua confirmação.',
         busyButton('Instalar agora', { kind: 'primary', size: 'small', iconName: 'download', busyLabel: 'Abrindo…' }, installNow), close));
@@ -247,7 +260,14 @@ export function updateBanner() {
 /** Linha "App vX.Y.Z" com status e botão que muda conforme o estado. */
 export function updateSettingsRow(name) {
   const host = h('div.setting-row');
+  let shown = '';
+  let desc = null;
   onUpdate((st) => {
+    // No download só o texto muda: o botão "Ver andamento" não é refeito a cada aviso
+    const sig = [st.state, st.version, st.manual, st.mobile, st.error, st.checkedAt, st.current].join('|');
+    if (sig === shown && st.state !== 'downloading') return;
+    if (sig === shown && desc) { desc.textContent = `Baixando a versão ${st.version || ''}… ${st.percent || 0}%`; return; }
+    shown = sig;
     const when = st.checkedAt ? ` · verificado às ${new Date(st.checkedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
     const text = {
       dev: st.mobile ? 'Versão de teste: não procura atualizações.' : 'Modo de desenvolvimento — atualizações desativadas.',
@@ -267,9 +287,8 @@ export function updateSettingsRow(name) {
     else if (st.state === 'downloaded') action = busyButton('Reiniciar agora', { kind: 'primary', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow);
     else action = button(st.state === 'checking' ? 'Verificando…' : 'Verificar agora', { iconName: st.state === 'checking' ? 'loader' : 'refresh', disabled: ['checking', 'installing', 'dev'].includes(st.state), onClick: () => api.update.check() });
     if (st.state === 'checking') action.querySelector('.icon')?.classList.add('spin');
-    clear(host,
-      h('div.info', h('div.label', `${name} v${st.current || ''}`), h('div.desc', st.state === 'error' ? h('span', { style: { color: 'var(--err)' } }, text) : text)),
-      action);
+    desc = h('div.desc', st.state === 'error' ? h('span', { style: { color: 'var(--err)' } }, text) : text);
+    clear(host, h('div.info', h('div.label', `${name} v${st.current || ''}`), desc), action);
   });
   return host;
 }
