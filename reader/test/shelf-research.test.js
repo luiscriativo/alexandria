@@ -5,8 +5,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { Shelf } = require('../src/main/shared/shelf');
 const { ShelfResearch, MODELS } = require('../src/main/shared/shelf-research');
 const { FakeTelegramService } = require('../src/main/shared/fake-telegram');
@@ -32,7 +32,7 @@ function fakeClaude(dir, body) {
 }
 
 async function setup(t, claudeBody, { withCovers = false } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-claude-'));
+  const root = tmpDir('alx-estante-claude-');
   const settings = { shelfChannelId: '', model: '', batch: 2 };
   const telegram = new FakeTelegramService({ dir: path.join(root, 'conta'), getConfig: () => ({ apiId: 1, apiHash: 'x', session: 's' }), saveSession: () => {}, latencyMs: 0 });
   await telegram.connect();

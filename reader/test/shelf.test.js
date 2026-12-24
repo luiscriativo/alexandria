@@ -5,8 +5,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 const { Shelf, SHELF_TITLE } = require('../src/main/shared/shelf');
 const { FakeTelegramService } = require('../src/main/shared/fake-telegram');
 const { StreamServer } = require('../src/main/shared/stream-server');
@@ -28,7 +28,7 @@ const until = async (fn, ms = 8000) => {
 
 /** Um "aparelho": perfil próprio, mesma conta (a pasta do canal de mentira é a conta). */
 async function device(t, account, name) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `alx-estante-${name}-`));
+  const profile = tmpDir(`alx-estante-${name}-`);
   const settings = { shelfChannelId: '' };
   const telegram = new FakeTelegramService({ dir: account, getConfig: () => ({ apiId: 1, apiHash: 'x', session: 's' }), saveSession: () => {}, latencyMs: 0 });
   await telegram.connect();
@@ -62,7 +62,7 @@ async function makeComic(dir, name) {
 }
 
 test('estante pessoal: criar, adicionar, ler em outro aparelho e remover', async (t) => {
-  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-conta-'));
+  const account = tmpDir('alx-estante-conta-');
   t.after(() => fs.rmSync(account, { recursive: true, force: true, maxRetries: 5 }));
   const a = await device(t, account, 'a');
 
@@ -140,7 +140,7 @@ test('estante pessoal: criar, adicionar, ler em outro aparelho e remover', async
 });
 
 test('estante pessoal: arquivo recebido da tela (Android) é apagado depois do envio ou da desistência', async (t) => {
-  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-conta-'));
+  const account = tmpDir('alx-estante-conta-');
   t.after(() => fs.rmSync(account, { recursive: true, force: true, maxRetries: 5 }));
   const a = await device(t, account, 'c');
   await a.shelf.create();
@@ -164,7 +164,7 @@ test('estante pessoal: arquivo recebido da tela (Android) é apagado depois do e
 });
 
 test('estante pessoal: sem conta conectada fica desligada e não cria nada', async (t) => {
-  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-conta-'));
+  const account = tmpDir('alx-estante-conta-');
   t.after(() => fs.rmSync(account, { recursive: true, force: true, maxRetries: 5 }));
   const a = await device(t, account, 'd');
   await a.telegram.logout();
@@ -177,7 +177,7 @@ const jpeg = (mark) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buf
 const channelMessages = (account) => JSON.parse(fs.readFileSync(path.join(account, 'channel-2', 'messages.json'), 'utf8'));
 
 test('capa: trocar por outra imagem, trocar de novo, voltar à inicial e remover a obra', async (t) => {
-  const account = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-estante-conta-'));
+  const account = tmpDir('alx-estante-conta-');
   t.after(() => fs.rmSync(account, { recursive: true, force: true, maxRetries: 5 }));
   const a = await device(t, account, 'a');
   await a.shelf.create();

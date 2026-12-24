@@ -3,6 +3,7 @@
 'use strict';
 
 const path = require('path');
+const { tmpDir } = require('../../scripts/test-tmp');
 // As dependências são as do leitor de desktop (no APK, vão empacotadas junto do núcleo)
 process.env.NODE_PATH = path.join(__dirname, '..', '..', 'reader', 'node_modules');
 require('module').Module._initPaths();
@@ -10,7 +11,6 @@ require('module').Module._initPaths();
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const zlib = require('zlib');
 const { AndroidCore } = require('../node-src/android-core');
 
@@ -36,7 +36,7 @@ function makeChannel(dir) {
 }
 
 async function startCore(t, { demo = true, beforeStart = null } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-android-'));
+  const tmp = tmpDir('alx-android-');
   if (demo) makeChannel(tmp);
   const web = path.join(tmp, 'web');
   fs.mkdirSync(web);
