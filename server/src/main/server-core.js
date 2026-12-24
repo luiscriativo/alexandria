@@ -19,6 +19,7 @@ const { friendlyError, isCancel, userError } = require('./shared/errors');
 const { formatBytes } = require('./shared/format');
 const md = require('./shared/metadata');
 const wm = require('./shared/work-meta');
+const duplicates = require('./shared/duplicates');
 const covers = require('./shared/covers');
 const { SecretBox } = require('./secret-box');
 const { LibraryVolume } = require('./library-volume');
@@ -265,6 +266,13 @@ class ServerCore extends EventEmitter {
       let count = 0;
       for (const id of Array.isArray(ids) ? ids : []) { store.trashWork(id); this.send('work:removed', { id }); count++; }
       return { ok: true, count };
+    });
+    // Repetidas dentro do acervo: os grupos, e "são obras diferentes" (o par não é mais apontado)
+    this.handle('work:duplicates', () => ({ ok: true, groups: duplicates.repeatedGroups(store.works) }));
+    this.handle('work:distinct', (ids) => {
+      const changed = store.markDistinct(Array.isArray(ids) ? ids : []);
+      for (const w of changed) this.send('work:saved', w);
+      return { ok: true, changed: changed.length };
     });
     this.handle('work:setCover', async (id, source) => {
       if (source?.kind === 'remove') return saved(await store.setCover(id, null));

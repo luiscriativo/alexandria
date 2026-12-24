@@ -247,3 +247,82 @@ test('repetidas: ISBN de enfeite (zeros, sequência) não junta livros diferente
   // ISBN de verdade igual: é a mesma obra, mesmo com outro título no arquivo
   assert.equal(findDuplicates([novo('978-85-359-2002-4')], [book({ isbn: '9788535920024' })]).get('d1').type, 'version');
 });
+
+// ── Repetidas dentro do acervo ───────────────────────────────────────────
+
+test('acervo: obras repetidas são agrupadas pelas regras da importação, e "são obras diferentes" desfaz o grupo', () => {
+  const { repeatedGroups, distinctPatch } = require('../src/main/duplicates');
+  const book = (id, title, author, extra = {}) => ({ id, kind: 'book', format: 'epub', title, series: '', number: '', volume: null, isbn: '', authors: [author], sourceName: `${id}.epub`, fingerprint: `fp-${id}`, alternates: [], ...extra });
+  const works = [
+    book('c1', 'Coraline', 'Neil Gaiman'),
+    work({ id: 't12', fingerprint: 'fp-t12' }),
+    book('f1', 'Frankenstein', 'Mary Shelley'),
+    book('c2', 'CORALINE', 'Neil Gaiman'),
+    work({ id: 't12b', sourceName: 'Tex - 12 (scan novo).cbr', fingerprint: 'fp-t12b' }),
+    work({ id: 't13', number: '13', sourceName: 'Tex 013.cbr', fingerprint: 'fp-t13' }),
+    book('a1', 'A Sociedade do Anel', 'J. R. R. Tolkien', { series: 'O Senhor dos Anéis', number: '1' }),
+    book('a2', 'As Duas Torres', 'J. R. R. Tolkien', { series: 'O Senhor dos Anéis', number: '1' }),
+    book('a3', 'O Retorno do Rei', 'J. R. R. Tolkien', { series: 'O Senhor dos Anéis', number: '1' }),
+    book('x1', 'Um livro', 'Alguém', { fingerprint: 'igual' }),
+    book('x2', 'Outro título', 'Outra pessoa', { fingerprint: 'fp-x2', alternates: [{ format: 'pdf', fingerprint: 'igual' }] }),
+    book('i1', 'A Arte da Não Conformidade', 'Chris Guillebeau', { isbn: '978-85-359-2002-4' }),
+    book('i2', 'O poder dos inquietos', 'Chris Guillebeau', { isbn: '9788535920024' }),
+  ];
+  const groups = repeatedGroups(works);
+  assert.deepEqual(groups, [
+    { ids: ['c1', 'c2'], rules: ['book'] },
+    { ids: ['t12', 't12b'], rules: ['sn'] },
+    { ids: ['a1', 'a2', 'a3'], rules: ['sn'] },
+    { ids: ['x1', 'x2'], rules: ['print'] },
+    { ids: ['i1', 'i2'], rules: ['isbn'] },
+  ], 'na ordem do catálogo; Frankenstein e o Tex 13 não entram');
+  assert.deepEqual(repeatedGroups([]), []);
+  assert.deepEqual(repeatedGroups(null), []);
+
+  // "São obras diferentes" nos três do Senhor dos Anéis: cada um guarda os outros dois
+  const patch = distinctPatch(works, ['a1', 'a2', 'a3', 'nao-existe']);
+  assert.deepEqual([...patch], [['a1', ['a2', 'a3']], ['a2', ['a1', 'a3']], ['a3', ['a1', 'a2']]]);
+  const after = works.map((w) => (patch.has(w.id) ? { ...w, distinctFrom: patch.get(w.id) } : w));
+  assert.deepEqual(repeatedGroups(after).map((g) => g.ids), [['c1', 'c2'], ['t12', 't12b'], ['x1', 'x2'], ['i1', 'i2']]);
+  assert.equal(distinctPatch(after, ['a1', 'a2', 'a3']).size, 0, 'de novo, nada muda');
+  assert.equal(distinctPatch(after, ['a1']).size, 0, 'uma obra só não é um grupo');
+
+  // Chega uma quarta obra com a mesma série e número: é apontada com as três, que continuam separadas entre si
+  const more = [...after, book('a4', 'A Sociedade do Anel', 'J. R. R. Tolkien', { series: 'O Senhor dos Anéis', number: '1' })];
+  assert.deepEqual(repeatedGroups(more).find((g) => g.ids.includes('a4')), { ids: ['a1', 'a2', 'a3', 'a4'], rules: ['sn'] });
+  // Dizer que só duas são diferentes: o grupo de três fica com as que ainda parecem a mesma
+  const two = distinctPatch(works, ['a1', 'a2']);
+  assert.deepEqual(repeatedGroups(works.map((w) => (two.has(w.id) ? { ...w, distinctFrom: two.get(w.id) } : w))).find((g) => g.ids.includes('a3')).ids, ['a1', 'a2', 'a3'], 'a terceira ainda liga as duas');
+  // Códigos de obras que saíram do acervo não ficam guardados
+  const gone = distinctPatch([{ ...works[0], distinctFrom: ['apagada'] }, works[3]], ['c1', 'c2']);
+  assert.deepEqual(gone.get('c1'), ['c2']);
+});
+
+test('acervo: "são obras diferentes" fica guardado no catálogo e vale depois de reabrir', async () => {
+  const { repeatedGroups } = require('../src/main/duplicates');
+  const dir = tmp();
+  const ch = fakeChannel();
+  const store = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
+  await store.load();
+  const [a, b, c] = store.saveWorks([
+    { kind: 'book', format: 'epub', title: 'A Sociedade do Anel', series: 'O Senhor dos Anéis', number: '1', authors: ['J. R. R. Tolkien'] },
+    { kind: 'book', format: 'epub', title: 'As Duas Torres', series: 'O Senhor dos Anéis', number: '1', authors: ['J. R. R. Tolkien'] },
+    { kind: 'book', format: 'epub', title: 'Coraline', authors: ['Neil Gaiman'] },
+  ]);
+  assert.deepEqual(store.getWork(a.id).distinctFrom, [], 'obra nova: nada guardado');
+  assert.deepEqual(repeatedGroups(store.catalog.works).map((g) => g.ids), [[a.id, b.id]]);
+  const changed = store.markDistinct([a.id, b.id]);
+  assert.deepEqual(changed.map((w) => [w.id, w.distinctFrom]), [[a.id, [b.id]], [b.id, [a.id]]]);
+  assert.deepEqual(repeatedGroups(store.catalog.works), []);
+  assert.deepEqual(store.markDistinct([a.id, b.id]), [], 'de novo, nada muda');
+  assert.deepEqual(store.markDistinct([c.id]), []);
+  // Editar a ficha não apaga a escolha
+  store.updateWork(a.id, { year: 1954 }, { source: 'manual' });
+  assert.deepEqual(store.getWork(a.id).distinctFrom, [b.id]);
+  // Reabrindo o Admin
+  await store.flush?.();
+  const again = new CatalogStore({ dir, telegram: ch, getChannelId: () => '1', publishDelayMs: 1e6 });
+  await again.load();
+  assert.deepEqual(again.getWork(b.id).distinctFrom, [a.id]);
+  assert.deepEqual(repeatedGroups(again.catalog.works), []);
+});

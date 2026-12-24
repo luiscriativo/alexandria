@@ -200,6 +200,89 @@ function findDuplicates(drafts, works, index = null) {
   return out;
 }
 
+// ── Repetidas dentro do acervo ───────────────────────────────────────────
+//
+// A importação só compara o que está entrando. Duas obras que já estão no acervo podem virar "a
+// mesma" depois (a ficha mudou, as duas foram mantidas na importação): aqui elas são agrupadas
+// pelas mesmas regras, para você escolher qual fica ou dizer que são obras diferentes.
+// "São diferentes" fica guardado na própria obra (distinctFrom: os códigos das outras), e esse
+// par não é mais apontado.
+
+/** Por que duas obras foram agrupadas, na ordem em que aparecem na tela. */
+const GROUP_RULES = ['print', 'stem', 'isbn', 'sn', 'book'];
+
+/** As impressões digitais dos arquivos de uma obra (do canal e, no servidor, do HD). */
+const printsOf = (w) => [w.fingerprint, ...(w.alternates || []).map((a) => a.fingerprint), ...(w.local?.alternates || []).map((a) => a.fingerprint)].filter(Boolean);
+
+/**
+ * Os grupos de obras repetidas do acervo: [{ ids, rules }], na ordem do catálogo (e as obras de
+ * cada grupo também). rules: 'print' (o mesmo arquivo), 'stem' (mesmo nome de arquivo), 'isbn',
+ * 'sn' (mesma série e número) e 'book' (mesmo título e autor).
+ */
+function repeatedGroups(works) {
+  const list = works || [];
+  const parent = list.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const apartOf = list.map((w) => (w.distinctFrom?.length ? new Set(w.distinctFrom) : null));
+  const apart = (a, b) => !!(apartOf[a]?.has(list[b].id) || apartOf[b]?.has(list[a].id));
+  const rulesAt = list.map(() => null);
+  const join = (a, b, rule) => {
+    const ra = find(a); const rb = find(b);
+    if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+    for (const i of [a, b]) (rulesAt[i] || (rulesAt[i] = new Set())).add(rule);
+  };
+  const buckets = new Map(); // "regra chave" → posições das obras
+  const put = (rule, key, i) => {
+    if (!key) return;
+    const k = `${rule}\u0001${key}`;
+    const b = buckets.get(k);
+    if (!b) buckets.set(k, { rule, at: [i] }); else if (b.at[b.at.length - 1] !== i) b.at.push(i);
+  };
+  list.forEach((w, i) => {
+    for (const p of printsOf(w)) put('print', p, i);
+    const k = keysOf(w);
+    put('stem', k.stem, i); put('isbn', k.isbn, i); put('sn', k.sn, i); put('book', k.book, i);
+  });
+  for (const { rule, at } of buckets.values()) {
+    if (at.length < 2) continue;
+    // Ninguém do grupo foi separado de ninguém: basta ligar cada um ao primeiro
+    if (!at.some((i) => apartOf[i])) { for (let j = 1; j < at.length; j++) join(at[0], at[j], rule); continue; }
+    for (let a = 0; a < at.length; a++) for (let b = a + 1; b < at.length; b++) if (!apart(at[a], at[b])) join(at[a], at[b], rule);
+  }
+  const groups = new Map();
+  list.forEach((w, i) => {
+    if (!rulesAt[i]) return;
+    const r = find(i);
+    if (!groups.has(r)) groups.set(r, { ids: [], rules: new Set() });
+    const g = groups.get(r);
+    g.ids.push(w.id);
+    for (const x of rulesAt[i]) g.rules.add(x);
+  });
+  return [...groups.values()].filter((g) => g.ids.length > 1).map((g) => ({ ids: g.ids, rules: GROUP_RULES.filter((r) => g.rules.has(r)) }));
+}
+
+/** Quantos códigos uma obra guarda em distinctFrom (os mais antigos saem). */
+const DISTINCT_MAX = 64;
+
+/**
+ * "São obras diferentes": o que gravar em cada obra de `ids` para que nenhum par entre elas volte
+ * a ser apontado. Devolve Map id → distinctFrom novo, só das obras que mudam. Os códigos de obras
+ * que não existem mais saem da lista.
+ */
+function distinctPatch(works, ids) {
+  const alive = new Set((works || []).map((w) => w.id));
+  const group = [...new Set(ids || [])].filter((id) => alive.has(id));
+  const out = new Map();
+  if (group.length < 2) return out;
+  for (const w of works) {
+    if (!group.includes(w.id)) continue;
+    const before = (w.distinctFrom || []).filter((id) => alive.has(id));
+    const next = [...new Set([...before, ...group.filter((id) => id !== w.id)])].slice(-DISTINCT_MAX);
+    if (next.length !== (w.distinctFrom || []).length || next.some((id, i) => id !== w.distinctFrom[i])) out.set(w.id, next);
+  }
+  return out;
+}
+
 /** Resoluções aceitas para cada tipo (o que a interface pode mandar). */
 const RESOLUTIONS = { same: ['skip', 'new'], version: ['keep', 'replace', 'new'], format: ['alternate', 'primary', 'new'] };
 
@@ -253,4 +336,4 @@ function preferBetterFormat(drafts, dups, works, recent) {
   return changed;
 }
 
-module.exports = { realIsbn, findDuplicates, indexWorks, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat };
+module.exports = { realIsbn, findDuplicates, indexWorks, slotsOf, sameWork, classify, formatRank, RESOLUTIONS, autoPlan, preferBetterFormat, repeatedGroups, distinctPatch, GROUP_RULES };

@@ -26,6 +26,7 @@ const { workFromDraft } = require('./shared/work-meta');
 const { zipFolder } = require('./shared/zip');
 const { imagesIn } = require('./shared/importer');
 const { friendlyError, userError } = require('./shared/errors');
+const { distinctPatch } = require('./shared/duplicates');
 const { createWorkDir, isInside, relTo, pruneEmptyDirs, safeSegment, groupOf, baseNameOf, KIND_DIR } = require('./library-paths');
 
 const FICHA = 'obra.json';
@@ -516,6 +517,19 @@ class LibraryStore extends EventEmitter {
     this.data.works[this.data.works.indexOf(w)] = next;
     this._changed({ ficha: next });
     return next;
+  }
+
+  /**
+   * "São obras diferentes": estas obras deixam de ser apontadas como repetidas umas das outras
+   * (cada uma guarda os códigos das demais, no catálogo e na ficha do HD). Devolve as que mudaram.
+   */
+  markDistinct(ids) {
+    const patch = distinctPatch(this.works, ids);
+    if (!patch.size) return [];
+    this.library.assertWritable();
+    const out = [];
+    for (const [id, distinctFrom] of patch) out.push(this._put(this.getWork(id), { distinctFrom }));
+    return out;
   }
 
   /**

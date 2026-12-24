@@ -1609,6 +1609,9 @@ function registerIpc() {
     return { ok: true, ...(await picks.fromFiles([{ file: d.path, format: d.format, folder: !!d.folder }])) };
   });
   handle('work:delete', (ids, opts) => deleteWorks(Array.isArray(ids) ? ids : [ids], opts || {}));
+  // Repetidas dentro do acervo: os grupos, e "são obras diferentes" (o par não é mais apontado)
+  handle('work:duplicates', () => ({ ok: true, groups: duplicates.repeatedGroups(works()) }));
+  handle('work:distinct', (ids) => ({ ok: true, changed: store.markDistinct(Array.isArray(ids) ? ids : []).length }));
   handle('work:retry', (ids) => retryPending(ids));
   handle('work:missing', () => missingOriginals());
   handle('work:replaceFile', (id) => replaceFile(id));

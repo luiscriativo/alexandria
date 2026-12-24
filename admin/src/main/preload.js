@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld('api', {
     coverPicks: (id) => invoke('work:coverPicks', id),
     findCover: (id) => invoke('work:findCover', id),
     remove: (ids, opts) => invoke('work:delete', ids, opts),
+    duplicates: () => invoke('work:duplicates'),
+    distinct: (ids) => invoke('work:distinct', ids),
     retry: (ids) => invoke('work:retry', ids),
     missing: () => invoke('work:missing'),
     replaceFile: (id) => invoke('work:replaceFile', id),

@@ -10,6 +10,7 @@ import { formatBytes, plural } from './shared/format.js';
 import { research, researchWorkButton, reviewStrip, pickImageFile, imageChoice, pickUrl } from './claude-views.js';
 import { coverDialog } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
+import { repeatedView } from './shared/repeated-view.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
@@ -28,6 +29,8 @@ export const C = {
   query: '',
   kind: '',
   sort: 'recent',
+  dups: [],             // grupos de obras repetidas do acervo: [{ ids, rules }]
+  dupsOn: false,        // o Acervo está mostrando só as repetidas
   imp: null,            // lista da importação (estado vindo do servidor)
   progress: null,       // andamento de procurar / guardar
   impSelected: null,    // obra da importação na ficha
@@ -85,6 +88,62 @@ export async function loadCatalog() {
   const ids = new Set(C.works.map((w) => w.id));
   if (C.selected && !ids.has(C.selected)) C.selected = null;
   for (const id of [...C.checked]) if (!ids.has(id) && !remoteById(id)) C.checked.delete(id);
+  await loadDups();
+}
+
+// ── Repetidas dentro do acervo ───────────────────────────────────────────
+//
+// Os grupos vêm do servidor (as regras da importação, shared/main/duplicates.js) e são pedidos
+// de novo um instante depois de cada obra gravada ou tirada.
+
+let dupsTimer = null;
+let dupRows = 0; // quantos grupos a lista de repetidas já tinha desenhado
+const dupsSig = (groups) => (groups || []).map((g) => `${g.ids.join(',')}:${g.rules.join(',')}`).join('|');
+/** Lê os grupos de repetidas. Devolve true se mudaram. */
+async function loadDups() {
+  const r = await api.work.duplicates();
+  if (!r?.ok) return false;
+  const changed = dupsSig(r.groups) !== dupsSig(C.dups);
+  C.dups = r.groups || [];
+  return changed;
+}
+function dupsLater(onList) {
+  clearTimeout(dupsTimer);
+  dupsTimer = setTimeout(async () => { if (await loadDups()) host.repaint(onList('library') ? { keepScroll: true } : { chrome: true }); }, 800);
+}
+
+/** Os grupos de repetidas que a busca e o tipo escolhidos deixam ver. */
+function visibleDups() {
+  const ids = new Set(visibleWorks().map((w) => w.id));
+  return C.dups.filter((g) => g.ids.some((id) => ids.has(id)));
+}
+
+/** Fica esta obra; as outras do grupo vão para a lixeira da biblioteca. */
+async function keepRepeated(group, keep) {
+  const others = group.ids.filter((id) => id !== keep.id && workById(id));
+  if (!others.length) return;
+  const yes = await confirmDialog({
+    title: `Ficar só com "${displayTitle(keep)}"?`,
+    message: h('div.col', { style: { gap: '10px' } },
+      h('p.muted', `${others.length === 1 ? 'A pasta da outra obra do grupo (arquivo, capa e ficha) vai' : `As pastas das outras ${others.length} obras do grupo (arquivo, capa e ficha) vão`} para a lixeira da biblioteca, onde ${others.length === 1 ? 'fica' : 'ficam'} 30 dias antes de ${others.length === 1 ? 'ser apagada' : 'serem apagadas'}.`),
+      h('ul.notes', others.map((id) => h('li', displayTitle(workById(id)), workById(id).local?.size ? ` · ${formatBytes(workById(id).local.size)}` : '')))),
+    confirmLabel: 'Mover para a lixeira', danger: true,
+  });
+  if (!yes) return;
+  const r = await api.work.trashMany(others);
+  if (!r?.ok) toast('error', r?.error || 'Não foi possível mover para a lixeira.'); else toast('success', `${plural(r.count, 'obra movida', 'obras movidas')} para a lixeira.`);
+  for (const id of others) C.checked.delete(id);
+  await loadCatalog();
+  host.repaint({ keepScroll: true });
+}
+
+/** As obras do grupo ficam todas e não são mais apontadas como repetidas umas das outras. */
+async function distinctRepeated(group) {
+  const r = await api.work.distinct(group.ids);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível guardar a escolha.'); return; }
+  toast('success', `${plural(group.ids.length, 'obra fica', 'obras ficam')} no acervo como obras diferentes.`);
+  await loadCatalog();
+  host.repaint({ keepScroll: true });
 }
 
 export async function loadImport() {
@@ -108,12 +167,14 @@ export function wireCatalogEvents(view) {
     const isNew = !workById(w.id);
     putWork(w);
     if (onList('library')) { if (isNew) host.repaint({ list: true }); else refreshTile(w); } else host.repaint({ chrome: true });
+    dupsLater(onList);
   });
   api.on('work:removed', ({ id }) => {
     C.works = C.works.filter((w) => w.id !== id);
     C.checked.delete(id);
     if (C.selected === id) C.selected = null;
     if (onList('library')) host.repaint({ keepScroll: true });
+    dupsLater(onList);
   });
   api.on('import:state', (st) => { setImportState(st); if (onList('import')) host.repaint({ keepPanel: !!draftById(C.impSelected), keepScroll: true }); else host.repaint({ chrome: true }); });
   api.on('import:draft', (d) => {
@@ -245,8 +306,15 @@ export function libraryView() {
   const all = scopeWorks();
   const checked = [...C.checked].filter((id) => (remote ? remoteById(id) : workById(id)));
 
+  const dupsOn = C.dupsOn && !remote;
   let body;
-  if (!all.length && remote) {
+  if (dupsOn && C.works.length) {
+    body = repeatedView({
+      groups: visibleDups(), workById, coverSrc: (w) => coverUrl(w, true), fileOf: (w) => ({ size: w.local?.size || 0, name: w.local?.file || '' }), formatName: fmtName,
+      canChange: ok, selected: C.selected, intro: 'as outras vão para a lixeira da biblioteca', initial: dupRows, onGrow: (n) => { dupRows = n; },
+      onOpen: (w) => { C.selected = w.id; host.repaint({ keepScroll: true }); }, onKeep: keepRepeated, onDistinct: distinctRepeated,
+    });
+  } else if (!all.length && remote) {
     body = emptyState('send', 'Nada só no Telegram', 'Tudo o que está no canal também está no HD.');
   } else if (!C.works.length && !remote) {
     body = emptyState('library', 'O acervo está vazio',
@@ -268,6 +336,7 @@ export function libraryView() {
       button('Conferir arquivos', { size: 'small', iconName: 'stethoscope', disabled: !C.works.length, title: 'Confere se os arquivos das obras abrem e mostra os que estão com problema (download cortado, arquivo corrompido)', onClick: checkFiles }),
       busyButton('Conferir com o HD', { size: 'small', iconName: 'refresh', busyLabel: 'Conferindo…', title: 'Compara o acervo com as pastas e fichas que estão no HD', disabled: !ok }, reconcile),
       busyButton('Arrumar pastas', { size: 'small', iconName: 'folder', busyLabel: 'Conferindo…', title: 'Move para o lugar certo as pastas de obras cuja série ou título mudou', disabled: !ok || !C.works.length }, tidyFolders),
+      remote ? null : h(`button.chip${dupsOn ? '.active' : ''}`, { type: 'button', 'aria-pressed': dupsOn ? 'true' : 'false', title: 'Obras do acervo que parecem a mesma: escolha qual fica ou diga que são diferentes', onclick: () => { C.dupsOn = !C.dupsOn; host.repaint(); } }, `Repetidas · ${C.dups.length}`),
       h('span.spacer'),
       checked.length && remote ? [
         h('span.small.muted', plural(checked.length, 'marcada', 'marcadas')),

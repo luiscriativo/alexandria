@@ -86,6 +86,9 @@ const Work = z.object({
   links: z.array(z.string().url().max(500)).max(8).default([]),
   // Quando o Claude revisou a obra pelo Acervo (o Admin não pede de novo; o leitor ignora)
   claudeReview: z.object({ at: isoDate, confidence: z.enum(['alta', 'media', 'baixa']) }).nullable().default(null),
+  // "São obras diferentes": os códigos das obras que parecem repetidas desta (mesmo título e autor,
+  // mesma série e número…) e que você disse que não são. O Acervo não aponta esses pares de novo
+  distinctFrom: z.array(z.string().min(1).max(64)).max(64).default([]),
   // Origem de cada campo (só informativo)
   sources: z.record(z.string(), z.enum(META_SOURCES)).default({}),
   // Nome do arquivo original e impressão digital (o Admin usa para não enviar duas vezes)

@@ -54,6 +54,14 @@
 .dup-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); min-width: 0; }
 .dup-cover { width: 120px; align-self: center; }
 .dup-size { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 20px; letter-spacing: -.01em; }
+/* Repetidas dentro do acervo: um cartão por grupo, as obras lado a lado */
+.rep-groups { display: flex; flex-direction: column; gap: 12px; }
+.rep-head { gap: 8px; margin-bottom: 12px; }
+.rep-title { font-weight: 600; max-width: 100%; }
+.rep-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.rep-cover { padding: 0; border: 0; background: none; cursor: pointer; }
+.rep-name { min-width: 0; }
+.rep-card.sel { border-color: var(--signal); }
 .dup-vs { align-self: center; font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--text-3); }
 
 /* ── Acervo em capas ── */

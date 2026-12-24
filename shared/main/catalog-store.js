@@ -22,6 +22,7 @@ const { readJson, writeJsonAtomic } = require('./store');
 const { parseCatalog, serializeCatalog, emptyCatalog, nowIso, newId, validateWork } = require('./catalog');
 const { mergeCatalogs, contentKey } = require('./catalog-merge');
 const { catalogStats } = require('./catalog-view');
+const { distinctPatch } = require('./duplicates');
 const { friendlyError, userError, floodWaitSeconds, rawMessage } = require('./errors');
 const { plural } = require('./format');
 
@@ -344,6 +345,24 @@ class CatalogStore extends EventEmitter {
       const i = cat.works.findIndex((x) => x.id === id);
       if (i < 0) throw userError('Esta obra não existe mais.', 'NOT_FOUND');
       return cat.works.splice(i, 1)[0];
+    });
+  }
+
+  /**
+   * "São obras diferentes": estas obras deixam de ser apontadas como repetidas umas das outras
+   * (cada uma guarda os códigos das demais). Devolve as obras que mudaram.
+   */
+  markDistinct(ids) {
+    const patch = distinctPatch(this.catalog?.works || [], ids);
+    if (!patch.size) return [];
+    return this.mutate((cat) => {
+      const now = nowIso();
+      const out = [];
+      cat.works.forEach((w, i) => {
+        const next = patch.get(w.id);
+        if (next) { cat.works[i] = { ...w, distinctFrom: next, updatedAt: now }; out.push(cat.works[i]); }
+      });
+      return out;
     });
   }
 

@@ -19,6 +19,7 @@ import { settingsDownloads, secret as secretField, tester as testerRow } from '.
 import { modelSelect } from './shared/review-report.js';
 import { createResearch } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
+import { repeatedView } from './shared/repeated-view.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 
 const root = document.getElementById('app');
@@ -264,6 +265,7 @@ function visibleWorks() {
   else if (S.filters.status === 'sending') list = list.filter((w) => { const j = jobForWork(w.id); return j && isActiveJob(j); });
   else if (S.filters.status === 'problem') list = list.filter((w) => { const j = jobForWork(w.id); return !w.file && (!j || ['error', 'interrupted'].includes(j.stage)); });
   else if (S.filters.status === 'nocover') list = list.filter((w) => !w.cover);
+  else if (S.filters.status === 'dups') { const ids = new Set((S.dups || []).flatMap((g) => g.ids)); list = list.filter((w) => ids.has(w.id)); }
   return sortWorks(list, S.filters.sort || 'recent');
 }
 
@@ -335,6 +337,62 @@ function select(id) {
 }
 
 let libraryRows = 0; // quantas obras a biblioteca já tinha desenhado
+
+// ── Repetidas dentro do acervo ───────────────────────────────────────────
+//
+// Os grupos vêm do processo principal (as regras da importação, shared/main/duplicates.js) e
+// são pedidos de novo um instante depois de cada mudança do catálogo.
+
+let dupsTimer = null;
+let dupRows = 0; // quantos grupos a lista de repetidas já tinha desenhado
+const dupsSig = (groups) => (groups || []).map((g) => `${g.ids.join(',')}:${g.rules.join(',')}`).join('|');
+async function loadDups() {
+  const r = await api.work.duplicates();
+  if (!r?.ok) return;
+  const changed = dupsSig(r.groups) !== dupsSig(S.dups);
+  S.dups = r.groups;
+  if (changed && S.view.name === 'library') renderContent({ keepTop: true });
+}
+/** O catálogo mudou: os grupos são conferidos de novo, uma vez, quando as mudanças param. */
+function dupsLater() {
+  clearTimeout(dupsTimer);
+  dupsTimer = setTimeout(loadDups, 800);
+}
+
+/** Os grupos de repetidas que a busca e o tipo escolhidos deixam ver. */
+function visibleDups() {
+  const ids = new Set(visibleWorks().map((w) => w.id));
+  return (S.dups || []).filter((g) => g.ids.some((id) => ids.has(id)));
+}
+
+/** Fica esta obra; as outras do grupo saem do catálogo e do canal. */
+async function keepRepeated(group, keep) {
+  const others = group.ids.filter((id) => id !== keep.id && workById(id));
+  if (!others.length) return;
+  const ok = await confirmDialog({
+    title: `Ficar só com "${displayTitle(keep)}"?`,
+    message: h('div.col', { style: { gap: '10px' } },
+      h('p.muted', `${others.length === 1 ? 'A outra obra do grupo sai' : `As outras ${others.length} obras do grupo saem`} do catálogo, e os arquivos e as capas ${others.length === 1 ? 'dela' : 'delas'} saem do canal. Não dá para desfazer.`),
+      h('ul.notes', others.map((id) => h('li', displayTitle(workById(id)), workById(id).file?.size ? ` · ${formatBytes(workById(id).file.size)}` : '')))),
+    confirmLabel: others.length === 1 ? 'Apagar a outra' : `Apagar as outras ${others.length}`, danger: true,
+  });
+  if (!ok) return;
+  const r = await api.work.remove(others, { deleteMessages: true });
+  if (r?.error && !r.ok) { toast('error', r.error); return; }
+  for (const id of others) S.checked.delete(id);
+  if (others.includes(S.selected)) S.selected = null;
+  toast('success', `${plural(r.removed, 'obra apagada', 'obras apagadas')}${r.deleted ? ` · ${plural(r.deleted, 'mensagem saiu', 'mensagens saíram')} do canal` : ''}.`);
+  if (r.error) toast('warn', `Algumas mensagens não saíram do canal: ${r.error}`);
+  await loadDups();
+}
+
+/** As obras do grupo ficam todas e não são mais apontadas como repetidas umas das outras. */
+async function distinctRepeated(group) {
+  const r = await api.work.distinct(group.ids);
+  if (!r?.ok) { toast('error', r?.error || 'Não foi possível guardar a escolha.'); return; }
+  toast('success', `${plural(group.ids.length, 'obra fica', 'obras ficam')} no acervo como obras diferentes.`);
+  await loadDups();
+}
 let libraryDrawn = { total: -1, at: 0 }; // a lista do último desenho completo: quantas obras e quando
 
 /**
@@ -386,6 +444,8 @@ function libraryView() {
   for (const id of [...S.checked]) if (!workById(id)) S.checked.delete(id);
   const checked = [...S.checked];
   const counts = { pending: all.filter((w) => !w.file).length, sending: all.filter((w) => { const j = jobForWork(w.id); return j && isActiveJob(j); }).length, nocover: all.filter((w) => !w.cover).length };
+  const dupsOn = S.filters.status === 'dups';
+  if (S.dups === undefined) { S.dups = null; loadDups(); }
   const chip = (v, label) => h(`button.chip${(S.filters.status || '') === v ? '.active' : ''}`, { onclick: () => { S.filters.status = v; renderContent(); } }, label);
   const st = S.catStatus || {};
   const [led] = SYNC[st.state] || ['warn', ''];
@@ -394,7 +454,13 @@ function libraryView() {
   const viewToggle = h('div.segmented', [['grid', 'grid', 'Capas'], ['list', 'list', 'Lista']].map(([v, ic, title]) => h(`button${(S.filters.view || 'grid') === v ? '.active' : ''}`, { title, onclick: () => { S.filters.view = v; renderContent({ keepTop: true }); } }, icon(ic))));
   let results;
   const drawn = drawnWorks();
-  if (!list.length) results = h('div.empty-line', icon('search'), 'Nenhuma obra com esses filtros.');
+  if (dupsOn) {
+    results = repeatedView({
+      groups: visibleDups(), workById, coverSrc: (w) => imageUrl(w.cover), fileOf: (w) => w.file, formatName: (f) => FORMAT_NAME[f] || String(f || '').toUpperCase(),
+      intro: 'as outras saem do catálogo e do canal', scrollRoot: '.a-scroll', initial: dupRows, onGrow: (n) => { dupRows = n; },
+      selected: S.selected, onOpen: (w) => select(w.id), onKeep: keepRepeated, onDistinct: distinctRepeated,
+    });
+  } else if (!list.length) results = h('div.empty-line', icon('search'), 'Nenhuma obra com esses filtros.');
   else if ((S.filters.view || 'grid') === 'list') {
     const body = h('tbody');
     results = h('div.card', h('table.data.works-table.fixed',
@@ -407,9 +473,9 @@ function libraryView() {
   }
   const body = h('div.page.wide',
     h('div.row.wrap', { style: { gap: '6px' } },
-      chip('', `Todas · ${all.length}`), chip('pending', `Sem arquivo · ${counts.pending}`), chip('sending', `Enviando · ${counts.sending}`), chip('problem', 'Com problema'), chip('nocover', `Sem capa · ${counts.nocover}`),
+      chip('', `Todas · ${all.length}`), chip('pending', `Sem arquivo · ${counts.pending}`), chip('sending', `Enviando · ${counts.sending}`), chip('problem', 'Com problema'), chip('nocover', `Sem capa · ${counts.nocover}`), chip('dups', `Repetidas · ${(S.dups || []).length}`),
       button('Conferir arquivos', { size: 'small', kind: 'ghost', iconName: 'stethoscope', title: 'Confere se os arquivos das obras abrem e mostra os que estão com problema (download cortado, arquivo corrompido)', onClick: checkFiles }),
-      h('span.spacer'), h('span.small.faint.sync-label', syncText(st)), h(`span.led.sync-led.${led}`), sort, viewToggle),
+      h('span.spacer'), h('span.small.faint.sync-label', syncText(st)), h(`span.led.sync-led.${led}`), dupsOn ? null : sort, dupsOn ? null : viewToggle),
     reviewStrip(all),
     checked.length ? h('div.toolbar-row.selection',
       h('span', h('b', `${checked.length} marcada(s)`), research.selectionNote()),
@@ -925,6 +991,7 @@ async function boot() {
   });
   api.on('catalog', (c) => {
     S.catalog = c;
+    dupsLater();
     if (welcomeStep) return;
     if (['library', 'series'].includes(S.view.name)) {
       const ae = document.activeElement;

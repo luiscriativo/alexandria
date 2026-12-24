@@ -16,6 +16,7 @@ const gate = installActionGate({ confirmUnload: false, onBusy: (busy) => window.
 const GATED = {
   'work.remove': 'Apagando do catálogo e do canal',
   'work.bulk': 'Aplicando as alterações',
+  'work.distinct': 'Guardando a escolha',
   'work.retry': 'Colocando na fila de envio',
   'work.makePrimary': 'Trocando o arquivo principal',
   'work.removeAlternate': 'Tirando o formato',

@@ -331,3 +331,33 @@ test('arrumar pastas: só lista o que mudou, move a pasta inteira e acerta os no
   fs.rmSync(path.join(s.libraryDir, '.alexandria-volume'));
   assert.match((await s.core.invoke('catalog:tidy', [[]])).error, /HD da biblioteca não foi encontrado/);
 });
+
+test('repetidas do acervo: o grupo aparece quando duas fichas ficam iguais, e "são obras diferentes" fica na ficha do HD', async (t) => {
+  const s = boot();
+  t.after(() => s.core.shutdown());
+  await makeCbz(path.join(s.entrada, 'Tex 001.cbz'));
+  await makeCbz(path.join(s.entrada, 'Zagor 005.cbz'), { color: { r: 9, g: 9, b: 9 } });
+  await makeCbz(path.join(s.entrada, 'Mister No 010.cbz'), { color: { r: 1, g: 200, b: 3 } });
+  await s.core.inbox.scan();
+  await s.core.inbox.commit([]);
+  const by = (series) => s.core.store.works.find((w) => w.series === series);
+  assert.deepEqual((await s.core.invoke('work:duplicates', [])).groups, [], 'três obras diferentes');
+  // A ficha do Zagor passa a dizer "Tex nº 1": as duas viram repetidas
+  const zagor = by('Zagor').id;
+  const tex = by('Tex').id;
+  await s.core.invoke('work:update', [zagor, { series: 'Tex', number: '1' }]);
+  const groups = (await s.core.invoke('work:duplicates', [])).groups;
+  assert.deepEqual(groups.map((g) => [[...g.ids].sort(), g.rules]), [[[tex, zagor].sort(), ['sn']]]);
+  // São obras diferentes
+  const r = await s.core.invoke('work:distinct', [[tex, zagor]]);
+  assert.deepEqual([r.ok, r.changed], [true, 2]);
+  assert.deepEqual((await s.core.invoke('work:duplicates', [])).groups, []);
+  assert.deepEqual(s.core.store.getWork(tex).distinctFrom, [zagor]);
+  const ficha = JSON.parse(fs.readFileSync(path.join(s.libraryDir, s.core.store.getWork(zagor).local.dir, FICHA), 'utf8'));
+  assert.deepEqual(ficha.work.distinctFrom, [tex], 'a escolha vai para a ficha no HD');
+  assert.equal((await s.core.invoke('work:distinct', [[tex, zagor]])).changed, 0);
+  assert.equal((await s.core.invoke('work:distinct', [[tex]])).changed, 0);
+  // Editar a ficha depois não apaga a escolha
+  await s.core.invoke('work:update', [tex, { year: '1971' }]);
+  assert.deepEqual(s.core.store.getWork(tex).distinctFrom, [zagor]);
+});
