@@ -370,6 +370,29 @@ test('verificados: o que você já olhou some da busca, volta pelo filtro, e fic
   assert.deepEqual(fs.existsSync(path.join(s.root, 'tg-fontes', 'verificados')) ? fs.readdirSync(path.join(s.root, 'tg-fontes', 'verificados')) : [], []);
 });
 
+test('"já tenho" pelo tamanho exato: vale quando o nome não diz nada, aparece no resultado e em "ocultar os que já tenho"', async () => {
+  const s = await setup({ docs: 40 });
+  await s.src.refresh();
+  const asked = [];
+  const src = new TelegramSources({
+    dir: s.root, telegram: {}, getFolderId: () => 7,
+    ownedOf: (name) => (/Tex 003/.test(name) ? { id: 'nome', title: 'Tex 3' } : null),
+    // Tex 003 tem 1003 bytes e Tex 007, 1007
+    ownedBySize: (name, size) => { asked.push(size); return size === 1007 || size === 1003 ? { id: 'tamanho', title: 'Outro nome', bySize: true } : null; },
+  });
+  const all = src.search({ sort: 'name', limit: 100 }).results;
+  const of = (n) => all.find((r) => r.name.startsWith(n)).owned;
+  assert.deepEqual(of('Tex 007'), { id: 'tamanho', title: 'Outro nome', bySize: true });
+  assert.deepEqual(of('Tex 003'), { id: 'nome', title: 'Tex 3' }, 'o nome ganha: o tamanho nem é perguntado');
+  assert.equal(of('Tex 008'), null);
+  assert.ok(!asked.includes(1003));
+  const hidden = src.search({ hideOwned: true, sort: 'name', limit: 100 });
+  assert.equal(hidden.total, all.length - 2);
+  assert.ok(!hidden.results.some((r) => /^Tex 00[37]/.test(r.name)));
+  // Marcar tudo como verificado com "ocultar os que já tenho": os dois ficam de fora
+  assert.equal(src.markSeenQuery({ hideOwned: true }).changed, all.length - 2);
+});
+
 test('a busca fica guardada: marcar verificado não percorre o índice de novo, e "ocultar os que já tenho" acompanha o acervo', async () => {
   const s = await setup({ docs: 40 });
   await s.src.refresh();

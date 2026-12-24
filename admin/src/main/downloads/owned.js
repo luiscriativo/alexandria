@@ -2,12 +2,17 @@
 // nome (o arquivo ainda não existe aqui): título e autor, tolerando acento, pontuação, título
 // cortado (o BJ-Share corta em ~30 letras) e a ordem "Autor - Título" ou "Título - Autor".
 // Depois de baixado, a importação confere de novo pelo conteúdo do arquivo.
+// Quem sabe o tamanho exato do arquivo (as fontes do Telegram) confere também por ele: o nome pode
+// ser outro e o arquivo, o mesmo.
 'use strict';
 
 const { key, issueKey, parseRelease } = require('./release-title');
 
 const MIN_PREFIX = 12; // o acervo guarda o título sem o subtítulo: só vale a partir deste tamanho
 const MIN_CUT = 22; // título cortado no site (o BJ-Share corta em ~31 letras): só com bastante texto igual
+// Tamanho idêntico em bytes só vale como "o mesmo arquivo" a partir daqui: entre arquivos pequenos
+// (livros em EPUB) dois tamanhos iguais por acaso são comuns; de 5 MB para cima, raros.
+const SAME_SIZE_MIN = 5 * 1024 * 1024;
 
 /** Sobrenomes e nomes de um autor, para comparar sem depender da ordem ("Tolkien, J.R.R."). */
 const nameTokens = (s) => key(s).split(' ').filter((w) => w.length > 2);
@@ -20,8 +25,14 @@ function indexWorks(works) {
   const byWord = new Map(); // primeira palavra do título → obras
   const exact = new Map(); // título inteiro → obras com esse título, na ordem em que entraram
   const issues = new Map(); // HQs e revistas: "série número", título e nome do arquivo → obra
+  const sizes = new Map(); // tamanho em bytes (de SAME_SIZE_MIN para cima) → [{ format, entry }]
   const authors = new Set();
   let pos = 0;
+  const addSize = (size, format, entry) => {
+    if (!(size >= SAME_SIZE_MIN) || !format) return;
+    if (!sizes.has(size)) sizes.set(size, []);
+    sizes.get(size).push({ format: String(format).toLowerCase(), entry });
+  };
   const add = (k, entry) => {
     const w = k.split(' ')[0];
     if (!w) return;
@@ -41,12 +52,14 @@ function indexWorks(works) {
     if (w.series && w.title && !key(w.title).startsWith(key(w.series))) titles.add(key(`${w.series} ${w.title}`));
     for (const k of titles) if (k) add(k, entry);
     for (const a of w.authors || []) if (key(a)) authors.add(key(a));
+    addSize(w.file?.size, w.format, entry);
+    for (const a of w.alternates || []) addSize(a.size, a.format, entry);
     if (w.kind && w.kind !== 'book') {
       const names = [w.sourceName, w.file?.name, w.title, w.series && w.number ? `${w.series} ${w.number}` : '', w.series && w.number && w.title && !key(w.title).startsWith(key(w.series)) ? `${w.series} ${w.number} ${w.title}` : ''];
       for (const n of names) { const k = issueKey(n); if (k && k.split(' ').length >= 2 && !issues.has(k)) issues.set(k, entry); }
     }
   }
-  return { byWord, exact, sorted: null, authors, issues, size: (works || []).length };
+  return { byWord, exact, sorted: null, authors, issues, sizes, size: (works || []).length };
 }
 
 /** O texto é um autor do acervo? (para o palpite de quem é o autor no nome do torrent) */
@@ -146,4 +159,18 @@ const fileProbe = (name) => [issueKey(name), ...ownedKeys(parseRelease(name))];
  */
 const findOwnedFile = ([issue, ...keys], index) => findOwnedIssueKey(issue, index) || findOwnedKeys(keys, index);
 
-module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, fileProbe, findOwnedFile, knownAuthor };
+/**
+ * Nome diferente, arquivo igual: a obra do acervo que tem um arquivo deste formato com exatamente
+ * este tamanho em bytes, ou null. Só de 5 MB para cima (SAME_SIZE_MIN).
+ * @param {string} name  nome do arquivo (vale a extensão)
+ * @param {number} size  tamanho em bytes
+ */
+function findOwnedSize(name, size, index) {
+  const list = size >= SAME_SIZE_MIN ? index?.sizes?.get(size) : null;
+  if (!list) return null;
+  const ext = (/\.([a-z0-9]{2,5})$/i.exec(String(name || '')) || [])[1]?.toLowerCase();
+  const e = ext && list.find((x) => x.format === ext)?.entry;
+  return e ? { id: e.id, title: e.title, formats: e.formats, size: e.size, exact: true } : null;
+}
+
+module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, fileProbe, findOwnedFile, findOwnedSize, knownAuthor, SAME_SIZE_MIN };

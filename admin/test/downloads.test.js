@@ -421,6 +421,31 @@ test('fontes do Telegram: gibi e revista em PDF são reconhecidos pela série e 
   assert.deepEqual(fileProbe('®️ Mônica ed.14 DEZ 2026.pdf'), ['monica 14 dez 2026', 'monica ed 14 dez']);
 });
 
+test('fontes do Telegram: nome diferente, mesmo formato e mesmo tamanho byte a byte é o mesmo arquivo, só de 5 MB para cima', () => {
+  const { fileProbe, findOwnedFile, findOwnedSize, SAME_SIZE_MIN } = require('../src/main/downloads/owned');
+  assert.equal(SAME_SIZE_MIN, 5 * 1024 * 1024);
+  const idx = indexWorks([
+    { id: 'n', kind: 'comic', title: 'Ambhd Natal', series: 'Ambhd Natal', number: '1', format: 'cbz', sourceName: 'AMBHD NATAL #01.cbz', file: { name: 'Ambhd Natal nº 001.cbz', size: 886312659 } },
+    { id: 'g', kind: 'book', title: 'O gene: Uma história íntima', authors: ['Siddhartha Mukherjee'], format: 'epub', file: { size: 6000000 }, alternates: [{ format: 'pdf', size: 31000000 }] },
+    { id: 'p', kind: 'book', title: 'O Saci', authors: ['Monteiro Lobato'], format: 'epub', file: { size: 167000 } },
+    { id: 'x', kind: 'book', title: 'Sem formato', file: { size: 9000000 } },
+  ]);
+  const name = 'As Mais Belas Histórias de Natal n° 1 - Walt Disney.cbz';
+  const has = (n, size) => findOwnedSize(n, size, idx)?.id || null;
+  assert.equal(findOwnedFile(fileProbe(name), idx), null, 'pelo nome não há como saber');
+  assert.equal(has(name, 886312659), 'n');
+  assert.equal(has(name, 886312660), null, 'um byte de diferença já é outro arquivo');
+  assert.equal(has('As Mais Belas Histórias de Natal n° 1 - Walt Disney.cbr', 886312659), null, 'outro formato');
+  assert.equal(has('Mukherjee - O Gene.EPUB', 6000000), 'g', 'a extensão em maiúsculas');
+  assert.equal(has('Mukherjee - O Gene.pdf', 31000000), 'g', 'o tamanho de um formato extra da obra');
+  assert.equal(has('Distancia de Resgate - Samanta Schweblin.epub', 167000), null, 'arquivo pequeno: tamanho igual por acaso é comum');
+  assert.equal(has('Qualquer.epub', SAME_SIZE_MIN - 1), null);
+  assert.equal(has('sem extensão', 886312659), null);
+  assert.equal(has(name, 0), null);
+  assert.equal(has('Qualquer.epub', 9000000), null, 'obra sem formato guardado não entra');
+  assert.equal(findOwnedSize(name, 886312659, indexWorks([])), null);
+});
+
 // ── Destino: desktop, Zima ou os dois ────────────────────────────────────
 
 test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela metade e diz por que não deu', async () => {

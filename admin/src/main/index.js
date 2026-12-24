@@ -38,7 +38,7 @@ const dlWire = require('./downloads/wire');
 const { ZimaInbox } = require('./downloads/zima');
 const { RequestsAdmin } = require('./requests-admin');
 const { TelegramSources } = require('./tg-sources');
-const { indexWorks, fileProbe, findOwnedFile } = require('./downloads/owned');
+const { indexWorks, fileProbe, findOwnedFile, findOwnedSize } = require('./downloads/owned');
 const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
 const { thumbFor } = require('./shared/book-search');
 
@@ -140,10 +140,17 @@ function setupTgSources() {
     const has = findOwnedFile(probe(name).split('\n'), idx);
     return has ? { id: has.id, title: has.title } : null;
   };
+  // O nome é outro, mas o arquivo tem o mesmo formato e o mesmo tamanho, byte a byte, de um do acervo
+  const ownedBySize = (name, size) => {
+    idx = idx || indexWorks(works());
+    const has = findOwnedSize(name, size, idx);
+    return has ? { id: has.id, title: has.title, bySize: true } : null;
+  };
   tgSources = new TelegramSources({
     dir: userDir(), telegram: core.telegram,
     getFolderId: () => core.settings.get('tgSourceFolder'),
     ownedOf,
+    ownedBySize,
     ownedReset: () => { idx = null; },
     inUse: () => new Set([
       ...(session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : []),

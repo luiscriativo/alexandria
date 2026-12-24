@@ -345,9 +345,11 @@ const seenButton = (r, extra = {}) => button(extra.label || '', { size: 'small',
 const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['waiting', 'downloading', 'importing'].includes(d.state));
 /** Já foi baixado nesta sessão (e ainda não foi tirado da lista de downloads). */
 const doneOf = (r) => (T.st?.downloads || []).some((d) => d.ref === r.ref && d.state === 'done');
+/** Por que o arquivo aparece como "No acervo": o nome parecido ou o tamanho idêntico. */
+const ownedWhy = (o) => (o.bySize ? `Mesmo formato e mesmo tamanho, byte a byte, de "${o.title}"` : `Parece ser "${o.title}"`);
 /** A etiqueta de um arquivo: baixando, já no acervo ou já baixado. */
 const statusBadge = (r, busy) => (busy ? h('span.badge.signal', DL_STATE[busy.state])
-  : r.owned ? h('span.badge.ok', { title: `Parece ser "${r.owned.title}", que já está no acervo` }, icon('check'), 'No acervo')
+  : r.owned ? h('span.badge.ok', { title: `${ownedWhy(r.owned)}, que já está no acervo` }, icon('check'), 'No acervo')
     : doneOf(r) ? h('span.badge.ok', { title: 'Você já baixou este arquivo' }, icon('download'), 'Baixado') : null);
 
 function setChecked(r, on) {
@@ -384,7 +386,7 @@ async function openDetails(r) {
           ['Fonte', r.source],
           ['Tamanho', formatBytes(r.size)],
           ['Publicado', r.date ? `${new Date(r.date).toLocaleDateString('pt-BR')} · ${relativeTime(r.date)}` : ''],
-          ['No acervo', r.owned ? `Parece ser "${r.owned.title}"` : ''],
+          ['No acervo', r.owned ? ownedWhy(r.owned) : ''],
         ]),
         r.caption ? h('div.col', { style: { gap: '4px' } }, h('div.label', 'Legenda da mensagem'), h('div.tgs-caption', r.caption)) : null,
         status)),

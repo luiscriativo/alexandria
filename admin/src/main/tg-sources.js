@@ -52,11 +52,12 @@ class TelegramSources extends EventEmitter {
    * @param {object} o.telegram
    * @param {() => number|null} o.getFolderId   a pasta escolhida (null = nenhuma)
    * @param {(name: string) => object|null} [o.ownedOf]  a obra do acervo que este arquivo parece ser
+   * @param {(name: string, size: number) => object|null} [o.ownedBySize]  a obra do acervo que tem um arquivo deste formato e deste tamanho exato
    * @param {() => void} [o.ownedReset]         o acervo mudou: quem responde ownedOf refaz o que guardava
    * @param {(x: object) => Promise<void>} [o.onDownloaded]  { file, target, meta, entry }: entrega o arquivo baixado
    * @param {() => Set<string>} [o.inUse]       caminhos (em minúsculas) que a importação e a fila ainda usam
    */
-  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
+  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
     super();
     this.dir = path.join(dir, 'tg-fontes');
     this.indexDir = path.join(this.dir, 'indice');
@@ -75,6 +76,7 @@ class TelegramSources extends EventEmitter {
     // "Já tenho?" é perguntado para o índice inteiro (centenas de milhares de nomes): a resposta de
     // cada nome fica guardada até o acervo mudar
     this.ownedAsk = ownedOf;
+    this.ownedSizeAsk = ownedBySize;
     this.ownedReset = ownedReset;
     this.owned = new Map();     // nome do arquivo → a obra do acervo (ou null)
     this.ownedGen = 0;          // muda quando o acervo muda
@@ -472,7 +474,7 @@ class TelegramSources extends EventEmitter {
   markSeenQuery(opts = {}, on = true) {
     let changed = 0;
     for (const { s: src, e } of this._match({ ...opts, seen: on ? 'hide' : 'only' })) {
-      if (opts.hideOwned && this.ownedOf(e.n)) continue;
+      if (opts.hideOwned && this.ownedOf(e.n, e.s)) continue;
       const set = this._seen(src.key);
       if (on) set.add(e.id); else set.delete(e.id);
       changed++;
@@ -516,7 +518,7 @@ class TelegramSources extends EventEmitter {
    */
   search({ q = '', format = '', source = '', hideOwned = false, seen = 'hide', sort = 'date', offset = 0, limit = 100 } = {}) {
     const list = this._list({ q, format, source, hideOwned: !!hideOwned, seen, sort });
-    const shape = ({ s, e, ext }) => ({ ref: `${s.key}:${e.id}`, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n), seen: this._seen(s.key).has(e.id) });
+    const shape = ({ s, e, ext }) => ({ ref: `${s.key}:${e.id}`, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n, e.s), seen: this._seen(s.key).has(e.id) });
     return { ok: true, total: list.length, results: list.slice(offset, offset + limit).map(shape) };
   }
 
@@ -552,18 +554,21 @@ class TelegramSources extends EventEmitter {
     const cmp = { date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[o.sort] || null;
     if (cmp) list.sort(cmp);
     // Esconder o que já está no acervo: a conta só pode ser feita olhando cada um
-    if (o.hideOwned) list = list.filter((x) => !this.ownedOf(x.e.n));
+    if (o.hideOwned) list = list.filter((x) => !this.ownedOf(x.e.n, x.e.s));
     this.last = { key, hideOwned: o.hideOwned, seen: o.seen, list };
     return list;
   }
 
   // ── "Já tenho?" ──────────────────────────────────────────────────────────
 
-  /** A obra do acervo que este arquivo parece ser (ou null). A resposta de cada nome fica guardada. */
-  ownedOf(name) {
+  /**
+   * A obra do acervo que este arquivo parece ser (ou null): pelo nome e, se o nome não diz nada,
+   * pelo tamanho exato. A resposta de cada nome fica guardada; a do tamanho é uma consulta direta.
+   */
+  ownedOf(name, size = 0) {
     let v = this.owned.get(name);
     if (v === undefined) { v = this.ownedAsk(name) || null; this.owned.set(name, v); }
-    return v;
+    return v || (size ? this.ownedSizeAsk(name, size) || null : null);
   }
 
   /** O acervo mudou: o que era "já tenho" pode não ser mais, e o contrário. */
