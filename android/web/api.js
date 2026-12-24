@@ -47,7 +47,9 @@ function startEvents() {
 }
 startEvents();
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) invoke('app:resume'); });
+// Voltou para a frente: reconecta e confere as novidades. Saiu da frente: grava logo no Telegram
+// onde a pessoa parou (o sistema pode fechar o app guardado a qualquer momento)
+document.addEventListener('visibilitychange', () => { invoke(document.hidden ? 'progress:sync' : 'app:resume'); });
 // A internet voltou: a parte principal reconecta ao Telegram na hora, sem esperar a próxima
 // tentativa. O aviso vem do próprio WebView ("online") e do app (MainActivity chama
 // window.alexandriaOnline quando o Android informa uma rede nova); os dois juntos não atrapalham.
@@ -217,6 +219,8 @@ window.api = {
     all: () => invoke('progress:all'),
     update: (workId, pos) => invoke('progress:update', workId, pos),
     finished: (workId, done) => invoke('progress:finished', workId, done),
+    sync: () => invoke('progress:sync'),
+    syncState: () => invoke('progress:syncState'),
   },
   book: {
     open: (workId) => invoke('book:open', workId),

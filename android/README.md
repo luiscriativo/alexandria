@@ -16,7 +16,7 @@ O app conecta **direto ao Telegram**, com a conta de quem lê, e busca as obras 
 - O código das URLs muda a cada abertura e só o app conhece. A chave que cifra a sessão do Telegram fica no Keystore do Android (`SecretKey.kt`).
 - As HQs e os e-books abertos ficam guardados no aparelho (com limite, em **Configurações › Armazenamento**) e abrem sem internet; os PDFs abrem por trechos, direto do canal.
 - **Minhas obras** (em Minha estante): a pessoa adiciona as próprias HQs e livros, que vão para um canal privado só dela e aparecem também no computador (`shared/main/shelf.js`, o mesmo do leitor de desktop). No Android o arquivo escolhido é copiado para o app (`files/data/estante/recebidos`) enquanto é enviado, e apagado em seguida.
-- O progresso de leitura fica só no aparelho.
+- O progresso de leitura fica no aparelho e segue para os outros aparelhos da mesma conta (o computador, outro celular): o app o guarda num canal privado só da pessoa, "Alexandria · Leitura", criado por ele (`shared/main/progress-sync.js`, o mesmo do leitor de desktop). Grava ao fechar a obra, ao sair do app e, lendo, no máximo a cada dois minutos; confere o que veio dos outros ao abrir e ao voltar para o app. Sem internet, fica no aparelho e segue quando a conexão voltar.
 - Não há atualização automática: para atualizar, instala-se o APK novo por cima (a conta, o progresso e as cópias de leitura continuam).
 
 O que existe no computador e **não** existe no Android: baixar obras para uma pasta, enviar ao Kindle e a atualização automática.

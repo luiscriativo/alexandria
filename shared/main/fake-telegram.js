@@ -12,8 +12,11 @@ const { inviteHash } = require('./telegram');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
-/** O segundo canal de mentira (a estante pessoal): só existe depois de criado. */
-const SECOND_ID = '2002';
+/**
+ * Os outros canais de mentira desta conta, cada um numa pasta; só existem depois de criados:
+ * channel-2 é a estante pessoal e channel-3 guarda o progresso de leitura.
+ */
+const OWN_CHANNELS = { 'channel-2': '2002', 'channel-3': '2003' };
 
 class FakeTelegramService extends EventEmitter {
   constructor({ dir, getConfig, saveSession, latencyMs = 60 }) {
@@ -85,8 +88,8 @@ class FakeTelegramService extends EventEmitter {
       ['Cinema Clássico (público)', true, false, false], ['Avisos do Condomínio', true, false, false], ['Backup de Fotos', true, true, true],
       ['Igreja Matriz', true, false, false], ['Turma 1985', false, false, true], ['Ofertas de Viagem', true, false, false],
     ].map(([title, isBroadcast, isAdmin, canPost], i) => ({ id: String(3000 + i), title, isBroadcast, isCreator: isAdmin && title !== 'Cursos', isAdmin, canPost, isPrivate: !/público/.test(title) }));
-    const second = readJson(path.join(this.root, 'channel-2', 'info.json'), null);
-    return [DEMO_CHANNEL, ...(second ? [second] : []), ...this._friends().filter((f) => f.joined && !this._friendChannel(f).gone).map((f) => this._friendInfo(f)), ...others];
+    const own = Object.keys(OWN_CHANNELS).map((folder) => readJson(path.join(this.root, folder, 'info.json'), null)).filter(Boolean);
+    return [DEMO_CHANNEL, ...own, ...this._friends().filter((f) => f.joined && !this._friendChannel(f).gone).map((f) => this._friendInfo(f)), ...others];
   }
 
   // ── Estantes de amigos: canais de outra conta em que esta entrou por convite ──
@@ -107,13 +110,16 @@ class FakeTelegramService extends EventEmitter {
     const live = f.dir ? readJson(path.join(f.dir, 'info.json'), null) : null;
     return { dir, about: live ? live.about || '' : f.about || '', gone: !!f.dir && (!live || (live.banned || []).includes(String(this.status.user?.id || ''))) };
   }
-  _ownInfoFile() { return path.join(this.root, 'channel-2', 'info.json'); }
+  _ownDir() { return path.join(this.root, this.own || 'channel-2'); }
+  _ownInfoFile() { return path.join(this._ownDir(), 'info.json'); }
 
-  /** Outro canal com a mesma conta (ver TelegramService.secondary): fica em <pasta>/channel-2. */
-  secondary() {
+  /** Outro canal com a mesma conta (ver TelegramService.secondary): fica em <pasta>/<folder>. */
+  secondary(folder = 'channel-2') {
+    if (!OWN_CHANNELS[folder]) throw new Error(`Canal de mentira desconhecido: ${folder}`);
     const view = Object.create(this);
     view.parent = this;
-    view.dir = path.join(this.root, 'channel-2');
+    view.own = folder;
+    view.dir = path.join(this.root, folder);
     view.info = null;
     view.channel = null;
     view.channelInfo = null;
@@ -123,9 +129,10 @@ class FakeTelegramService extends EventEmitter {
   async createChannel(title) {
     if (this.status.state !== 'ready') throw userError('O app não está conectado ao Telegram.', 'NOT_CONNECTED');
     await sleep(200);
-    const dir = this.parent ? this.dir : path.join(this.root, 'channel-2');
+    const dir = this._ownDir();
     fs.mkdirSync(path.join(dir, 'media'), { recursive: true });
-    const info = { id: SECOND_ID, title: String(title), isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
+    if (this.parent) this.dir = dir;
+    const info = { id: OWN_CHANNELS[this.own || 'channel-2'], title: String(title), isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
     writeJsonAtomic(path.join(dir, 'info.json'), info);
     if (this.parent) { this.info = info; this.channel = { id: info.id }; this.channelInfo = info; }
     return info;
@@ -135,7 +142,7 @@ class FakeTelegramService extends EventEmitter {
     if (this.parent) {
       const own = readJson(this._ownInfoFile(), null);
       const friend = own && String(id) === own.id ? null : this._friends().find((f) => String(f.id) === String(id) && f.joined);
-      if (friend && !this._friendChannel(friend).gone) { this.dir = this._friendChannel(friend).dir; this.info = this._friendInfo(friend); this.friend = friend; } else { this.dir = path.join(this.root, 'channel-2'); this.info = own; this.friend = null; }
+      if (friend && !this._friendChannel(friend).gone) { this.dir = this._friendChannel(friend).dir; this.info = this._friendInfo(friend); this.friend = friend; } else { this.dir = this._ownDir(); this.info = own; this.friend = null; }
     }
     if (!this.info || String(id) !== this.info.id) throw userError('O canal não foi encontrado nesta conta.', 'CHANNEL_NOT_FOUND');
     this.channel = { id: String(id) };
@@ -300,7 +307,15 @@ class FakeTelegramService extends EventEmitter {
     await sleep(250);
     const m = this._index().find((x) => x.type === 'catalog');
     if (!m) return null;
-    return { data: fs.readFileSync(path.join(this.dir, m.file)), messageId: m.id, editDate: m.editDate || m.date };
+    return { data: fs.readFileSync(path.join(this.dir, m.file)), messageId: m.id, editDate: m.editDate || m.date, stamp: this._docStampOf(m) };
+  }
+
+  /** A marca do arquivo da mensagem (ver TelegramService): a data mais o número da gravação. */
+  _docStampOf(m) { return `${m.editDate || m.date}:${m.rev || 0}`; }
+
+  async docStamp(messageId) {
+    const m = this._index().find((x) => x.id === Number(messageId) && x.type === 'catalog');
+    return m ? this._docStampOf(m) : null;
   }
 
   async catalogStamp(messageId) {
@@ -317,8 +332,10 @@ class FakeTelegramService extends EventEmitter {
     if (!m) { m = { id: this._nextId(list), type: 'catalog', file: 'catalog.json.gz', date: now }; list.push(m); }
     m.caption = caption;
     m.editDate = now;
+    m.rev = (m.rev || 0) + 1;
     fs.writeFileSync(path.join(this.dir, m.file), data);
     this._save(list);
+    this.lastDocStamp = this._docStampOf(m);
     return m.id;
   }
 

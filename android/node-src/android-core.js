@@ -28,6 +28,7 @@ const { catalogStats } = require('./shared/catalog-view');
 const { SecretBox } = require('./secret-box');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
+const { ProgressSync } = require('./shared/progress-sync');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
@@ -125,6 +126,10 @@ class AndroidCore extends EventEmitter {
     const getChannelId = () => this.settings.get('channelId');
     this.catalog = new CatalogManager({ dir: this.dataDir, telegram: this.telegram, getChannelId });
     this.progress = new ProgressStore(this.dataDir);
+    // O progresso de leitura nos outros aparelhos da mesma conta (shared/main/progress-sync.js)
+    this.progressSync = new ProgressSync({ dir: this.dataDir, store: this.progress, telegram: this.telegram });
+    this.progressSync.on('progress', (all) => this.send('progress:changed', all));
+    this.progressSync.on('state', (st) => this.send('progress:sync', st));
     this.cache = new ReadingCache({ dir: path.join(this.dataDir, 'obras'), telegram: this.telegram, getChannelId, getLimitBytes: () => this.settings.get('cacheLimitGb') * GB });
     // No celular, HQ em CBZ abre por streaming (só as páginas pedidas vêm do canal); o que a pessoa
     // quiser ter sem internet ela baixa (offline)
@@ -183,9 +188,9 @@ class AndroidCore extends EventEmitter {
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
     this.cache.on('fetch', (p) => this.send('book:fetch', p));
     this.opener.on('pages', (p) => this.send('book:pages', p));
-    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); this.friends.refresh().catch(() => {}); });
+    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); this.friends.refresh().catch(() => {}); this.progressSync.sync(); this.progressSync.start(); });
     this.on('channel-changed', () => { this.opener.closeAll(); this.catalog.reset(); });
-    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); });
+    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); this.progressSync.reset(); });
 
     this.registerHandlers();
   }
@@ -207,6 +212,8 @@ class AndroidCore extends EventEmitter {
   async shutdown() {
     clearTimeout(this.reconnectTimer);
     this.progress?.flush();
+    this.progressSync?.stop();
+    this.progressSync?.flush();
     this.shelf?.flush();
     this.catalog?.stop();
     this.friends?.stop();
@@ -248,7 +255,7 @@ class AndroidCore extends EventEmitter {
    */
   wake() {
     if (this.telegram.status.state !== 'ready' || (this.settings.get('channelId') && !this.telegram.channel)) this.ensureConnected().catch(() => {});
-    else this.catalog.refresh();
+    else { this.catalog.refresh(); this.progressSync.check(); }
   }
 
   async openChannel(channelId) {
@@ -560,7 +567,8 @@ class AndroidCore extends EventEmitter {
 
     this.handle('progress:all', () => this.progress.all());
     this.handle('progress:update', (workId, pos) => this.progress.update(workId, pos));
-    this.handle('progress:finished', (workId, finished) => this.progress.setFinished(workId, finished));
+    this.handle('progress:finished', (workId, finished) => { const r = this.progress.setFinished(workId, finished); this.progressSync.flushSoon(); return r; });
+    for (const [channel, fn] of Object.entries(this.progressSync.handlers())) this.handle(channel, fn);
 
     this.handle('book:open', async (workId) => {
       const mine = this.shelf.getWork(workId);

@@ -196,6 +196,9 @@ export function installPasswordPrompt() {
  */
 // O nome do canal da estante pessoal (o mesmo de shared/main/shelf.js)
 const SHELF_TITLE = 'Alexandria · Minha estante';
+// O canal em que o app guarda o progresso de leitura da pessoa (shared/main/progress-sync.js):
+// também é cuidado só pelo app e nunca é um acervo, nem para quem lê nem para o Admin
+const PROGRESS_TITLE = 'Alexandria · Leitura';
 
 export function channelPicker({ selectedId, requireAdmin = false, onSelected, autofocus = true }) {
   const list = h('div.channel-list', [1, 2, 3].map(() => h('div.skeleton', { style: { height: '62px' } })));
@@ -214,10 +217,11 @@ export function channelPicker({ selectedId, requireAdmin = false, onSelected, au
   /** Os canais que entram na lista (ver o comentário acima). */
   function candidates() {
     const isSel = (c) => String(c.id) === selected;
-    const own = channels.filter((c) => c.isBroadcast && c.isCreator);
+    const usable = channels.filter((c) => c.title !== PROGRESS_TITLE);
+    const own = usable.filter((c) => c.isBroadcast && c.isCreator);
     let base = own;
-    if (requireAdmin) { if (!own.length) base = channels.filter((c) => c.isBroadcast && c.canPost); }
-    else base = channels.filter((c) => c.isBroadcast && (c.isCreator || c.isPrivate) && c.title !== SHELF_TITLE);
+    if (requireAdmin) { if (!own.length) base = usable.filter((c) => c.isBroadcast && c.canPost); }
+    else base = usable.filter((c) => c.isBroadcast && (c.isCreator || c.isPrivate) && c.title !== SHELF_TITLE);
     const cur = channels.find(isSel);
     return cur && !base.includes(cur) ? [cur, ...base] : base;
   }

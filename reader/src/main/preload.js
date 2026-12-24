@@ -8,6 +8,7 @@ const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',
   'book:fetch', 'book:pages', 'dl:item', 'dl:reset', 'dl:summary', 'kindle:item', 'shelf:state', 'shelf:receiving', 'shelf:busy', 'friends:state', 'requests:state', 'requests:arrived', 'requests:removed',
+  'progress:changed', 'progress:sync',
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -45,6 +46,9 @@ contextBridge.exposeInMainWorld('api', {
     all: () => invoke('progress:all'),
     update: (workId, pos) => invoke('progress:update', workId, pos),
     finished: (workId, done) => invoke('progress:finished', workId, done),
+    // Os outros aparelhos da mesma conta: gravar logo o que falta e como está a conferência
+    sync: () => invoke('progress:sync'),
+    syncState: () => invoke('progress:syncState'),
   },
   book: {
     open: (workId) => invoke('book:open', workId),

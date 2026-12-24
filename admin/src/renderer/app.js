@@ -615,7 +615,7 @@ async function removeWorks(ids) {
   const ok = await confirmDialog({
     title: list.length === 1 ? `Apagar "${displayTitle(list[0])}"?` : `Apagar ${list.length} obras?`,
     message: h('div.col', { style: { gap: '10px' } },
-      h('p.muted', 'Sai do catálogo e deixa de aparecer no Alexandria. O progresso de leitura de quem leu fica só no computador de cada um.'),
+      h('p.muted', 'Sai do catálogo e deixa de aparecer no Alexandria. O progresso de leitura de quem leu fica com cada pessoa, nos aparelhos dela.'),
       h('label.row', { style: { gap: '8px', cursor: 'pointer' } }, del, 'Apagar também os arquivos e as capas do canal')),
     confirmLabel: 'Apagar', danger: true,
   });

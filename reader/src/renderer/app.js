@@ -30,6 +30,7 @@ const S = {
   dlSummary: { active: 0, errors: 0, overall: null },
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
+  progressSync: { status: 'off', error: null, at: null }, // o progresso de leitura nos outros aparelhos da conta
   shelf: { status: 'off', error: null, works: [], jobs: [] },
   friends: { status: 'off', error: null, shelves: [], works: [] }, // estantes que amigos compartilharam com esta conta
   requests: { enabled: false, to: '', list: [] }, // pedidos de obras a quem cuida do acervo
@@ -59,6 +60,21 @@ const device = () => (onMobile() ? 'aparelho' : 'computador');
  * mesma conta. No servidor não existe (lá quem cadastra é o Gerenciar).
  */
 const hasShelf = () => !!api.shelf && !onServer();
+/**
+ * O progresso de leitura vale nos outros aparelhos da mesma conta (computador e Android): o app
+ * o guarda num canal privado só da pessoa (shared/main/progress-sync.js). No servidor não existe
+ * (lá o progresso já fica no servidor).
+ */
+const hasProgressSync = () => !!api.progress.syncState && !onServer();
+/** Como está a conferência do progresso com os outros aparelhos, em palavras. */
+function progressSyncText() {
+  const st = S.progressSync || {};
+  if (st.status === 'ok') return 'Em dia com os seus outros aparelhos.';
+  if (st.status === 'syncing') return 'Conferindo com os seus outros aparelhos…';
+  if (st.status === 'error') return `Ainda não consegui guardar no Telegram: tento de novo sozinho. Enquanto isso, fica neste ${device()}.`;
+  if (st.status === 'off') return `Sem conexão com o Telegram: o que você ler fica neste ${device()} e segue para os outros quando a conexão voltar.`;
+  return '';
+}
 const shelfWorks = () => (hasShelf() ? S.shelf.works || [] : []);
 /** Soltar arquivos na tela só existe no desktop (o caminho do arquivo vem do sistema). */
 const canDropOnShelf = () => hasShelf() && !!api.filePath && !!api.shelf.drop;
@@ -135,7 +151,8 @@ async function read(work) {
   await openViewer(work, {
     api, S, imageUrl,
     onProgress: (p) => { S.progress[work.id] = p; },
-    onClose: () => { renderContent({ keepTop: true }); refreshCached(); },
+    // Fechou a obra: onde parou segue logo para os outros aparelhos da conta
+    onClose: () => { renderContent({ keepTop: true }); refreshCached(); if (hasProgressSync()) api.progress.sync(); },
     onNext: (w) => read(w),
     nextInSeries: (w) => seriesNeighbor(works(), w, 1),
     download: onMobile() ? null : (w) => download([w]),
@@ -2004,7 +2021,11 @@ function settingsStorage() {
       setting('Limite das cópias de leitura', 'HQs e e-books abertos ficam guardados para abrir rápido. PDFs abrem por trechos, sem cópia.', segmentedSetting('cacheLimitGb', [[2, '2 GB'], [4, '4 GB'], [8, '8 GB'], [16, '16 GB'], [32, '32 GB']])),
       setting('Apagar cópias de leitura', 'Libera espaço. As obras continuam no canal.', busyButton('Limpar', { iconName: 'trash', size: 'small' }, async () => { await api.library.clear(); await refreshCached(); renderContent({ keepTop: true }); toast('success', 'Cópias apagadas.'); })),
       setting('Capas', 'Guardadas para o acervo abrir rápido (até 300 MB, limpo sozinho).', busyButton('Limpar capas', { iconName: 'trash', size: 'small' }, async () => { await api.cache.clear(); toast('success', 'Capas apagadas.'); })),
-      setting('Progresso de leitura', `Onde você parou e o que já leu ficam só neste ${device()}.`, h('span.faint.mono', plural(Object.keys(S.progress).length, 'obra', 'obras')))));
+      setting('Progresso de leitura',
+        hasProgressSync()
+          ? h('span', 'Onde você parou e o que já leu aparecem em todos os aparelhos em que você entrar com esta conta. ', h('span.progress-sync-text', { title: S.progressSync?.error || '' }, progressSyncText()))
+          : `Onde você parou e o que já leu ficam só neste ${device()}.`,
+        h('span.faint.mono', plural(Object.keys(S.progress).length, 'obra', 'obras')))));
 }
 
 function settingsAbout() {
@@ -2036,7 +2057,7 @@ function diagView() {
         ['Acervo', 'Catálogo de obras', 'archive', ['Acervo']],
         onMobile() ? ['Este aparelho', 'Cópias de leitura', 'hard-drive', ['Este aparelho', 'Outros']] : ['Este computador', 'Cópias e downloads', 'hard-drive', ['Este computador', 'Outros']],
       ],
-      howItWorks: 'As obras ficam num <b>canal privado do Telegram</b>. O Alexandria entra com uma conta que participa do canal e lê o catálogo publicado pelo Alexandria Admin. Ao abrir um <b>PDF</b>, busca no Telegram só os trechos das páginas que aparecem; <b>HQs</b> (CBZ/CBR) e <b>e-books</b> (EPUB/MOBI) são baixados inteiros para uma pasta do app e reaproveitados nas próximas vezes. ' + (onMobile() ? 'O progresso de leitura fica só neste aparelho.' : '"Baixar" salva uma cópia na pasta que você escolher. O progresso de leitura fica só neste computador.'),
+      howItWorks: 'As obras ficam num <b>canal privado do Telegram</b>. O Alexandria entra com uma conta que participa do canal e lê o catálogo publicado pelo Alexandria Admin. Ao abrir um <b>PDF</b>, busca no Telegram só os trechos das páginas que aparecem; <b>HQs</b> (CBZ/CBR) e <b>e-books</b> (EPUB/MOBI) são baixados inteiros para uma pasta do app e reaproveitados nas próximas vezes. ' + (onMobile() ? '' : '"Baixar" salva uma cópia na pasta que você escolher. ') + (hasProgressSync() ? `O progresso de leitura fica neste ${device()} e num <b>canal privado só seu</b> no Telegram, para você continuar de onde parou em outro aparelho com a mesma conta.` : `O progresso de leitura fica só neste ${device()}.`),
     }));
 }
 
@@ -2154,6 +2175,20 @@ async function boot() {
     else refreshTop();
   });
   api.on('catalog:updated', () => toast('info', 'Chegaram novidades no acervo.'));
+  if (hasProgressSync()) {
+    const st = await api.progress.syncState();
+    if (st?.status) S.progressSync = st;
+    // Outro aparelho da conta leu algo: as telas passam a mostrar de onde continuar
+    api.on('progress:changed', (all) => {
+      S.progress = all || {};
+      if (S.welcomeStep || isViewerOpen()) return;
+      if (['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
+    });
+    api.on('progress:sync', (st2) => {
+      S.progressSync = st2;
+      for (const el of document.querySelectorAll('.progress-sync-text')) { el.textContent = progressSyncText(); el.title = st2.error || ''; }
+    });
+  }
   if (api.requests) {
     api.on('requests:state', applyRequests);
     api.on('requests:removed', (list) => { for (const r of (list || []).slice(0, 3)) toast('info', `O pedido de "${r.title}" foi retirado por quem cuida do acervo.`, { timeout: 9000 }); });

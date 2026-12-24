@@ -228,7 +228,8 @@ A atualização não deixa nada sobrando no computador: o instalador baixado é 
 - **Credenciais e sessão do Telegram:** criptografadas pelo sistema (`safeStorage`) na pasta do app.
 - **Obras da estante pessoal:** num segundo canal privado, criado pelo app na conta de quem lê ("Alexandria · Minha estante"), com um catálogo próprio no mesmo formato. Remover uma obra apaga o arquivo e a capa desse canal; o arquivo original no aparelho nunca é tocado.
 - **Estante compartilhada:** o convite é um link de convite do próprio canal da estante. Quem entra por ele vira participante do canal (lê, não publica) e o app dele reconhece a estante pelo nome do canal; o nome de quem compartilha fica na descrição do canal. Tirar o acesso remove a pessoa do canal.
-- **Progresso de leitura e cópias para ler:** só no computador de quem lê (HQs e e-books abertos ficam numa pasta do app, com limite de tamanho; PDFs abrem por trechos, sem cópia).
+- **Progresso de leitura:** no aparelho de quem lê e num terceiro canal privado, criado pelo app na conta dela ("Alexandria · Leitura"), com um arquivo só. É por ele que a pessoa para no celular e continua no computador (e o contrário): cada aparelho junta o que tem com o que está lá e, obra por obra, vale a leitura mais recente. Ninguém além da própria conta vê esse canal.
+- **Cópias para ler:** só no aparelho de quem lê (HQs e e-books abertos ficam numa pasta do app, com limite de tamanho; PDFs abrem por trechos, sem cópia).
 - **Google Books e Open Library:** recebem só o título, o autor ou o ISBN da obra que você buscar.
 - **Claude Code:** recebe os nomes dos arquivos e os dados já encontrados. Nenhum arquivo sai do computador para o Claude.
 - Os arquivos originais **nunca são alterados**.

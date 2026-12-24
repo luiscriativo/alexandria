@@ -355,9 +355,9 @@ class TelegramService extends EventEmitter {
   // ── Canal ────────────────────────────────────────────────────────────────
 
   /** Canais e grupos da conta (para escolher o canal do catálogo). */
-  async listChannels() {
+  async listChannels({ fresh = true } = {}) {
     const { Api } = lib();
-    const dialogs = await this._dialogs({ fresh: true });
+    const dialogs = await this._dialogs({ fresh });
     return dialogs
       .filter((d) => d.entity instanceof Api.Channel)
       .map((d) => this._describeChannel(d.entity))
@@ -419,6 +419,7 @@ class TelegramService extends EventEmitter {
    * Outro canal com a mesma conexão e a mesma conta (ex.: a estante pessoal de quem lê, ao lado
    * do canal do acervo). Devolve um serviço igual a este, que só não divide o canal aberto e
    * as mensagens guardadas; login, conexão e limites continuam sendo os deste.
+   * (O Telegram de mentira recebe aqui o nome da pasta do canal; este não precisa de nada.)
    */
   secondary() {
     const view = Object.create(this);
@@ -729,8 +730,29 @@ class TelegramService extends EventEmitter {
 
   // ── Catálogo ─────────────────────────────────────────────────────────────
 
+  /**
+   * O arquivo que este canal guarda. Num canal aberto com secondary() pode ser outro que não o
+   * catálogo (docName): o progresso de leitura (progress-sync.js) é lido e gravado do mesmo jeito.
+   */
+  _docName() { return this.docName || CATALOG_FILENAME; }
+
   _isCatalogMessage(msg) {
-    return !!msg?.media?.document && fileNameOf(msg.media.document) === CATALOG_FILENAME;
+    return !!msg?.media?.document && fileNameOf(msg.media.document) === this._docName();
+  }
+
+  /**
+   * A marca do arquivo que está na mensagem: a data da edição mais o número do arquivo, que o
+   * Telegram troca a cada gravação. Só a data não basta para quem grava com frequência (o
+   * progresso de leitura): ela tem precisão de segundos, e duas gravações no mesmo segundo
+   * pareceriam uma só.
+   */
+  _docStampOf(msg) {
+    return this._isCatalogMessage(msg) ? `${msg.editDate || msg.date}:${msg.media.document.id}` : null;
+  }
+
+  /** A marca do arquivo da mensagem agora (para saber se outro aparelho gravou, sem baixar). */
+  async docStamp(messageId) {
+    return this._docStampOf(await this.getMessage(messageId, { fresh: true }));
   }
 
   /** Acha a mensagem do catálogo: primeiro a fixada; se não for ela, procura nos documentos do canal. */
@@ -761,7 +783,7 @@ class TelegramService extends EventEmitter {
     if (!msg) return null;
     this.messageCache.set(msg.id, { msg, at: Date.now() });
     const buf = await client.downloadMedia(msg, {});
-    return { data: Buffer.from(buf), messageId: msg.id, editDate: msg.editDate || msg.date };
+    return { data: Buffer.from(buf), messageId: msg.id, editDate: msg.editDate || msg.date, stamp: this._docStampOf(msg) };
   }
 
   /** Data de edição da mensagem do catálogo (para o Player saber se mudou, sem baixar). */
@@ -782,10 +804,12 @@ class TelegramService extends EventEmitter {
     const client = this._requireClient();
     const channel = this._requireChannel();
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-    const file = () => new CustomFile(CATALOG_FILENAME, buf.length, '', buf);
+    const file = () => new CustomFile(this._docName(), buf.length, '', buf);
+    this.lastDocStamp = null; // a marca do que acabou de ser gravado (null: o Telegram não a devolveu)
     if (previousMessageId) {
       try {
-        await client.editMessage(channel, { message: Number(previousMessageId), text: caption, file: file(), forceDocument: true });
+        const edited = await client.editMessage(channel, { message: Number(previousMessageId), text: caption, file: file(), forceDocument: true });
+        this.lastDocStamp = this._docStampOf(edited);
         this.messageCache.delete(Number(previousMessageId));
         return Number(previousMessageId);
       } catch (err) {
@@ -794,6 +818,7 @@ class TelegramService extends EventEmitter {
       }
     }
     const msg = await client.sendFile(channel, { file: file(), caption, forceDocument: true, silent: true });
+    this.lastDocStamp = this._docStampOf(msg);
     await this._pinQuietly(msg.id);
     if (previousMessageId && Number(previousMessageId) !== msg.id) await this.deleteMessages([Number(previousMessageId)]).catch(() => {});
     return msg.id;
