@@ -1,4 +1,42 @@
-# ✨ Alexandria 0.9.0 — Compartilhar a estante com um amigo, Fontes do Telegram sem travar
+# ✨ Alexandria 0.10.0 — Continue no computador o que começou no celular, e o Android se atualiza sozinho
+
+### 🔄 Parou num aparelho, continua no outro (Alexandria e Android)
+- **O que você leu no celular aparece no computador, e o contrário.** Onde você parou em cada obra e o que já terminou passam a valer em todos os aparelhos em que você entrar com a mesma conta do Telegram.
+- **Não precisa ligar nem configurar nada.** O app guarda o progresso num canal privado só seu, "Alexandria · Leitura", que ele mesmo cria. Ninguém mais vê esse canal.
+- **Quem já vinha lendo não perde nada**: ao abrir esta versão, o que estava em cada aparelho sobe sozinho. Se você leu a mesma obra nos dois, vale a leitura mais recente.
+- **"Marcar como não lida" também vale nos outros aparelhos.**
+- Sem internet, o progresso fica no aparelho e segue quando a conexão voltar. Em Configurações › Armazenamento, "Progresso de leitura" diz como está.
+
+### 📲 O Android se atualiza por ele mesmo
+- **Chega de procurar a APK nova.** O app avisa quando sai versão, baixa mostrando o andamento (dá para cancelar ou continuar lendo) e abre a tela de instalação do Android: é só tocar em "Atualizar". A conta, o que você leu e as obras baixadas continuam.
+- **Na primeira vez** o Android pede que você permita ao Alexandria instalar as atualizações dele. A janela explica em três passos e continua sozinha depois.
+- **"Mais tarde"** guarda a versão já baixada: ela não é baixada de novo.
+- O Android pode mostrar uma tela do Google Play Protect antes de instalar ("Verificação do app recomendada"). É a mesma de quem instala a APK à mão.
+- **Só desta vez ainda é à mão:** instale esta APK por cima da que você tem. Da próxima versão em diante, o aviso aparece dentro do app.
+
+### 📖 Ler no celular e no tablet (Android e Ler do servidor)
+- **O menu volta ao tocar na tela na rolagem contínua.** As barras sumiam e não havia como trazê-las de volta.
+- **A página em que você parou abre logo.** Ao continuar uma HQ na rolagem contínua, o app buscava todas as páginas anteriores antes e a tela ficava preta. Enquanto uma página não chega, aparece "Carregando a página…".
+- **Todos os botões do leitor cabem na tela do celular**: o zoom e as miniaturas ficavam escondidos à direita.
+- **Dois toques para aproximar** não fazem mais as barras aparecerem e sumirem.
+- Em HQs, Livros e Revistas, os filtros mostram que há mais para o lado ("Autor", "Década", "Situação").
+- No livro, o painel de texto e fundo não começa mais atrás da barra de cima, e "Largura" só aparece onde faz diferença.
+
+### 🧘 Nada piscando (todos os apps)
+- **Os avisos e as telas não piscam mais quando algo atualiza, baixa ou é enviado.** O aviso de download troca só os números, e o menu lateral do Admin só muda quando há o que mudar.
+
+### 🗂️ Acervo (Admin e Gerenciar do Zima)
+- **Filtro "Repetidas"**: junta em grupos as obras que parecem a mesma (mesmo arquivo, ISBN, série e número, ou título e autor). Em cada grupo você fica com uma ou diz que são obras diferentes.
+- **O tamanho do arquivo aparece nos cartões**, ao lado do formato.
+
+### ✈️ Fontes do Telegram (Admin)
+- **Gibi e revista em PDF aparecem como "No acervo"**, e um arquivo de nome estranho é reconhecido pelo tamanho idêntico ao de uma obra que você já tem.
+- **O Admin não fecha mais sozinho** ao limpar a pasta dos arquivos baixados das Fontes.
+
+### 🗂️ Servidor
+- Recebe o filtro "Repetidas", o tamanho nos cartões e as melhorias do leitor em **Ler**. O progresso de leitura do servidor continua como era: fica nele e vale em qualquer navegador.
+
+## Na 0.9.0 — Compartilhar a estante com um amigo, Fontes do Telegram sem travar
 
 ### 🤝 Compartilhar a estante (Alexandria e Android)
 - **A sua estante para um amigo, por um link.** Em Minha estante › Minhas obras, o botão "Compartilhar" gera um link de convite. É só copiar e mandar para quem você quiser.
