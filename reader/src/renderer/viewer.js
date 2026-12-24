@@ -373,9 +373,16 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     const size = cssSize(i, perRow);
     if (src.kind === 'image') {
       const img = h('img.v-img', { src: src.url(i), alt: `Página ${i + 1}`, draggable: false, decoding: 'async' });
-      if (cfg.mode !== 'scroll' || i - pos < 4) img.loading = 'eager'; else img.loading = 'lazy';
+      // Na rolagem, só as páginas vizinhas da atual são pedidas já; as outras, quando chegam perto
+      // da tela. (Pedir todas as anteriores fazia a página em que a pessoa parou esperar por elas:
+      // no celular, com a obra vindo aos poucos do canal, a tela ficava preta por muito tempo.)
+      if (cfg.mode !== 'scroll' || Math.abs(i - pos) < 4) img.loading = 'eager'; else img.loading = 'lazy';
+      // Enquanto a página não chega, o lugar dela diz o que está acontecendo
+      wrap.classList.add('loading');
+      wrap.dataset.msg = `Carregando a página ${i + 1}…`;
       const apply = () => { const s = cssSize(i, perRow); img.style.width = `${s.width}px`; img.style.height = `${s.height}px`; };
       img.addEventListener('load', () => {
+        wrap.classList.remove('loading');
         const a = img.naturalWidth / img.naturalHeight;
         const was = src.aspect(i);
         src.setAspect(i, a);
@@ -383,7 +390,7 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
         // Página larga descoberta agora: refaz os pares da página dupla
         if (cfg.mode === 'double' && (!was || (was > 1.05) !== (a > 1.05)) && Math.abs(i - pos) < 3) draw();
       });
-      img.addEventListener('error', () => { wrap.classList.add('failed'); wrap.dataset.msg = extracted < count ? 'Página ainda não preparada' : 'Esta página não pôde ser lida'; });
+      img.addEventListener('error', () => { wrap.classList.remove('loading'); wrap.classList.add('failed'); wrap.dataset.msg = extracted < count ? 'Página ainda não preparada' : 'Esta página não pôde ser lida'; });
       wrap.style.minWidth = `${Math.min(size.width, stage.clientWidth)}px`;
       wrap.style.minHeight = cfg.mode === 'scroll' ? `${size.height}px` : '';
       img.style.width = `${size.width}px`;
@@ -465,7 +472,8 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
       if (bestR > 0 && best !== pos) { pos = best; updateLabels(); paintThumbs(); }
     }, { root: stage, threshold: [0, 0.25, 0.5, 0.75, 1] });
     wraps.forEach((w) => scrollIO.observe(w));
-    requestAnimationFrame(() => { wraps[pos]?.scrollIntoView({ block: 'start' }); updateLabels(); });
+    // Na primeira página a rolagem fica no começo: o espaço de cima deixa a página abaixo da barra
+    requestAnimationFrame(() => { if (pos > 0) wraps[pos]?.scrollIntoView({ block: 'start' }); updateLabels(); });
   }
 
   /** Já pede as próximas páginas (aparecem na hora ao virar). */
@@ -837,7 +845,7 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
   stage.addEventListener('touchcancel', touchEnd, { signal: ac.signal });
 
   let resizeT = null;
-  const ro = new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (cfg.mode === 'scroll') { const keep = pos; draw(); stage.querySelector(`[data-page="${keep}"]`)?.scrollIntoView({ block: 'start' }); } else draw(); }, 140); });
+  const ro = new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (cfg.mode === 'scroll') { const keep = pos; draw(); if (keep > 0) stage.querySelector(`[data-page="${keep}"]`)?.scrollIntoView({ block: 'start' }); } else draw(); }, 140); });
 
   // Primeiro desenho quando a moldura já estiver na tela (precisa do tamanho)
   const origMount = shell.mount;

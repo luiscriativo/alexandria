@@ -86,6 +86,9 @@ html.viewer-open #app { visibility: hidden; }
 .v-stage[data-fit="width"] .v-spread, .v-stage[data-fit="height"] .v-spread { padding: 0; }
 .v-page-wrap { position: relative; display: flex; justify-content: center; }
 .v-page-wrap.failed::after { content: attr(data-msg); position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--font-mono); font-size: 12px; color: #A8A08A; background: repeating-linear-gradient(135deg, #1A1915 0 8px, #22201B 8px 9px); min-height: 200px; min-width: 200px; }
+/* A página ainda não chegou: o aviso só aparece se demorar (sem piscar quando ela vem na hora) */
+.v-page-wrap.loading::after { content: attr(data-msg); position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--font-mono); font-size: 12px; color: #A8A08A; pointer-events: none; animation: v-wait .2s .6s both; }
+@keyframes v-wait { from { opacity: 0; } to { opacity: 1; } }
 .v-img, .v-canvas { display: block; user-select: none; -webkit-user-drag: none; background: #1A1915; }
 .v-column { margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 56px 0 60px; }
 .v-stage[data-mode="scroll"] { display: block; }

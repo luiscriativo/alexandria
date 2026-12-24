@@ -211,13 +211,17 @@
   .v-top { height: auto; min-height: 52px; flex-wrap: wrap; padding: 6px 8px; gap: 4px 8px; }
   .v-top .spacer { display: none; }
   .v-center { order: 3; }
-  .v-tools { order: 4; flex: 1 1 100%; overflow-x: auto; padding-bottom: 2px; }
+  /* Os botões que não cabem numa linha descem para a de baixo (antes rolavam para o lado sem
+     nada que avisasse, e o zoom e as miniaturas ficavam fora da tela) */
+  .v-tools { order: 4; flex: 1 1 100%; flex-wrap: wrap; row-gap: 6px; padding-bottom: 2px; }
   .v-tools > * { flex: none; }
+  /* O painel do livro (sumário, texto e fundo) começa abaixo da barra de cima, que aqui é mais alta */
+  .v-side { padding-top: 100px; }
   .v-bottom { width: calc(100% - 16px); bottom: 10px; height: 52px; gap: 6px; padding: 0 6px; }
   .v-page { min-width: 62px; font-size: 11px; }
   .v-thumbs { width: calc(100% - 16px); bottom: 70px; height: 118px; }
   .v-thumb { width: 66px; height: 94px; }
-  .v-column { padding: 104px 0 72px; }
+  .v-column { padding: 140px 0 72px; }
   .load-title { font-size: 22px; }
   .end-card { padding: 0 20px; }
 }
