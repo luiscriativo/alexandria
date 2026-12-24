@@ -29,6 +29,7 @@ const { SecretBox } = require('./secret-box');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ProgressSync } = require('./shared/progress-sync');
+const { ApkUpdater } = require('./apk-updater');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
@@ -64,6 +65,7 @@ class AndroidCore extends EventEmitter {
    * @param {number} [o.port]       porta das telas (0 = qualquer uma livre)
    * @param {string} [o.token]      código das chamadas (sem ele, um novo é criado)
    * @param {string} [o.demoDir]    canal de mentira, para desenvolver e testar
+   * @param {string} [o.updateFeed] servidor local no lugar do GitHub, para testar a atualização
    */
   constructor(o) {
     super();
@@ -192,6 +194,16 @@ class AndroidCore extends EventEmitter {
     this.on('channel-changed', () => { this.opener.closeAll(); this.catalog.reset(); });
     this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); this.progressSync.reset(); });
 
+    // Atualização pelo próprio app (apk-updater.js). Na demonstração e no APK de teste não há o
+    // que procurar no GitHub, a não ser com um servidor local fazendo o papel dele (testes)
+    this.updater = new ApkUpdater({
+      version: this.version, dir: path.join(this.dataDir, 'atualizacao'), feed: this.o.updateFeed || null,
+      enabled: !!this.o.updateFeed || (!this.demoDir && !/-teste$/.test(String(this.version))),
+    });
+    this.updater.on('status', (st) => this.send('update', st));
+    this.updater.on('up-to-date', (st) => this.toast('success', `Você está na versão mais recente (v${st.current}).`));
+    this.updater.on('failed', (st) => this.toast('error', st.error));
+
     this.registerHandlers();
   }
 
@@ -205,12 +217,14 @@ class AndroidCore extends EventEmitter {
     this.catalog.loadCached(); // mostra o acervo mesmo antes de conectar
     this.catalog.startPolling();
     this.friends.start();
+    this.updater.start();
     this.ensureConnected().catch(() => {});
     return this.port;
   }
 
   async shutdown() {
     clearTimeout(this.reconnectTimer);
+    this.updater?.stop();
     this.progress?.flush();
     this.progressSync?.stop();
     this.progressSync?.flush();
@@ -551,6 +565,13 @@ class AndroidCore extends EventEmitter {
       this.emit('channel-ready', info);
       return { ok: true, channel: info };
     });
+
+    this.handle('update:status', () => this.updater.status);
+    this.handle('update:check', () => this.updater.check(true));
+    this.handle('update:download', () => { this.updater.download(); return this.updater.status; }); // o andamento segue pelos avisos
+    this.handle('update:cancel', () => this.updater.cancel());
+    this.handle('update:permission', (needed) => this.updater.setNeedsPermission(needed));
+    this.handle('update:installFailed', (why) => this.updater.installFailed(String(why || '')));
 
     this.handle('setup:importData', (text) => this.importSetup(text));
     this.handle('diag:run', () => this.diagnostics());

@@ -9,6 +9,7 @@
 //   --data=<pasta>    dados do app            --port=<n>       porta do servidor local
 //   --token=<código>  código das chamadas     --version=<v>    versão do app
 //   --device=<nome>   "tablet · Samsung…"     --demo=<pasta>   canal de mentira (só no APK de teste)
+//   --update-feed=<endereço>  servidor local no lugar do GitHub, para testar a atualização (idem)
 // A chave dos segredos chega na variável ALEXANDRIA_KEY (hex), guardada no Keystore do Android.
 //
 // No computador (para desenvolver e testar as telas no navegador), o mesmo arquivo roda com o
@@ -73,6 +74,7 @@ const core = new AndroidCore({
   key: /^[0-9a-f]{64}$/i.test(keyHex) ? Buffer.from(keyHex, 'hex') : null,
   keySecure,
   demoDir: arg('demo') ? path.resolve(arg('demo')) : null,
+  updateFeed: arg('update-feed'),
 });
 
 core.init();

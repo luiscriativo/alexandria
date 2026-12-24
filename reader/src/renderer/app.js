@@ -1871,7 +1871,8 @@ function settingsGeneral() {
       themeSwatch('system', 'Automático', 'Segue o sistema')),
     h('div.ledger',
       setting('Tamanho das letras da interface', 'Não muda o texto dentro dos livros (esse fica no leitor, com A− e A+).', segmentedSetting('textSize', [['normal', 'Normal'], ['large', 'Grande'], ['xlarge', 'Muito grande']])),
-      offDesktop() ? null : updateSettingsRow('Alexandria')));
+      // No servidor quem atualiza é a imagem do Zima; no computador e no Android, o próprio app
+      onServer() ? null : updateSettingsRow('Alexandria')));
 }
 
 function readCard(ic, title, desc, opts) {

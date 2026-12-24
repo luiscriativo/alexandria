@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A única pasta que o app entrega a outro app: a da versão nova baixada (files/data/atualizacao),
+     para a tela de instalação do Android ler o arquivo (android/node-src/apk-updater.js). -->
+<paths>
+    <files-path name="atualizacao" path="data/atualizacao/" />
+</paths>

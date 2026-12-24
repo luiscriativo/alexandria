@@ -398,6 +398,7 @@ table.data tr.selected td { background: var(--accent-soft); }
 .upd-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .upd-actions .btn { margin-left: 0; }
 .version-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); display: inline-block; }
+.upd-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; line-height: 1.5; }
 
 kbd { font-family: var(--font-mono); font-size: .8em; padding: .1em .45em; border-radius: 3px; border: 1px solid var(--border-strong); background: var(--surface-2); }
 

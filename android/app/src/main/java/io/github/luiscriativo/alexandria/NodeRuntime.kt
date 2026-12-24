@@ -45,7 +45,7 @@ object NodeRuntime {
 
     /** Sobe o Node (se ainda não subiu). Pode ser chamado de novo sem efeito. */
     @Synchronized
-    fun start(context: Context, demoDir: String? = null) {
+    fun start(context: Context, demoDir: String? = null, updateFeed: String? = null) {
         if (started) return
         started = true
         val app = context.applicationContext
@@ -66,6 +66,8 @@ object NodeRuntime {
             "--device=${deviceName(app)}",
         )
         if (BuildConfig.DEBUG && !demoDir.isNullOrBlank()) args += "--demo=$demoDir"
+        // Só no APK de teste: um servidor local no lugar do GitHub, para testar a atualização
+        if (BuildConfig.DEBUG && !updateFeed.isNullOrBlank()) args += "--update-feed=$updateFeed"
         Thread({
             try {
                 val code = startNodeWithArguments(args.toTypedArray())

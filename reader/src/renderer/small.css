@@ -205,6 +205,14 @@
   .modal, .modal.wide { width: calc(100vw - 24px); max-height: calc(100vh - 32px); }
   .modal footer { flex-wrap: wrap; }
   .modal footer .btn { flex: 1 1 auto; }
+  /* Avisos: o texto fica com a linha inteira e os botões descem para a de baixo (ao lado deles,
+     o texto se espremia numa coluna de uma palavra por linha) */
+  .banner { flex-wrap: wrap; }
+  .banner > .grow { flex: 1 1 calc(100% - 34px); }
+  /* Janela de atualização: os botões dividem a largura e o principal fica com uma linha só dele */
+  .upd-actions .spacer { display: none; }
+  .upd-actions .btn { flex: 1 1 auto; }
+  .upd-actions .btn.primary { flex: 1 1 100%; }
   .empty { padding: 40px 12px; }
 
   /* Leitor: título numa linha, ferramentas na de baixo (rolam para o lado) */

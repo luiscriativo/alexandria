@@ -2,12 +2,15 @@ package io.github.luiscriativo.alexandria
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -30,10 +33,13 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 /**
  * Tela do app: as telas do Alexandria (as mesmas do computador) num WebView, servidas pelo Node
@@ -180,8 +186,9 @@ class MainActivity : ComponentActivity() {
         spinner.visibility = View.VISIBLE
         retry.visibility = View.GONE
         Thread {
-            // Só no APK de teste: "--es demo <pasta>" abre com o canal de demonstração
-            NodeRuntime.start(this, intent?.getStringExtra("demo"))
+            // Só no APK de teste: "--es demo <pasta>" abre com o canal de demonstração e
+            // "--es updateFeed <endereço>" põe um servidor local no lugar do GitHub (atualização)
+            NodeRuntime.start(this, intent?.getStringExtra("demo"), intent?.getStringExtra("updateFeed"))
             val ok = NodeRuntime.waitReady()
             runOnUiThread {
                 if (ok) web.loadUrl(NodeRuntime.appUrl)
@@ -272,6 +279,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Atualização pelo próprio app: confere a versão nova que a parte principal baixou
+     * (files/data/atualizacao, android/node-src/apk-updater.js) e chama a tela de instalação do
+     * Android, onde a pessoa confirma. Devolve "" ou o motivo de não ter chamado.
+     *
+     * O caminho do arquivo não vem das telas: é sempre o dessa pasta. E o arquivo só segue se for
+     * este mesmo app (o mesmo nome de pacote), mais novo e com a mesma assinatura; o Android
+     * confere a assinatura de novo ao instalar.
+     */
+    private fun installUpdate(): String {
+        val apk = File(filesDir, "data/atualizacao").listFiles { f -> f.isFile && f.name.endsWith(".apk") }?.maxByOrNull { it.lastModified() } ?: return "missing"
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0
+        val theirs = try { packageManager.getPackageArchiveInfo(apk.absolutePath, flags) } catch (_: Exception) { null } ?: return "invalid"
+        if (theirs.packageName != packageName) return "other-app"
+        val mine = packageManager.getPackageInfo(packageName, flags)
+        if (PackageInfoCompat.getLongVersionCode(theirs) <= PackageInfoCompat.getLongVersionCode(mine)) return "not-newer"
+        if (Build.VERSION.SDK_INT >= 28) {
+            // Em alguns aparelhos o sistema não informa a assinatura de um arquivo ainda não instalado:
+            // aí a conferência fica só com o Android, na hora de instalar
+            val a = theirs.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+            val b = mine.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+            if (!a.isNullOrEmpty() && !b.isNullOrEmpty() && a.intersect(b).isEmpty()) return "signature"
+        }
+        val uri = try { FileProvider.getUriForFile(this, "$packageName.atualizacao", apk) } catch (_: Exception) { return "failed" }
+        val install = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runOnUiThread {
+            try { startActivity(install) } catch (_: Exception) {
+                Toast.makeText(this, "Este aparelho não abriu a tela de instalação.", Toast.LENGTH_LONG).show()
+            }
+        }
+        return ""
+    }
+
     /** O que as telas (android/web/api.js) podem pedir ao Android. */
     inner class Bridge {
         /** "light" ou "dark": o tema que as telas estão usando (pode ser diferente do sistema). */
@@ -288,6 +328,25 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun setTextZoom(percent: Int) {
             runOnUiThread { web.settings.textZoom = percent.coerceIn(80, 160) }
         }
+
+        /** O Android já deixa este app instalar as atualizações dele? ("Instalar apps desconhecidos") */
+        @JavascriptInterface fun canInstall(): Boolean = try { packageManager.canRequestPackageInstalls() } catch (_: Exception) { false }
+
+        /** Abre a tela do Android em que a pessoa dá essa permissão ao Alexandria. */
+        @JavascriptInterface fun allowInstall() {
+            runOnUiThread {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) } catch (_: Exception) {
+                        Toast.makeText(this@MainActivity, "Abra as Configurações do Android e permita que o Alexandria instale apps.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        /** Confere a versão baixada e chama a tela de instalação do Android ("" = chamou). */
+        @JavascriptInterface fun installUpdate(): String = try { this@MainActivity.installUpdate() } catch (_: Exception) { "failed" }
 
         @JavascriptInterface fun openExternal(url: String) {
             if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("tg://")) runOnUiThread { this@MainActivity.openExternal(url) }

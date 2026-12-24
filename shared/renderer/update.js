@@ -5,6 +5,10 @@
 //    no topo durante o download, o ponto na versão e a linha "Atualizações" das Configurações.
 // O app instala sozinho, sem abrir o instalador: "Reiniciar agora" fecha, atualiza e reabre;
 // "Mais tarde" instala quando o app for fechado.
+// No Android (estado com mobile: true) o caminho é o mesmo até o download terminar; aí quem
+// instala é o sistema, pela tela dele: "Instalar agora" chama essa tela e a pessoa confirma. Na
+// primeira vez falta a permissão do Android para o app instalar as atualizações dele, e a
+// janela explica como dar (needsPermission).
 import { h, clear, icon, button, busyButton, banner, toast, modal } from './ui.js';
 import { formatBytes, formatEta } from './format.js';
 
@@ -75,6 +79,15 @@ async function restartNow() {
   return r?.ok !== false;
 }
 
+/** Android: chama a tela de instalação do sistema (ou explica a permissão que falta). */
+async function installNow() {
+  const r = await api.update.install();
+  if (r?.needsPermission) { if (!dialog) openUpdateDialog(); return false; }
+  // Quando o arquivo não serve, o aviso já vem da parte principal (junto com o estado de erro)
+  if (r?.error && status.state !== 'error') toast('error', r.error);
+  return r?.ok !== false;
+}
+
 const downloadDetail = (st) => {
   if (!st.total) return 'Começando…';
   const left = st.bytesPerSecond > 0 ? formatEta((st.total - (st.transferred || 0)) / st.bytesPerSecond) : '';
@@ -96,7 +109,9 @@ function viewFor(st, close) {
         actions(notes, h('span.spacer'), button('Agora não', { onClick: close }), button('Abrir a página de download', { kind: 'primary', iconName: 'external', onClick: () => { api.update.download(); close(); } }))) };
     }
     return { el: h('div.upd', versions(),
-      h('p', `Há uma versão nova do ${appName}. Ela baixa aqui mesmo, com o andamento na tela, e o app reinicia sozinho: não é preciso acompanhar nenhum instalador.`),
+      h('p', st.mobile
+        ? `Há uma versão nova do ${appName}. Ela baixa aqui mesmo, com o andamento na tela. No fim, o Android pede a sua confirmação para instalar. A sua conta, o que você já leu e as obras baixadas continuam.`
+        : `Há uma versão nova do ${appName}. Ela baixa aqui mesmo, com o andamento na tela, e o app reinicia sozinho: não é preciso acompanhar nenhum instalador.`),
       actions(notes, h('span.spacer'), button('Agora não', { onClick: close }), button('Atualizar', { kind: 'primary', iconName: 'download', onClick: () => api.update.download() }))) };
   }
 
@@ -118,8 +133,27 @@ function viewFor(st, close) {
     update(st);
     return { update, el: h('div.upd',
       h('div.upd-head', percent, label), bar, detail,
-      h('p.small.muted', `Pode continuar usando o ${appName}: quando o download terminar, você escolhe se reinicia na hora ou depois.`),
+      h('p.small.muted', `Pode continuar usando o ${appName}: quando o download terminar, você escolhe se ${st.mobile ? 'instala' : 'reinicia'} na hora ou depois.`),
       actions(cancel, h('span.spacer'), button('Continuar usando o app', { kind: 'primary', onClick: close }))) };
+  }
+
+  if (st.state === 'downloaded' && st.mobile) {
+    // Primeira vez: o Android ainda não deixa o app instalar as atualizações dele
+    if (st.needsPermission) {
+      return { el: h('div.upd',
+        h('div.upd-ready', icon('info'), h('div', h('div.upd-title', 'Falta uma permissão do Android'), h('div.small.muted', 'É uma vez só.'))),
+        h('p', `O Android só instala a versão nova se você permitir que o ${appName} instale as atualizações dele.`),
+        h('ol.upd-steps',
+          h('li', 'Toque em "Abrir a permissão".'),
+          h('li', 'Na tela do Android, ligue "Permitir desta fonte".'),
+          h('li', `Volte para o ${appName}: a instalação continua sozinha.`)),
+        actions(h('span.spacer'), button('Mais tarde', { onClick: close }), button('Abrir a permissão', { kind: 'primary', iconName: 'external', onClick: () => api.update.allowInstall() }))) };
+    }
+    return { el: h('div.upd',
+      h('div.upd-ready', icon('check-circle'), h('div', h('div.upd-title', `Versão ${st.version} pronta`), h('div.small.muted', 'Falta só instalar.'))),
+      h('p', 'O Android abre a tela de instalação dele: toque em "Atualizar" e, quando terminar, em "Abrir". A sua conta, o que você já leu e as obras baixadas continuam.'),
+      h('p.small.muted', 'Se preferir depois, a versão fica guardada no aparelho e este aviso continua aqui.'),
+      actions(h('span.spacer'), button('Mais tarde', { onClick: close }), busyButton('Instalar agora', { kind: 'primary', iconName: 'download', busyLabel: 'Abrindo a instalação…' }, installNow))) };
   }
 
   if (st.state === 'downloaded') {
@@ -164,7 +198,7 @@ export function openUpdateDialog() {
       dialog = { close };
       stop = onUpdate((st) => {
         // Estado novo: troca a tela; o mesmo estado: só atualiza os números
-        const k = `${st.state}:${st.manual ? 'manual' : ''}`;
+        const k = `${st.state}:${st.manual ? 'manual' : ''}:${st.needsPermission ? 'permissao' : ''}`;
         if (k === kind && view?.update) { view.update(st); return; }
         kind = k;
         view = viewFor(st, close);
@@ -195,6 +229,9 @@ export function updateBanner() {
     } else if (st.state === 'downloading') {
       clear(host, banner('info', st.resumed ? `Conferindo a versão ${st.version || ''}, já baixada…` : `Baixando a versão ${st.version || ''}: ${st.percent || 0}%`, st.resumed ? '' : downloadDetail(st),
         button('Ver andamento', { size: 'small', onClick: openUpdateDialog })));
+    } else if (st.state === 'downloaded' && st.mobile) {
+      clear(host, banner('ok', `Versão ${st.version} pronta para instalar`, 'O Android pede a sua confirmação.',
+        busyButton('Instalar agora', { kind: 'primary', size: 'small', iconName: 'download', busyLabel: 'Abrindo…' }, installNow), close));
     } else if (st.state === 'downloaded') {
       clear(host, banner('ok', `Versão ${st.version} pronta`, 'Ela entra quando você reiniciar, ou sozinha quando fechar o app.',
         busyButton('Reiniciar agora', { kind: 'primary', size: 'small', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow), close));
@@ -213,19 +250,20 @@ export function updateSettingsRow(name) {
   onUpdate((st) => {
     const when = st.checkedAt ? ` · verificado às ${new Date(st.checkedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
     const text = {
-      dev: 'Modo de desenvolvimento — atualizações desativadas.',
+      dev: st.mobile ? 'Versão de teste: não procura atualizações.' : 'Modo de desenvolvimento — atualizações desativadas.',
       idle: `Verificação automática ao abrir o app e a cada 6 horas${when}.`,
       checking: 'Procurando atualizações…',
       'not-available': `Você está na versão mais recente${when}.`,
       available: `Versão ${st.version} disponível.`,
       downloading: `Baixando a versão ${st.version || ''}… ${st.percent || 0}%`,
-      downloaded: `Versão ${st.version} pronta. Entra ao reiniciar, ou sozinha ao fechar o app.`,
+      downloaded: st.mobile ? `Versão ${st.version} pronta para instalar.` : `Versão ${st.version} pronta. Entra ao reiniciar, ou sozinha ao fechar o app.`,
       installing: 'Reiniciando para atualizar…',
       error: st.error || 'Falha ao verificar.',
     }[st.state] || '';
     let action;
     if (st.state === 'available') action = button(st.manual ? 'Baixar no site' : 'Atualizar', { kind: 'primary', iconName: 'download', onClick: startUpdate });
     else if (st.state === 'downloading') action = button('Ver andamento', { onClick: openUpdateDialog });
+    else if (st.state === 'downloaded' && st.mobile) action = busyButton('Instalar agora', { kind: 'primary', iconName: 'download', busyLabel: 'Abrindo…' }, installNow);
     else if (st.state === 'downloaded') action = busyButton('Reiniciar agora', { kind: 'primary', iconName: 'refresh', busyLabel: 'Reiniciando…' }, restartNow);
     else action = button(st.state === 'checking' ? 'Verificando…' : 'Verificar agora', { iconName: st.state === 'checking' ? 'loader' : 'refresh', disabled: ['checking', 'installing', 'dev'].includes(st.state), onClick: () => api.update.check() });
     if (st.state === 'checking') action.querySelector('.icon')?.classList.add('spin');

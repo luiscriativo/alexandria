@@ -62,6 +62,35 @@ function backOnline() {
 window.addEventListener('online', backOnline);
 window.alexandriaOnline = backOnline;
 
+// ── Atualização do app ───────────────────────────────────────────────────
+// A parte principal confere a versão e baixa o arquivo (android/node-src/apk-updater.js); quem
+// instala é o Android, pela tela dele. Na primeira vez a pessoa precisa permitir que o
+// Alexandria instale as atualizações dele: as telas explicam (shared/renderer/update.js), o app
+// abre a tela dessa permissão e, na volta, a instalação continua sozinha.
+
+let installWhenAllowed = false;
+
+async function installUpdate() {
+  if (!native?.installUpdate) return { ok: false, error: 'A instalação só acontece no aparelho, não nesta prévia.' };
+  if (!native.canInstall()) { await invoke('update:permission', true); return { ok: false, needsPermission: true }; }
+  installWhenAllowed = false;
+  await invoke('update:permission', false);
+  const why = native.installUpdate();
+  return why ? invoke('update:installFailed', why) : { ok: true };
+}
+
+function allowInstall() {
+  installWhenAllowed = true;
+  native?.allowInstall();
+  return Promise.resolve({ ok: true });
+}
+
+// Voltou da tela da permissão com ela dada: segue para a instalação
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !installWhenAllowed || !native?.canInstall()) return;
+  installUpdate();
+});
+
 // ── Aparência ────────────────────────────────────────────────────────────
 
 const ZOOM = { normal: 1, large: 1.12, xlarge: 1.25 };
@@ -213,7 +242,14 @@ window.api = {
   diag: { run: () => invoke('diag:run') },
   cache: { clear: () => invoke('cache:clear') },
   win: { setFullScreen: async (on) => { setImmersive(on); return { ok: true }; }, isFullScreen: async () => immersive },
-  update: { status: async () => ({ state: 'idle', current: '', version: null, manual: true, error: null, supported: false }), check: fine, download: fine, cancel: fine, install: fine },
+  update: {
+    status: () => invoke('update:status'),
+    check: () => invoke('update:check'),
+    download: () => invoke('update:download'),
+    cancel: () => invoke('update:cancel'),
+    install: installUpdate,
+    allowInstall,
+  },
   catalog: { get: () => invoke('catalog:get'), refresh: () => invoke('catalog:refresh') },
   progress: {
     all: () => invoke('progress:all'),

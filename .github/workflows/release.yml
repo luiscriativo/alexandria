@@ -34,8 +34,8 @@
 # Android (celular e tablet): Alexandria-<versão>-android.apk, assinado com a chave guardada nos
 # secrets do repositório (ALEXANDRIA_KEYSTORE_BASE64, ALEXANDRIA_KEYSTORE_PASSWORD,
 # ALEXANDRIA_KEY_ALIAS e ALEXANDRIA_KEY_PASSWORD; veja android/README.md). Sem os secrets, o job
-# avisa e a release sai sem o APK. Não há atualização automática no Android: instala-se o APK
-# novo por cima.
+# avisa e a release sai sem o APK. O app de Android se atualiza por ele mesmo: ele lê a última
+# release e baixa dela o Alexandria-<versão>-android.apk (android/node-src/apk-updater.js).
 
 name: Release
 
@@ -394,7 +394,7 @@ jobs:
               echo "|---|---|"
               echo "| **Celular e tablet Android** (Android 8 ou mais novo) | [$A-$V-android.apk]($R/$A-$V-android.apk) |"
               echo
-              echo "Baixe o APK no aparelho e toque nele para instalar. Para atualizar, instale o APK novo por cima: a conta, o progresso e o que foi baixado continuam."
+              echo "Baixe o APK no aparelho e toque nele para instalar. Quem já tem o app recebe o aviso da versão nova dentro dele e atualiza por lá; se o aviso não aparecer (versões antigas), instale este APK por cima. A conta, o progresso e o que foi baixado continuam."
               echo
               echo "Endereço que sempre entrega a versão mais nova: \`https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Alexandria-android.apk\`"
             else

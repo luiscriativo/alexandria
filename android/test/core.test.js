@@ -230,3 +230,16 @@ test('aberto sem internet: tenta de novo sozinho, numa cadeia só, até conectar
   assert.equal(net.attempts, after, 'conectado, para de tentar');
   assert.equal(core.telegram.status.state, 'ready');
 });
+
+test('atualização do app: as telas perguntam ao núcleo; na demonstração ele não procura nada', async (t) => {
+  const { rpc, core } = await startCore(t);
+  const st = await rpc('update:status');
+  assert.equal(st.state, 'dev');
+  assert.equal(st.mobile, true);
+  assert.equal(st.current, '9.9.9');
+  assert.equal((await rpc('update:check')).state, 'dev');
+  assert.equal((await rpc('update:download')).state, 'dev');
+  assert.equal((await rpc('update:permission', true)).needsPermission, true);
+  assert.equal((await rpc('update:installFailed', 'failed')).ok, false);
+  assert.equal(fs.existsSync(path.join(core.dataDir, 'atualizacao')), false);
+});

@@ -17,9 +17,9 @@ O app conecta **direto ao Telegram**, com a conta de quem lê, e busca as obras 
 - As HQs e os e-books abertos ficam guardados no aparelho (com limite, em **Configurações › Armazenamento**) e abrem sem internet; os PDFs abrem por trechos, direto do canal.
 - **Minhas obras** (em Minha estante): a pessoa adiciona as próprias HQs e livros, que vão para um canal privado só dela e aparecem também no computador (`shared/main/shelf.js`, o mesmo do leitor de desktop). No Android o arquivo escolhido é copiado para o app (`files/data/estante/recebidos`) enquanto é enviado, e apagado em seguida.
 - O progresso de leitura fica no aparelho e segue para os outros aparelhos da mesma conta (o computador, outro celular): o app o guarda num canal privado só da pessoa, "Alexandria · Leitura", criado por ele (`shared/main/progress-sync.js`, o mesmo do leitor de desktop). Grava ao fechar a obra, ao sair do app e, lendo, no máximo a cada dois minutos; confere o que veio dos outros ao abrir e ao voltar para o app. Sem internet, fica no aparelho e segue quando a conexão voltar.
-- Não há atualização automática: para atualizar, instala-se o APK novo por cima (a conta, o progresso e as cópias de leitura continuam).
+- O app se atualiza por ele mesmo, sem loja (veja **Atualização**, mais abaixo): a conta, o progresso e as cópias de leitura continuam.
 
-O que existe no computador e **não** existe no Android: baixar obras para uma pasta, enviar ao Kindle e a atualização automática.
+O que existe no computador e **não** existe no Android: baixar obras para uma pasta e enviar ao Kindle.
 
 ### Pedidos
 
@@ -30,6 +30,21 @@ Em Minha estante › Pedidos dá para pedir uma obra a quem cuida do acervo, com
 - **HQ em CBZ abre por streaming:** o app lê só o índice do arquivo e busca cada página quando ela é pedida (mais quatro à frente). Nada do arquivo inteiro é baixado (`shared/main/remote-zip.js`). PDF já funcionava assim. EPUB é baixado inteiro (é pequeno).
 - **CBR, CB7 e CBT são baixados inteiros antes de abrir.** Foi testado tirar páginas de um arquivo ainda pela metade: o RAR recusa abrir e o 7z não lista nada (o índice dele fica no fim e as páginas costumam estar num bloco só). Não dá para fazer streaming desses formatos.
 - **Baixar para ler offline** (`shared/main/offline.js`): na página da obra, "Baixar para ler offline"; na da série, "Baixar a série". O que foi baixado aparece em Minha estante › "No aparelho", com o tamanho, e ganha uma marca na capa. Fica até a pessoa usar "Remover do aparelho", que apaga só a cópia: a obra continua na biblioteca. Essas cópias não entram no limite das cópias de leitura nem saem em "Apagar cópias de leitura". A lista fica em `offline.json`, na pasta de dados.
+
+## Atualização
+
+Como no computador: ao abrir (e a cada 6 horas, ou em **Configurações › Aparência**, "Verificar agora") o app confere no GitHub se saiu versão. Se saiu, pergunta, baixa o APK com o andamento na tela (dá para cancelar ou continuar usando o app) e, no fim, chama a **tela de instalação do Android**. O Android não deixa um app se substituir em silêncio, então a pessoa confirma ali com um toque; depois o app reabre na versão nova.
+
+| Peça | O que faz | Onde está |
+|---|---|---|
+| Conferir e baixar | Lê a última versão publicada (`api.github.com/repos/…/releases/latest`), só aceita o arquivo `Alexandria-<versão>-android.apk` vindo do próprio repositório e confere o tamanho e a assinatura de conferência (SHA-256) que o GitHub publica | `android/node-src/apk-updater.js` |
+| Instalar | Confere de novo o arquivo (o mesmo app, mais novo, com a mesma assinatura) e abre a tela de instalação do sistema | `MainActivity.kt` (`installUpdate`), `AndroidManifest.xml` (`REQUEST_INSTALL_PACKAGES`, `FileProvider`) |
+| Telas | As mesmas do computador, com os textos do Android | `shared/renderer/update.js`, ponte em `android/web/api.js` |
+
+- **Primeira vez:** o Android pede que a pessoa permita ao Alexandria instalar as atualizações dele ("Instalar apps desconhecidos"). A janela explica, abre a tela dessa permissão e, na volta, a instalação continua sozinha.
+- **Google Play Protect:** numa versão que ele ainda não viu, o Android pode mostrar "Verificação do app recomendada". É uma tela do Google, igual à de quem instala o APK à mão: "Verificar app" (envia o app ao Google e leva alguns segundos) ou, em "Mais detalhes", "Instalar sem verificar".
+- **"Mais tarde":** a versão baixada fica guardada (`files/data/atualizacao`) e não é baixada de novo; o aviso continua na tela. Depois de instalada, o arquivo é apagado. Download cancelado ou com erro não deixa nada no aparelho.
+- **APK de teste:** não se atualiza com a versão publicada (é outro app para o Android, com outra assinatura) e, sozinho, não procura atualizações. Para testar o caminho inteiro nele, um servidor do computador faz o papel do GitHub: sirva um `latest.json` no formato da API (`tag_name` e `assets` com `name`, `size`, `digest` e `browser_download_url`) e o APK de teste de uma versão maior, e abra o app com `--es updateFeed http://10.0.2.2:<porta>/` (o endereço do computador visto pelo emulador). Só são aceitos endereços do próprio computador.
 
 ## Telas pequenas
 
