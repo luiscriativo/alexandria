@@ -397,6 +397,30 @@ test('HQs e revistas: "já tenho" pela série e número, sem confundir números 
   assert.equal(findOwnedIssue('Tex Willer', idx), null, 'livro não entra na comparação de HQs');
 });
 
+test('fontes do Telegram: gibi e revista em PDF são reconhecidos pela série e número, como os cbz e cbr', () => {
+  const { fileProbe, findOwnedFile } = require('../src/main/downloads/owned');
+  const idx = indexWorks([
+    { id: 'm', kind: 'comic', title: '®️ Mônica  DEZ', series: '®️ Mônica  DEZ', number: '14', format: 'pdf', sourceName: '®️ Mônica ed.14 DEZ 2026.pdf', file: { name: '®️ Mônica DEZ nº 014 (2026).pdf' } },
+    { id: 'a', kind: 'comic', title: 'Tex', series: 'Tex', number: '12', format: 'cbr', sourceName: 'Tex 012.cbr' },
+    { id: 'v', kind: 'magazine', title: 'Veja', series: 'Veja', number: '2912', format: 'pdf' },
+    { id: 'c', kind: 'book', title: 'Tex Willer', authors: ['G. L. Bonelli'], format: 'epub' },
+    { id: 'd', kind: 'book', title: 'Dom Casmurro', authors: ['Machado de Assis'], format: 'epub' },
+  ]);
+  const has = (name) => findOwnedFile(fileProbe(name), idx)?.id || null;
+  assert.equal(has('®️ Mônica ed.14 DEZ 2026.pdf'), 'm', 'o mesmo nome com que a obra entrou no acervo');
+  assert.equal(has('®️ Mônica DEZ nº 014 (2026).pdf'), 'm', 'o nome do arquivo no canal');
+  assert.equal(has('®️ Mônica ed.15 JAN 2027.pdf'), null, 'outra edição');
+  assert.equal(has('®️ Turma da Mônica ed.14 DEZ 2026.pdf'), null, 'outra revista com o mesmo número');
+  assert.equal(has('Veja - Edição 2912 (2026).pdf'), 'v');
+  assert.equal(has('Tex.012_(1975)_[CRG].cbr'), 'a', 'cbr continua como antes');
+  assert.equal(has('Tex 012.epub'), 'a', 'qualquer extensão');
+  assert.equal(has('Tex 120.pdf'), null, 'o 120 não é o 12');
+  assert.equal(has('Dom Casmurro - Machado de Assis.pdf'), 'd', 'livro continua pelo título e autor');
+  assert.equal(has('Tex Willer.pdf'), 'c', 'livro pelo título inteiro, como antes: não vira o gibi "Tex"');
+  // O que fica guardado por nome: a primeira linha é a chave de HQ
+  assert.deepEqual(fileProbe('®️ Mônica ed.14 DEZ 2026.pdf'), ['monica 14 dez 2026', 'monica ed 14 dez']);
+});
+
 // ── Destino: desktop, Zima ou os dois ────────────────────────────────────
 
 test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela metade e diz por que não deu', async () => {

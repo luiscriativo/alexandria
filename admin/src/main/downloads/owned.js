@@ -4,7 +4,7 @@
 // Depois de baixado, a importação confere de novo pelo conteúdo do arquivo.
 'use strict';
 
-const { key, issueKey } = require('./release-title');
+const { key, issueKey, parseRelease } = require('./release-title');
 
 const MIN_PREFIX = 12; // o acervo guarda o título sem o subtítulo: só vale a partir deste tamanho
 const MIN_CUT = 22; // título cortado no site (o BJ-Share corta em ~31 letras): só com bastante texto igual
@@ -132,4 +132,18 @@ function findOwnedIssueKey(k, index) {
   return e ? { id: e.id, title: e.title, formats: e.formats, size: e.size, exact: true } : null;
 }
 
-module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, knownAuthor };
+/**
+ * O nome de um arquivo (das fontes do Telegram) já lido para comparar: a chave de HQ primeiro,
+ * depois os pedaços "Título" e "Autor". Não depende do acervo: dá para guardar e não ler de novo.
+ * A chave de HQ vale para qualquer extensão: gibi e revista também vêm em PDF.
+ */
+const fileProbe = (name) => [issueKey(name), ...ownedKeys(parseRelease(name))];
+
+/**
+ * A obra do acervo que um arquivo com este nome parece ser, ou null. Primeiro como HQ ou revista
+ * (o nome igual, série e número), depois como livro (título e autor).
+ * @param {string[]} probe  de fileProbe
+ */
+const findOwnedFile = ([issue, ...keys], index) => findOwnedIssueKey(issue, index) || findOwnedKeys(keys, index);
+
+module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, fileProbe, findOwnedFile, knownAuthor };

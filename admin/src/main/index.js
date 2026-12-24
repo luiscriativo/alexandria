@@ -38,8 +38,7 @@ const dlWire = require('./downloads/wire');
 const { ZimaInbox } = require('./downloads/zima');
 const { RequestsAdmin } = require('./requests-admin');
 const { TelegramSources } = require('./tg-sources');
-const { indexWorks, findOwnedKeys, ownedKeys, findOwnedIssueKey } = require('./downloads/owned');
-const { parseRelease, issueKey } = require('./downloads/release-title');
+const { indexWorks, fileProbe, findOwnedFile } = require('./downloads/owned');
 const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
 const { thumbFor } = require('./shared/book-search');
 
@@ -127,12 +126,10 @@ function setupTgSources() {
   // Ler o nome é o que mais demora e não depende do acervo: fica guardado (uma linha por pedaço,
   // a primeira é a chave de HQ). A resposta, que depende do acervo, quem guarda é o tg-sources.
   const probes = new Map(); // nome do arquivo → "chave de HQ\npedaço\npedaço"
-  const COMIC = new Set(['cbz', 'cbr', 'cb7', 'cbt']);
   const probe = (name) => {
     let p = probes.get(name);
     if (p === undefined) {
-      const issue = COMIC.has(path.extname(name).slice(1).toLowerCase()) ? issueKey(String(name).replace(/\.[a-z0-9]{2,5}$/i, '')) : '';
-      p = [issue, ...ownedKeys(parseRelease(name))].join('\n');
+      p = fileProbe(name).join('\n');
       if (probes.size > 2000000) probes.clear();
       probes.set(name, p);
     }
@@ -140,8 +137,7 @@ function setupTgSources() {
   };
   const ownedOf = (name) => {
     idx = idx || indexWorks(works());
-    const [issue, ...keys] = probe(name).split('\n');
-    const has = findOwnedIssueKey(issue, idx) || findOwnedKeys(keys, idx);
+    const has = findOwnedFile(probe(name).split('\n'), idx);
     return has ? { id: has.id, title: has.title } : null;
   };
   tgSources = new TelegramSources({
