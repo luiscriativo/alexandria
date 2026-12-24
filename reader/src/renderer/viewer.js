@@ -969,7 +969,8 @@ async function ebookEngine({ work, book, ctx, shell, resume, saveProgress, close
       h('div.label', 'Fonte'), choice('bookFont', [['serif', 'Serifada'], ['sans', 'Sem serifa'], ['publisher', 'Do livro']]),
       h('div.label', 'Fundo'), choice('bookTheme', [['paper', 'Papel'], ['white', 'Branco'], ['sepia', 'Sépia'], ['night', 'Noite']]),
       h('div.label', 'Espaçamento'), choice('bookSpacing', [[1.35, 'Justo'], [1.55, 'Normal'], [1.8, 'Amplo']]),
-      h('div.label', 'Largura'), choice('bookWidth', [[600, 'Estreita'], [720, 'Média'], [900, 'Larga']]),
+      // Numa tela mais estreita que a menor largura (celular em pé) as três dariam no mesmo
+      ...(stage.clientWidth > 700 ? [h('div.label', 'Largura'), choice('bookWidth', [[600, 'Estreita'], [720, 'Média'], [900, 'Larga']])] : []),
       h('div.label', 'Leitura'), choice('bookLayout', [['paginated', 'Páginas'], ['scrolled', 'Rolagem']]));
   };
   const toggleType = () => shell.toggleSide(typeEl());

@@ -126,7 +126,9 @@
   /* Filtros do acervo: uma fileira que rola para o lado */
   .filterbar { padding: 8px; gap: 8px; }
   .facets { flex-wrap: nowrap; overflow-x: auto; flex: 1 1 100%; }
-  .facets select.facet { flex: none; }
+  /* Cada filtro ocupa menos da metade da tela: o terceiro aparece pela metade e mostra que a
+     fileira rola para o lado (antes cabiam dois inteiros e nada indicava os outros três) */
+  .facets select.facet { flex: none; max-width: 40vw; }
   .filterbar .spacer { display: none; }
   .filterbar > select.facet { flex: 1; max-width: none; }
   .tag-row { flex-wrap: nowrap; overflow-x: auto; }
