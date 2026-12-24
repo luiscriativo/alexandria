@@ -146,3 +146,28 @@ test('servidor escuta só em 127.0.0.1', async (t) => {
   t.after(() => server.stop());
   assert.equal(server.server.address().address, '127.0.0.1');
 });
+
+test('pedido abandonado no meio: a leitura do arquivo fecha junto, e ele não fica preso no disco', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alex-st-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'grande.pdf');
+  fs.writeFileSync(file, Buffer.alloc(24 * 1024 * 1024, 7));
+  const server = new StreamServer({ resolveFile: async () => null, resolveImage: async () => null });
+  await server.start();
+  t.after(() => server.stop());
+  const opened = [];
+  const real = fs.createReadStream;
+  fs.createReadStream = (...a) => { const rs = real(...a); opened.push(rs); return rs; };
+  t.after(() => { fs.createReadStream = real; });
+
+  // O leitor de PDF pede o arquivo inteiro e desiste assim que chega o começo
+  await new Promise((resolve) => {
+    const req = http.get(server.registerLocal(file, 'application/pdf'), (res) => res.once('data', () => { req.destroy(); resolve(); }));
+    req.on('error', () => {});
+  });
+  const end = Date.now() + 4000;
+  while (!opened[0]?.closed && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].closed, true, 'a leitura fechou sem ter chegado ao fim');
+  assert.ok(opened[0].bytesRead < 24 * 1024 * 1024);
+});

@@ -254,6 +254,22 @@ test('baixar: nome legível, retomar pela metade, outro formato e só com a sess
   assert.deepEqual([head.status, Number(head.headers.get('content-length'))], [200, disk.length]);
   assert.equal((await fetch(`${s.base}/baixar/${hq.id}`, { method: 'POST', headers: { Cookie: s.cookie } })).status, 405);
 
+  // Quem baixava desistiu no meio (o leitor de PDF faz isso sempre): a leitura do arquivo fecha junto
+  fs.writeFileSync(path.join(s.core.store.dirOf(hq), hq.local.file), Buffer.alloc(24 * 1024 * 1024, 7));
+  const opened = [];
+  const real = fs.createReadStream;
+  fs.createReadStream = (...a) => { const rs = real(...a); opened.push(rs); return rs; };
+  t.after(() => { fs.createReadStream = real; });
+  await new Promise((resolve) => {
+    const req = require('http').get(`${s.base}/baixar/${hq.id}`, { headers: { Cookie: s.cookie } }, (res) => res.once('data', () => { req.destroy(); resolve(); }));
+    req.on('error', () => {});
+  });
+  const end = Date.now() + 4000;
+  while (!opened[0]?.closed && Date.now() < end) await wait(20);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].closed, true, 'a leitura fechou sem ter chegado ao fim');
+  assert.ok(opened[0].bytesRead < 24 * 1024 * 1024);
+
   assert.equal((await s.get(`/baixar/${hq.id}?formato=pdf`)).status, 404, 'formato que a obra não tem');
   assert.equal((await s.get('/baixar/nao-existe')).status, 404);
   assert.equal((await s.get('/baixar/..%2f..%2fauth.json')).status, 404);

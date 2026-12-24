@@ -39,6 +39,14 @@ const MAX_WAIT_S = 15 * 60;     // pausa pedida pelo Telegram maior que isto: pa
 const COVERS_MAX = 250 * 1024 * 1024; // espaço das capas guardadas; passando disso, saem as mais antigas
 const COVERS_KEEP = 180 * 1024 * 1024;
 const COVER_PARALLEL = 2;
+/**
+ * Apaga sem reclamar. É para as limpezas: um arquivo que o Windows não deixa apagar agora (aberto
+ * em outro programa, ainda sendo conferido pelo antivírus) fica para a próxima passada.
+ */
+function rmQuiet(p, opts = {}) {
+  try { fs.rmSync(p, { force: true, ...opts }); return true; } catch { return false; }
+}
+
 const GONE = /CHANNEL_PRIVATE|CHANNEL_INVALID|CHANNEL_BANNED|CHAT_ID_INVALID|PEER_ID_INVALID|USER_BANNED_IN_CHANNEL|CHAT_FORBIDDEN|CHAT_ADMIN_REQUIRED/;
 const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(resolve, ms); signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true }); });
 /** Texto para a busca: sem acento, em minúsculas, números sem zeros à esquerda e um espaço em cada ponta. */
@@ -188,15 +196,17 @@ class TelegramSources extends EventEmitter {
     try { dirs = fs.readdirSync(this.coversDir); } catch { return; }
     for (const d of dirs) {
       // Pasta de capas de uma fonte que não existe mais
-      if (!Object.keys(this.sources).some((k) => k.replace(/[^a-z0-9]/gi, '') === d)) { fs.rmSync(path.join(this.coversDir, d), { recursive: true, force: true }); continue; }
-      for (const n of fs.readdirSync(path.join(this.coversDir, d))) {
+      if (!Object.keys(this.sources).some((k) => k.replace(/[^a-z0-9]/gi, '') === d)) { rmQuiet(path.join(this.coversDir, d), { recursive: true }); continue; }
+      let inside;
+      try { inside = fs.readdirSync(path.join(this.coversDir, d)); } catch { continue; }
+      for (const n of inside) {
         const p = path.join(this.coversDir, d, n);
         try { const st = fs.statSync(p); files.push({ p, size: st.size, at: st.mtimeMs }); total += st.size; } catch { /* sumiu */ }
       }
     }
     if (total <= COVERS_MAX) return;
     files.sort((a, b) => a.at - b.at);
-    for (const f of files) { if (total <= COVERS_KEEP) break; fs.rmSync(f.p, { force: true }); total -= f.size; }
+    for (const f of files) { if (total <= COVERS_KEEP) break; if (rmQuiet(f.p)) total -= f.size; }
   }
 
   // ── Estado para a tela ───────────────────────────────────────────────────
@@ -722,7 +732,7 @@ class TelegramSources extends EventEmitter {
       d.state = 'done';
     } catch (err) {
       if (fd != null) { try { fs.closeSync(fd); } catch { /* já fechou */ } }
-      fs.rmSync(part, { force: true });
+      rmQuiet(part);
       if (err?.name === 'AbortError') d.state = 'canceled';
       else {
         d.state = 'error';
@@ -738,7 +748,8 @@ class TelegramSources extends EventEmitter {
 
   /**
    * Apaga da pasta de trabalho o que nem a importação nem a fila de envio usam mais (e os pedaços
-   * soltos). O que acabou de ser baixado espera um pouco antes de poder sair.
+   * soltos). O que acabou de ser baixado espera um pouco antes de poder sair. O que não der para
+   * apagar agora fica para a próxima passada.
    */
   _sweepFiles() {
     let names;
@@ -747,12 +758,12 @@ class TelegramSources extends EventEmitter {
     const active = this.downloads.some((d) => d.state === 'downloading' || d.state === 'importing');
     for (const n of names) {
       const p = path.join(this.filesDir, n);
-      if (n.endsWith('.part')) { if (!active) fs.rmSync(p, { force: true }); continue; }
+      if (n.endsWith('.part')) { if (!active) rmQuiet(p); continue; }
       if (active || busy.has(path.resolve(p).toLowerCase())) continue;
       let age = Infinity;
       try { age = Date.now() - fs.statSync(p).mtimeMs; } catch { continue; }
       if (this.graceMs > 0 && age < this.graceMs) continue;
-      fs.rmSync(p, { force: true, recursive: true });
+      rmQuiet(p, { recursive: true });
     }
   }
 

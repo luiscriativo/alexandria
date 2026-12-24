@@ -109,3 +109,22 @@ test('arquivo que não é HQ compactada dá erro claro', async (t) => {
   fs.writeFileSync(pdf, '%PDF-1.4 nada');
   await assert.rejects(a.listPages(pdf), /não é uma HQ compactada/);
 });
+
+test('a biblioteca de RAR não deixa no processo os ouvintes que fecham o app em qualquer erro solto', () => {
+  // Os dois ouvintes, com o texto exato que a biblioteca pendura ao carregar
+  const ExitStatus = class {};
+  const onError = function(ex){if(!(ex instanceof ExitStatus)){throw ex}};
+  const onReject = function(reason){throw reason};
+  const mine = () => {};
+  process.on('uncaughtException', onError);
+  process.on('unhandledRejection', onReject);
+  process.on('unhandledRejection', mine);
+  try {
+    a.dropRarTraps();
+    assert.equal(process.listeners('uncaughtException').includes(onError), false);
+    assert.equal(process.listeners('unhandledRejection').includes(onReject), false);
+    assert.equal(process.listeners('unhandledRejection').includes(mine), true, 'os ouvintes do próprio app ficam');
+  } finally {
+    for (const [ev, fn] of [['uncaughtException', onError], ['unhandledRejection', onReject], ['unhandledRejection', mine]]) process.removeListener(ev, fn);
+  }
+});

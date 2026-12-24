@@ -44,6 +44,16 @@ const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:
 const READER_EVENTS = new Set(['work:saved', 'work:removed', 'catalog:reload', 'library:status', 'book:pages']);
 const ADMIN_ONLY = { ok: false, error: 'Só o administrador da biblioteca pode fazer isto.', code: 'FORBIDDEN' };
 
+/**
+ * Manda um arquivo do disco. Se quem pediu desistir no meio (o leitor de PDF faz isso sempre), a
+ * leitura fecha junto; senão o arquivo ficaria aberto até o servidor reiniciar.
+ */
+function pipeFile(res, file, opts) {
+  const rs = fs.createReadStream(file, opts).on('error', () => res.destroy());
+  res.on('close', () => rs.destroy());
+  rs.pipe(res);
+}
+
 function parseCookies(header) {
   const out = {};
   for (const part of String(header || '').split(';')) {
@@ -381,7 +391,7 @@ class WebServer {
       res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${d.size}`, 'Content-Length': end - start + 1 });
     } else res.writeHead(200, { ...headers, 'Content-Length': d.size });
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(d.file, { start, end }).on('error', () => res.destroy()).pipe(res);
+    pipeFile(res, d.file, { start, end });
   }
 
   // ── Imagens do acervo (capas) ────────────────────────────────────────────
@@ -411,7 +421,7 @@ class WebServer {
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
     res.writeHead(200, { ...headers, 'Content-Length': stat.size });
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    pipeFile(res, file);
   }
 
   // ── Arquivos da interface ────────────────────────────────────────────────
@@ -439,7 +449,7 @@ class WebServer {
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
     res.writeHead(200, { ...headers, 'Content-Length': stat.size });
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    pipeFile(res, file);
   }
 }
 

@@ -80,9 +80,20 @@ function zipRead(zip, entry) {
 
 // ── RAR (node-unrar-js) ──────────────────────────────────────────────────
 
+/**
+ * Ao carregar, a biblioteca de RAR pendura no processo dois ouvintes que relançam qualquer erro
+ * solto. Com eles, um erro pequeno em qualquer parte do app fecha o app inteiro. Eles saem daqui.
+ */
+const RAR_TRAP = /^function\s*\((ex|reason)\)\s*\{(if\s*\(!\(ex instanceof ExitStatus\)\)\s*\{)?\s*throw (ex|reason);?\s*\}*$/;
+function dropRarTraps() {
+  for (const ev of ['uncaughtException', 'unhandledRejection']) {
+    for (const fn of process.listeners(ev)) if (RAR_TRAP.test(String(fn))) process.removeListener(ev, fn);
+  }
+}
+
 async function rarExtractor(file, targetPath, filenameTransform) {
   const { createExtractorFromFile } = require('node-unrar-js');
-  return createExtractorFromFile({ filepath: file, targetPath, filenameTransform });
+  try { return await createExtractorFromFile({ filepath: file, targetPath, filenameTransform }); } finally { dropRarTraps(); }
 }
 
 async function rarNames(file) {
@@ -250,4 +261,4 @@ function archiveError(err) {
   return null;
 }
 
-module.exports = { isJunk, sortPages, archiveType, listEntries, listPages, readEntry, extractPages, pageFileName, archiveError };
+module.exports = { isJunk, sortPages, archiveType, listEntries, listPages, readEntry, extractPages, pageFileName, archiveError, dropRarTraps };

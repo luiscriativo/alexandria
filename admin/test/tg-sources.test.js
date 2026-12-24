@@ -450,3 +450,23 @@ test('a busca fica guardada: marcar verificado não percorre o índice de novo, 
   assert.deepEqual([src.search(opts).total, src.search(opts).results.some((r) => r.ref === later.results[0].ref)], [40, false]);
   clearTimeout(src.seenTimer);
 });
+
+test('limpeza da pasta de trabalho: arquivo que o Windows não deixa apagar agora fica para a próxima, sem derrubar nada', async () => {
+  const s = await setup();
+  const dir = path.join(s.root, 'tg-fontes', 'baixados');
+  fs.mkdirSync(dir, { recursive: true });
+  const stuck = path.join(dir, 'preso.pdf');
+  fs.writeFileSync(stuck, 'x');
+  fs.writeFileSync(path.join(dir, 'livre.cbz'), 'x');
+  fs.writeFileSync(path.join(dir, 'solto.cbz.part'), 'x');
+
+  const real = fs.rmSync;
+  fs.rmSync = (p, o) => { if (path.resolve(String(p)) === path.resolve(stuck)) throw Object.assign(new Error('EPERM, Permission denied'), { code: 'EPERM' }); return real(p, o); };
+  try {
+    assert.doesNotThrow(() => s.src.sweep());
+    assert.deepEqual(fs.readdirSync(dir), ['preso.pdf'], 'o resto da pasta foi limpo');
+    assert.doesNotThrow(() => s.src.sweep(), 'a segunda passada também não reclama');
+  } finally { fs.rmSync = real; }
+  s.src.sweep();
+  assert.deepEqual(fs.readdirSync(dir), [], 'quando o arquivo é solto, ele sai');
+});

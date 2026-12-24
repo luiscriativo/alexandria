@@ -187,7 +187,10 @@ class StreamServer extends EventEmitter {
     if (range.partial) headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`;
     res.writeHead(range.partial ? 206 : 200, headers);
     if (req.method === 'HEAD') { res.end(); return; }
-    fs.createReadStream(f.path, { start: range.start, end: range.end }).on('error', () => res.destroy()).pipe(res);
+    const rs = fs.createReadStream(f.path, { start: range.start, end: range.end }).on('error', () => res.destroy());
+    // Quem pediu desistiu no meio (o leitor de PDF faz isso sempre): a leitura fecha junto, senão o arquivo fica preso até o app fechar
+    res.on('close', () => rs.destroy());
+    rs.pipe(res);
   }
 
   async _handle(req, res) {
