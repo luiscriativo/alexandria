@@ -146,6 +146,7 @@ function viewerShell({ work, ctx, close }) {
     el, top, bottom, stage, side, center, tools,
     mount() { showChrome(); },
     showChrome,
+    fromTouch,
     /** Toque (ou clique) no meio da página: mostra as barras se estavam escondidas, esconde se estavam à vista. */
     toggleChrome() {
       if (!fromTouch()) { el.classList.toggle('chrome-hidden'); return; }
@@ -662,7 +663,11 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     const moved = drag.moved;
     drag = null;
     stage.classList.remove('dragging');
-    if (moved || cfg.mode === 'scroll' || e.target.closest?.('button, .v-end, .v-thumbs')) return;
+    if (moved || e.target.closest?.('button, .v-end, .v-thumbs')) return;
+    // Rolagem contínua: não há bordas para virar a página. Com o dedo, o toque mostra ou esconde
+    // as barras (sem isso elas sumiam e não havia como trazê-las de volta); com o mouse elas já
+    // aparecem ao mexer nele
+    if (cfg.mode === 'scroll') { if (shell.fromTouch()) shell.toggleChrome(); return; }
     const x = e.clientX / window.innerWidth;
     if (x < 0.3) turn(cfg.rtl ? 1 : -1);
     else if (x > 0.7) turn(cfg.rtl ? -1 : 1);
