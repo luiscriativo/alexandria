@@ -649,6 +649,20 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
   document.addEventListener('keydown', onKey);
   ac.signal.addEventListener('abort', () => document.removeEventListener('keydown', onKey));
 
+  // Dedo: o toque no meio espera um instante antes de mostrar ou esconder as barras. Se vier o
+  // segundo toque (aproximar a página), elas nem se mexem; sem a espera, apareciam e sumiam de
+  // relance a cada dois toques. Com o mouse não há dois toques: é na hora
+  const DOUBLE_TAP_MS = 300;
+  let tapToggle = 0;
+  let quietUntil = 0;
+  function toggleChromeByTap() {
+    if (!shell.fromTouch()) { shell.toggleChrome(); return; }
+    if (Date.now() < quietUntil) return;
+    clearTimeout(tapToggle);
+    tapToggle = setTimeout(() => shell.toggleChrome(), DOUBLE_TAP_MS);
+  }
+  ac.signal.addEventListener('abort', () => clearTimeout(tapToggle));
+
   // Clique nas bordas vira a página; arrastar move a página com zoom
   let drag = null;
   stage.addEventListener('mousedown', (e) => {
@@ -675,11 +689,11 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     // Rolagem contínua: não há bordas para virar a página. Com o dedo, o toque mostra ou esconde
     // as barras (sem isso elas sumiam e não havia como trazê-las de volta); com o mouse elas já
     // aparecem ao mexer nele
-    if (cfg.mode === 'scroll') { if (shell.fromTouch()) shell.toggleChrome(); return; }
+    if (cfg.mode === 'scroll') { if (shell.fromTouch()) toggleChromeByTap(); return; }
     const x = e.clientX / window.innerWidth;
     if (x < 0.3) turn(cfg.rtl ? 1 : -1);
     else if (x > 0.7) turn(cfg.rtl ? -1 : 1);
-    else shell.toggleChrome();
+    else toggleChromeByTap();
   }, { signal: ac.signal });
   stage.addEventListener('wheel', (e) => {
     if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 0.1 : -0.1); return; }
@@ -835,8 +849,11 @@ async function pageEngine({ work, book, ctx, shell, resume, saveProgress, close 
     if (Date.now() - t.t > 300 || Math.hypot(end.clientX - t.x, end.clientY - t.y) > 12) { lastTap = null; return; }
     const rx = end.clientX / window.innerWidth;
     if (cfg.mode !== 'scroll' && (rx < 0.3 || rx > 0.7)) { lastTap = null; return; }
-    if (lastTap && Date.now() - lastTap.t < 340 && Math.hypot(end.clientX - lastTap.x, end.clientY - lastTap.y) < 40) {
+    if (lastTap && Date.now() - lastTap.t < DOUBLE_TAP_MS && Math.hypot(end.clientX - lastTap.x, end.clientY - lastTap.y) < 40) {
       lastTap = null;
+      // Dois toques: as barras ficam como estavam (nem o primeiro nem o segundo toque as mexe)
+      clearTimeout(tapToggle);
+      quietUntil = Date.now() + 600;
       zoomAt(cfg.zoom > 1.01 ? 1 : 2, end.clientX, end.clientY);
       zoomLabel.textContent = `${Math.round(cfg.zoom * 100)}%`;
     } else lastTap = { t: Date.now(), x: end.clientX, y: end.clientY };

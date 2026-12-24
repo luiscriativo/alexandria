@@ -143,7 +143,17 @@ function render() {
   renderContent();
 }
 
-function refreshRail() { root.querySelector('.rail')?.replaceWith(rail()); }
+/**
+ * Atualiza o menu lateral (contadores, situação do catálogo). Os avisos que pedem isso chegam o
+ * tempo todo durante um envio; o menu só é trocado quando ficou diferente do que está na tela
+ * (trocar por um igual fazia o item sob o mouse perder o destaque por um instante).
+ */
+function refreshRail() {
+  const old = root.querySelector('.rail');
+  if (!old) return;
+  const nu = rail();
+  if (nu.outerHTML !== old.outerHTML) old.replaceWith(nu);
+}
 
 /** Capas já carregadas dentro de els, por classe + endereço da imagem. */
 function coverPool(...els) {

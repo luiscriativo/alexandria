@@ -1,5 +1,5 @@
 // Alexandria — interface do leitor.
-import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, lazyFill } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, watchTheme, isTyping, lazyFill, steadyAnimations } from './shared/ui.js';
 import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, installPasswordPrompt } from './shared/setup.js';
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsLedger } from './shared/diagnostics.js';
@@ -348,8 +348,19 @@ function render() {
   renderContent();
 }
 
+/**
+ * Atualiza a barra de cima (conexão, contador de downloads). É pedida a cada tela redesenhada;
+ * a barra só é trocada quando ficou diferente da que está na tela (trocar por uma igual tirava
+ * o cursor da busca e fazia o botão sob o dedo ou o mouse perder o destaque por um instante).
+ */
 function refreshTop() {
-  root.querySelector('.top')?.replaceWith(topbar());
+  const old = root.querySelector('.top');
+  if (!old) return;
+  const nu = topbar();
+  if (nu.outerHTML !== old.outerHTML) { old.replaceWith(nu); return; }
+  // A barra ficou: a busca acompanha quando foi limpa por outro caminho (sem mexer em quem digita)
+  const input = old.querySelector('input[type="search"]');
+  if (input && input.value !== S.query && document.activeElement !== input) input.value = S.query;
 }
 
 function renderContent({ keepTop = false } = {}) {
@@ -891,10 +902,16 @@ function requestDialog(query = '') {
 }
 
 /** O servidor (ou o núcleo do app) mandou a lista de pedidos: guarda, avisa o que chegou e repinta. */
+/** O que as telas mostram dos pedidos (para não refazer a tela quando o aviso chega igual). */
+const requestsShape = (r) => [r.enabled, r.to, (r.list || []).map((x) => `${x.key}:${x.title}:${x.arrived ? x.arrived.workId || 1 : 0}:${x.notified ? 1 : 0}:${x.error || ''}`).join(',')].join('|');
+
 function applyRequests(st) {
   if (!st || !st.ok) return;
   const was = hasRequests();
+  const before = requestsShape(S.requests);
   S.requests = { enabled: !!st.enabled, to: st.to || '', list: st.list || [] };
+  // Chega de novo a cada conferência do acervo; igual ao que já está na tela, não há o que refazer
+  if (requestsShape(S.requests) === before) return;
   const fresh = S.requests.list.filter((r) => r.arrived && !r.notified);
   if (fresh.length && !S.welcomeStep) {
     for (const r of fresh.slice(0, 3)) toast('success', 'Chegou o que você pediu: "' + (r.arrived.title || r.title) + '".', { timeout: 9000, action: workById(r.arrived.workId) ? { label: 'Abrir', run: () => go('work', { id: r.arrived.workId }) } : undefined });
@@ -2157,6 +2174,7 @@ async function boot() {
   await refreshKindle();
   installPasswordPrompt();
   await initUpdates('Alexandria');
+  steadyAnimations(); // nada pisca quando um pedaço da tela é refeito: ver shared/renderer/ui.js
   refreshCached();
 
   api.on('tg:status', (st) => {

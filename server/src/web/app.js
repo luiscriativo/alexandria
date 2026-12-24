@@ -2,7 +2,7 @@
 // pesquisa com o Claude (claude-views.js), Telegram (telegram-views.js), painel do HD,
 // diagnóstico e configurações.
 import { api } from './api.js';
-import { h, clear, icon, button, busyButton, toast, banner, confirmDialog, promptDialog } from './shared/ui.js';
+import { h, clear, icon, button, busyButton, toast, banner, confirmDialog, promptDialog, steadyAnimations } from './shared/ui.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { readerMark } from './shared/logos.js';
 import { meter, kvTable } from './shared/widgets.js';
@@ -562,6 +562,11 @@ wireClaudeEvents();
 setTelegramHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, putWork, clearSelection: () => { C.selected = null; C.checked.clear(); } });
 wireTelegramEvents();
 
+// Nada pisca quando um pedaço da tela é refeito (shared/renderer/ui.js). Uma vez só: boot()
+// roda de novo depois de entrar com a senha e ao tentar de novo
+let steady = false;
+function steadyOnce() { if (!steady) { steady = true; steadyAnimations(); } }
+
 api.on('library:status', (st) => {
   if (!S.entered) return;
   const before = S.library?.state;
@@ -594,6 +599,7 @@ window.addEventListener('alexandria:sessao-encerrada', () => {
 });
 
 async function boot() {
+  steadyOnce();
   const st = await api.auth.state();
   if (!st || st.offline || typeof st.needsSetup !== 'boolean') { renderServerDown(st?.error); return; }
   S.hasUsers = !!st.hasUsers;
