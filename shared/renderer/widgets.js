@@ -32,6 +32,15 @@ export function coverEl(work, src, { cls = '', lazy = true, label = true } = {})
 }
 
 /** Anel de progresso (0..1) com o número no meio. */
+/**
+ * A linha de baixo do cartão de uma obra, em dois pedaços: quem publicou ou escreveu e os dados do
+ * arquivo (formato, tamanho). Ficam na mesma linha se couberem; se não, os dados descem para a de baixo.
+ */
+export function bookSub(who, facts) {
+  const tail = facts.filter(Boolean).join(' · ');
+  return h('div.book-sub.two', who ? h('span.ellipsis', who) : null, tail ? h('span', tail) : null);
+}
+
 export function ring(fraction, { size = 96, stroke = 5, label, sub } = {}) {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;

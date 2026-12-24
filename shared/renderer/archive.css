@@ -39,6 +39,12 @@
 .book.pending .cover { opacity: .6; }
 .book-title { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.35; color: var(--text); }
 .book-sub { font-size: 12px; color: var(--text-3); margin-top: -5px; }
+/* Em dois pedaços (quem publicou · formato e tamanho): na mesma linha se couber; se não, o segundo desce
+   inteiro para a linha de baixo. Cada pedaço traz o "·" à esquerda, e o do começo de cada linha fica
+   para fora da margem, recortado. */
+.book-sub.two { display: flex; flex-wrap: wrap; min-width: 0; margin-left: -.9em; clip-path: inset(0 0 0 .9em); }
+.book-sub.two > span { max-width: 100%; white-space: nowrap; }
+.book-sub.two > span::before { content: '·'; display: inline-block; width: .9em; text-align: center; }
 .shelf { display: grid; grid-auto-flow: column; grid-auto-columns: 158px; gap: 20px; overflow-x: auto; padding: 2px 6px 10px 2px; }
 .shelf.small { grid-auto-columns: 124px; gap: 16px; }
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 26px 20px; padding: 2px 6px 6px 2px; }

@@ -4,7 +4,7 @@ import { credentialsForm, importButton, loginPanel, channelPicker, accountCard, 
 import { initUpdates, updateBanner, updateSettingsRow, versionLabel } from './shared/update.js';
 import { diagnosticsView } from './shared/diagnostics.js';
 import { formatBytes, plural } from './shared/format.js';
-import { coverEl, barcode, relativeTime } from './shared/widgets.js';
+import { coverEl, bookSub, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
 import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME, pickImageFile, imageChoice } from './state.js';
@@ -280,7 +280,7 @@ function badgeText(w) {
  */
 function tileSig(w) {
   const j = jobForWork(w.id);
-  return [w.updatedAt, w.file ? 1 : 0, w.cover?.messageId || 0, S.checked.has(w.id) ? 'c' : '', j ? `${j.stage}:${j.stage === 'waiting' ? '' : j.percent || 0}` : ''].join('|');
+  return [w.updatedAt, w.file ? w.file.size || 1 : 0, w.cover?.messageId || 0, S.checked.has(w.id) ? 'c' : '', j ? `${j.stage}:${j.stage === 'waiting' ? '' : j.percent || 0}` : ''].join('|');
 }
 
 /** As obras que estão desenhadas agora, por código + assinatura, para o próximo desenho reaproveitar. */
@@ -311,7 +311,7 @@ function workTile(w) {
       h('div.tile-status', workStatus(w)),
       j && isActiveJob(j) && j.stage !== 'waiting' ? h('div.cover-progress', h('div', { style: { width: `${j.percent || 0}%` } })) : null),
     h('div.book-title.clamp-2', displayTitle(w)),
-    h('div.book-sub.ellipsis', [w.publisher || (w.authors || [])[0], FORMAT_NAME[w.format]].filter(Boolean).join(' · ')));
+    bookSub(w.publisher || (w.authors || [])[0], [FORMAT_NAME[w.format], w.file?.size ? formatBytes(w.file.size) : '']));
 }
 
 function workRow(w) {

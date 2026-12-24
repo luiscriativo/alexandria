@@ -3,7 +3,7 @@
 // escolhida, à direita — o mesmo desenho do Admin, com a mesma ficha (shared/meta-form.js).
 import { api } from './api.js';
 import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, lazyFill } from './shared/ui.js';
-import { coverEl } from './shared/widgets.js';
+import { coverEl, bookSub } from './shared/widgets.js';
 import { metaForm, lookupPatch, lookupPanel, LANGS } from './shared/meta-form.js';
 import { displayTitle, numberLabel, searchWorks, sortWorks, filterWorks, KIND_LABEL } from './shared/catalog-view.js';
 import { formatBytes, plural } from './shared/format.js';
@@ -188,7 +188,7 @@ function workTile(w) {
     h(`button.ck.tile-ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.checked.delete(w.id); else C.checked.add(w.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null),
     h('div.tile-status', w.missing ? h('span.badge.err', icon('alert'), 'arquivo sumiu') : (w.local?.alternates || []).length ? h('span.badge.outline', `+${w.local.alternates.length} ${w.local.alternates.length === 1 ? 'formato' : 'formatos'}`) : null, h('span.tg-slot', tgBadge(w)))),
   h('div.book-title.clamp-2', displayTitle(w)),
-  h('div.book-sub.ellipsis', [w.kind === 'book' ? (w.authors || [])[0] : w.publisher || (w.authors || [])[0], fmtName(w.format)].filter(Boolean).join(' · ')));
+  bookSub(w.kind === 'book' ? (w.authors || [])[0] : w.publisher || (w.authors || [])[0], [fmtName(w.format), (w.local?.size || w.file?.size) ? formatBytes(w.local?.size || w.file.size) : '']));
 }
 
 function refreshTile(w) {
