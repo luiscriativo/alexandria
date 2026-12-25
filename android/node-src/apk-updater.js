@@ -148,7 +148,9 @@ class ApkUpdater extends EventEmitter {
     if (!this.enabled || BUSY.includes(this.status.state)) return this.status;
     this.userInitiated = userInitiated;
     const before = this.status;
-    this._set({ state: 'checking', error: null });
+    // Com o aviso de versão nova já na tela, a procura automática (a cada 6 horas) não mexe nele
+    const quiet = !userInitiated && before.state === 'available';
+    if (!quiet) this._set({ state: 'checking', error: null });
     try {
       const latest = await this._latest();
       const checkedAt = Date.now();
@@ -169,7 +171,7 @@ class ApkUpdater extends EventEmitter {
       }
       if (this.pending) this.sweep({ keepPending: false }); // guardada estava uma versão mais antiga
       this._set({ state: 'available', percent: 0, resumed: false, needsPermission: false, ...found });
-      this.emit('available', this.status);
+      if (!(quiet && before.version === latest.version)) this.emit('available', this.status);
     } catch (err) {
       // A conferência sozinha, em segundo plano, não incomoda: fica como estava
       if (!userInitiated) { this._set({ ...before, state: before.state === 'checking' ? 'idle' : before.state, checkedAt: Date.now() }); return this.status; }

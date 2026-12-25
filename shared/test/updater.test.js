@@ -220,6 +220,32 @@ test('verificação automática que falha não incomoda; a pedida pela pessoa ex
   assert.deepEqual(events, ['failed', 'up-to-date']);
 });
 
+test('com o aviso de versão nova na tela, a procura automática não o tira nem avisa de novo', async (t) => {
+  const { up, lib, events, states } = setup(t);
+  up.start();
+  await up.check(false);
+  assert.equal(up.status.state, 'available');
+  // Seis horas depois, a mesma versão: o aviso fica como está, sem "procurando" no meio
+  await up.check(false);
+  assert.equal(up.status.state, 'available');
+  assert.deepEqual(states, ['checking', 'available'], 'o estado não passou por "procurando" de novo');
+  assert.deepEqual(events, ['available'], 'o aviso do sistema não se repete para a mesma versão');
+  // A procura automática falhou (sem internet): a versão já achada continua oferecida
+  lib.checkError = new Error('getaddrinfo ENOTFOUND github.com');
+  await up.check(false);
+  assert.equal(up.status.state, 'available');
+  assert.equal(up.status.version, '0.7.0');
+  // Saiu outra versão nesse meio-tempo: aí sim avisa
+  lib.checkError = null;
+  lib.latest = '0.8.0';
+  await up.check(false);
+  assert.equal(up.status.version, '0.8.0');
+  assert.deepEqual(events, ['available', 'available']);
+  // A pedido da pessoa, a procura aparece
+  await up.check(true);
+  assert.deepEqual(states, ['checking', 'available', 'checking', 'available']);
+});
+
 test('em desenvolvimento não há atualização', (t) => {
   const { up } = setup(t, { packaged: false });
   up.start();

@@ -105,7 +105,10 @@ class Updater extends EventEmitter {
     const feed = this.argv.find((a) => a.startsWith('--update-feed='))?.slice('--update-feed='.length);
     if (feed && /^http:\/\/127\.0\.0\.1(:\d+)?\//.test(feed)) autoUpdater.setFeedURL({ provider: 'generic', url: feed });
 
-    autoUpdater.on('checking-for-update', () => { if (!['downloading', 'downloaded', 'installing'].includes(this.status.state)) this._set({ state: 'checking', error: null }); });
+    // Com o aviso de versão nova já na tela, a procura automática (a cada 6 horas) não mexe nele:
+    // sem isto o aviso sumia e voltava a cada procura, e o aviso do sistema se repetia
+    const quiet = () => !this.userInitiated && this.status.state === 'available';
+    autoUpdater.on('checking-for-update', () => { if (!quiet() && !['downloading', 'downloaded', 'installing'].includes(this.status.state)) this._set({ state: 'checking', error: null }); });
     autoUpdater.on('update-available', (info) => {
       // O electron-updater repete este evento durante o download: não volta o estado
       if (['downloading', 'downloaded', 'installing'].includes(this.status.state)) return;
@@ -119,8 +122,9 @@ class Updater extends EventEmitter {
       }
       // Guardada estava outra versão (saiu uma mais nova nesse meio-tempo): não serve mais
       if (this.pendingVersion) this._sweep({ keepPending: false });
+      const again = quiet() && this.status.version === info.version; // a mesma versão, achada de novo
       this._set({ state: 'available', ...found, resumed: false });
-      this.emit('available', this.status);
+      if (!again) this.emit('available', this.status);
     });
     autoUpdater.on('update-not-available', () => {
       if (this.pendingVersion) this._sweep({ keepPending: false }); // a versão guardada saiu do ar
@@ -141,7 +145,7 @@ class Updater extends EventEmitter {
       if (this.cancelToken?.cancelled) return; // a pessoa cancelou: não é um erro
       const wasDownloading = this.status.state === 'downloading';
       // Falhas da verificação automática em segundo plano não incomodam o usuário
-      if (!this.userInitiated && !wasDownloading) { this._set({ state: 'idle', checkedAt: Date.now() }); return; }
+      if (!this.userInitiated && !wasDownloading) { this._set(quiet() ? { checkedAt: Date.now() } : { state: 'idle', checkedAt: Date.now() }); return; }
       this.cancelToken = null;
       this._set({ state: 'error', error: friendlyError(err) });
       if (wasDownloading) this._sweep({ keepPending: false }); // o pedaço baixado não fica no disco
