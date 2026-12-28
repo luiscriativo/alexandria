@@ -17,6 +17,7 @@ const { EventEmitter } = require('events');
 const { StreamServer } = require('./shared/stream-server');
 const { BookOpener } = require('./shared/books');
 const { ProgressStore } = require('./shared/progress-store');
+const { FavoritesStore } = require('./shared/favorites-store');
 const { downloadName } = require('./shared/work-names');
 const { MIME } = require('./shared/formats');
 const { SCHEMA_VERSION } = require('./shared/schema');
@@ -75,8 +76,8 @@ class Reading extends EventEmitter {
       if (e) e.pages = p;
       this.emit('pages', p);
     });
-    this.progressStores = new Map(); // de quem ('' = administrador, ou o id do usuário) → ProgressStore
-    this.progressFor = null;
+    this.personal = new Map(); // de quem ('' = administrador, ou o id do usuário) → { progress, favorites }
+    this.personalFor = null;
     this.remoteWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
   }
 
@@ -205,39 +206,43 @@ class Reading extends EventEmitter {
 
   assets() { return { ok: true, pdfjs: this.pdfjsBase }; }
 
-  // ── Progresso de leitura ─────────────────────────────────────────────────
+  // ── Progresso de leitura e favoritos ─────────────────────────────────────
 
   /**
-   * O progresso é de cada biblioteca (HD) — trocar de HD não mistura as leituras — e de cada
-   * pessoa: o administrador e cada usuário do visualizador têm o seu.
+   * São de cada biblioteca (HD) — trocar de HD não mistura as leituras — e de cada pessoa: o
+   * administrador e cada usuário do visualizador têm os seus.
    */
-  _progress(userId = null) {
+  _personal(userId = null) {
     const id = this.store.libraryId;
     if (!id) return null;
-    if (this.progressFor !== id) {
+    if (this.personalFor !== id) {
       this.flush();
-      this.progressStores.clear();
-      this.progressFor = id;
+      this.personal.clear();
+      this.personalFor = id;
     }
     const who = /^[0-9a-f]{1,32}$/.test(String(userId || '')) ? String(userId) : '';
-    if (!this.progressStores.has(who)) this.progressStores.set(who, new ProgressStore(this.configDir, `leitura-${id.slice(0, 8)}${who ? `-${who}` : ''}.json`));
-    return this.progressStores.get(who);
+    if (!this.personal.has(who)) {
+      const tail = `${id.slice(0, 8)}${who ? `-${who}` : ''}.json`;
+      this.personal.set(who, { progress: new ProgressStore(this.configDir, `leitura-${tail}`), favorites: new FavoritesStore(this.configDir, `favoritos-${tail}`) });
+    }
+    return this.personal.get(who);
   }
 
-  progressAll(userId) { return this._progress(userId)?.all() || {}; }
-  progressUpdate(id, pos, userId) { return this._progress(userId)?.update(id, pos) || null; }
-  progressFinished(id, finished, userId) { return this._progress(userId)?.setFinished(id, finished) || null; }
+  progressAll(userId) { return this._personal(userId)?.progress.all() || {}; }
+  progressUpdate(id, pos, userId) { return this._personal(userId)?.progress.update(id, pos) || null; }
+  progressFinished(id, finished, userId) { return this._personal(userId)?.progress.setFinished(id, finished) || null; }
+  favoritesAll(userId) { return this._personal(userId)?.favorites.all() || {}; }
+  favoriteSet(id, on, userId) { return this._personal(userId)?.favorites.set(id, on) || {}; }
 
-  /** O usuário foi removido: o progresso de leitura dele sai junto. */
+  /** O usuário foi removido: o progresso de leitura e os favoritos dele saem junto. */
   forgetUser(userId) {
     const who = String(userId || '');
     if (!/^[0-9a-f]{1,32}$/.test(who)) return;
-    const store = this.progressStores.get(who);
-    if (store?.saveTimer) clearTimeout(store.saveTimer);
-    this.progressStores.delete(who);
+    for (const store of Object.values(this.personal.get(who) || {})) clearTimeout(store.saveTimer);
+    this.personal.delete(who);
     let names = [];
     try { names = fs.readdirSync(this.configDir); } catch { names = []; }
-    for (const n of names) if (n.startsWith('leitura-') && n.endsWith(`-${who}.json`)) fs.rmSync(path.join(this.configDir, n), { force: true });
+    for (const n of names) if (/^(leitura|favoritos)-/.test(n) && n.endsWith(`-${who}.json`)) fs.rmSync(path.join(this.configDir, n), { force: true });
   }
 
   // ── Baixar pelo navegador ────────────────────────────────────────────────
@@ -250,7 +255,7 @@ class Reading extends EventEmitter {
     return { file, name: downloadName({ ...w, format: fmt }), size: fs.statSync(file).size, mimeType: MIME[fmt] || 'application/octet-stream' };
   }
 
-  flush() { for (const s of this.progressStores.values()) if (s.saveTimer) s.flush(); }
+  flush() { for (const p of this.personal.values()) for (const s of Object.values(p)) if (s.saveTimer) s.flush(); }
 
   shutdown() {
     this.opened.clear();

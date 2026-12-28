@@ -14,7 +14,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEMO_CHANNEL = { id: '1001', title: 'Biblioteca de Alexandria', isBroadcast: true, isCreator: true, isAdmin: true, canPost: true, isPrivate: true };
 /**
  * Os outros canais de mentira desta conta, cada um numa pasta; só existem depois de criados:
- * channel-2 é a estante pessoal e channel-3 guarda o progresso de leitura.
+ * channel-2 é a estante pessoal e channel-3 guarda o progresso de leitura e os favoritos.
  */
 const OWN_CHANNELS = { 'channel-2': '2002', 'channel-3': '2003' };
 
@@ -302,10 +302,13 @@ class FakeTelegramService extends EventEmitter {
     return { messageId: id };
   }
 
+  /** O arquivo deste serviço no canal (ver TelegramService): o segundo arquivo leva o nome em "doc". */
+  _isDoc(m) { return m.type === 'catalog' && (m.doc || null) === (this.secondDoc ? this.docName : null); }
+
   async readCatalog() {
     this._require();
     await sleep(250);
-    const m = this._index().find((x) => x.type === 'catalog');
+    const m = this._index().find((x) => this._isDoc(x));
     if (!m) return null;
     return { data: fs.readFileSync(path.join(this.dir, m.file)), messageId: m.id, editDate: m.editDate || m.date, stamp: this._docStampOf(m) };
   }
@@ -314,7 +317,7 @@ class FakeTelegramService extends EventEmitter {
   _docStampOf(m) { return `${m.editDate || m.date}:${m.rev || 0}`; }
 
   async docStamp(messageId) {
-    const m = this._index().find((x) => x.id === Number(messageId) && x.type === 'catalog');
+    const m = this._index().find((x) => x.id === Number(messageId) && this._isDoc(x));
     return m ? this._docStampOf(m) : null;
   }
 
@@ -327,9 +330,9 @@ class FakeTelegramService extends EventEmitter {
     this._require();
     await sleep(300);
     const list = this._index();
-    let m = list.find((x) => x.id === Number(previousMessageId) && x.type === 'catalog');
+    let m = list.find((x) => x.id === Number(previousMessageId) && this._isDoc(x));
     const now = Math.floor(Date.now() / 1000);
-    if (!m) { m = { id: this._nextId(list), type: 'catalog', file: 'catalog.json.gz', date: now }; list.push(m); }
+    if (!m) { m = { id: this._nextId(list), type: 'catalog', file: this.secondDoc ? this.docName : 'catalog.json.gz', ...(this.secondDoc ? { doc: this.docName } : {}), date: now }; list.push(m); }
     m.caption = caption;
     m.editDate = now;
     m.rev = (m.rev || 0) + 1;

@@ -133,6 +133,12 @@ test('do canal até abrir: catálogo, obra guardada no aparelho e progresso', as
   assert.equal(p.fraction, 0.4);
   assert.equal((await rpc('progress:all'))[WORK].label, 'Capítulo 2');
 
+  // Favoritar: fica no aparelho e vai sozinho para o canal da conta
+  assert.ok((await rpc('favorites:set', WORK, true))[WORK].updatedAt > 0);
+  assert.deepEqual(Object.keys(await rpc('favorites:all')), [WORK]);
+  await until(async () => (await rpc('favorites:syncState')).status === 'ok');
+  assert.deepEqual(await rpc('favorites:set', WORK, false), {});
+
   await rpc('library:clear');
   assert.deepEqual((await rpc('library:status')).cached, []);
   assert.equal((await rpc('book:open', 'nao-existe')).ok, false);

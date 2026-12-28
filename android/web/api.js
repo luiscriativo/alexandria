@@ -258,6 +258,12 @@ window.api = {
     sync: () => invoke('progress:sync'),
     syncState: () => invoke('progress:syncState'),
   },
+  // Favoritos: todos, pôr ou tirar uma obra e como está a conferência com os outros aparelhos
+  favorites: {
+    all: () => invoke('favorites:all'),
+    set: (workId, on) => invoke('favorites:set', workId, on),
+    syncState: () => invoke('favorites:syncState'),
+  },
   book: {
     open: (workId) => invoke('book:open', workId),
     close: (key) => invoke('book:close', key),

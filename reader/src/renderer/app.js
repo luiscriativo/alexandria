@@ -21,6 +21,7 @@ const S = {
   info: null, settings: null, tg: null,
   cat: { status: 'empty', catalog: null, warnings: [] },
   progress: {},
+  favorites: {},        // workId → { updatedAt } (quando entrou nos favoritos)
   view: { name: 'home', params: {} },
   history: [],
   query: '',
@@ -31,6 +32,7 @@ const S = {
   fetches: new Map(),   // workId → progresso do download para ler
   kindle: { history: {}, items: new Map(), configError: null, providers: {} }, // envios para o Kindle
   progressSync: { status: 'off', error: null, at: null }, // o progresso de leitura nos outros aparelhos da conta
+  favoritesSync: { status: 'off', error: null, at: null }, // e os favoritos
   shelf: { status: 'off', error: null, works: [], jobs: [] },
   friends: { status: 'off', error: null, shelves: [], works: [] }, // estantes que amigos compartilharam com esta conta
   requests: { enabled: false, to: '', list: [] }, // pedidos de obras a quem cuida do acervo
@@ -61,18 +63,23 @@ const device = () => (onMobile() ? 'aparelho' : 'computador');
  */
 const hasShelf = () => !!api.shelf && !onServer();
 /**
- * O progresso de leitura vale nos outros aparelhos da mesma conta (computador e Android): o app
- * o guarda num canal privado só da pessoa (shared/main/progress-sync.js). No servidor não existe
- * (lá o progresso já fica no servidor).
+ * O progresso de leitura e os favoritos valem nos outros aparelhos da mesma conta (computador e
+ * Android): o app os guarda num canal privado só da pessoa (shared/main/account-sync.js). No
+ * servidor não existe (lá eles já ficam no servidor).
  */
 const hasProgressSync = () => !!api.progress.syncState && !onServer();
-/** Como está a conferência do progresso com os outros aparelhos, em palavras. */
+/** A conferência com os outros aparelhos é uma só para quem lê: vale o que mais pede atenção. */
+function syncState() {
+  const both = [S.progressSync, S.favoritesSync];
+  return ['error', 'syncing', 'off', 'ok'].map((k) => both.find((s) => s?.status === k)).find(Boolean) || {};
+}
+/** Como está essa conferência, em palavras. */
 function progressSyncText() {
-  const st = S.progressSync || {};
+  const st = syncState();
   if (st.status === 'ok') return 'Em dia com os seus outros aparelhos.';
   if (st.status === 'syncing') return 'Conferindo com os seus outros aparelhos…';
   if (st.status === 'error') return `Ainda não consegui guardar no Telegram: tento de novo sozinho. Enquanto isso, fica neste ${device()}.`;
-  if (st.status === 'off') return `Sem conexão com o Telegram: o que você ler fica neste ${device()} e segue para os outros quando a conexão voltar.`;
+  if (st.status === 'off') return `Sem conexão com o Telegram: o que você ler e favoritar fica neste ${device()} e segue para os outros quando a conexão voltar.`;
   return '';
 }
 const shelfWorks = () => (hasShelf() ? S.shelf.works || [] : []);
@@ -188,6 +195,16 @@ async function toggleFinished(work) {
   renderContent({ keepTop: true });
 }
 
+/** Põe ou tira a obra dos favoritos (a chamada diz qual dos dois: um clique repetido não desfaz). */
+async function toggleFavorite(work) {
+  const on = !isFavorite(work);
+  const r = await api.favorites.set(work.id, on);
+  if (!r || r.ok === false) { toast('error', r?.error || 'Não foi possível guardar nos favoritos.'); return; }
+  S.favorites = r;
+  toast('success', on ? 'Está nos seus favoritos.' : 'Saiu dos favoritos.', on ? { action: { label: 'Ver favoritos', run: () => go('reading', { tab: 'favorites' }) } } : {});
+  renderContent({ keepTop: true });
+}
+
 async function refreshCached() {
   const r = await api.library.status();
   if (r?.ok) { S.cached = new Set(r.cached); S.libraryStatus = r; }
@@ -196,6 +213,7 @@ async function refreshCached() {
 // ── Peças ────────────────────────────────────────────────────────────────
 
 function progressOf(work) { return S.progress[work.id] || null; }
+const isFavorite = (work) => !!S.favorites[work.id];
 
 function statusBadge(work) {
   if (work.remote) return h('span.badge.info', { title: 'Está no canal do Telegram e não no HD do servidor' }, 'Só no Telegram');
@@ -715,6 +733,7 @@ function workView() {
           w.file ? button(st === 'reading' ? (p?.pages ? `Continuar · pág. ${(p.page ?? 0) + 1}` : `Continuar${p?.label ? ` · ${p.label}` : ''}`) : st === 'finished' ? 'Ler de novo' : 'Ler', { kind: 'primary', size: 'large', iconName: 'book-open', onClick: () => read(w) }) : pendingBadge(w),
           ...(onMobile() || fromShelf(w) ? [] : downloadButtons(w)),
           offDesktop() || fromShelf(w) ? null : kindleButton(w),
+          button(isFavorite(w) ? 'Nos favoritos' : 'Favoritar', { size: 'large', iconName: isFavorite(w) ? 'heart-fill' : 'heart', title: isFavorite(w) ? 'Tirar dos favoritos' : 'Guardar em Minha estante › Favoritos', onClick: () => toggleFavorite(w) }),
           button(st === 'finished' ? 'Marcar como não lida' : 'Marcar como lida', { size: 'large', iconName: st === 'finished' ? 'x' : 'check', onClick: () => toggleFinished(w) }),
           ...offlineControls(w),
           w.mine ? button('Editar ficha', { size: 'large', iconName: 'edit', onClick: () => editShelfWork(w) }) : null,
@@ -734,10 +753,11 @@ function readingView() {
   const tab = S.view.params.tab || 'reading';
   const lists = {
     reading: continueReading(shownCatalog(), S.progress, 500).map((x) => x.work),
+    favorites: works().filter(isFavorite).sort((a, b) => (S.favorites[b.id].updatedAt || 0) - (S.favorites[a.id].updatedAt || 0)),
     finished: works().filter((w) => readingState(S.progress[w.id]) === 'finished').sort((a, b) => (S.progress[b.id].updatedAt || 0) - (S.progress[a.id].updatedAt || 0)),
     next: nextUp(shownCatalog(), S.progress, 100).map((x) => x.work),
   };
-  const labels = { reading: 'Lendo agora', finished: 'Lidas', next: 'Próximas da série' };
+  const labels = { reading: 'Lendo agora', favorites: 'Favoritos', finished: 'Lidas', next: 'Próximas da série' };
   if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
   if (hasFriends()) { lists.friends = friendWorks(); labels.friends = 'De amigos'; }
   if (hasOffline()) { lists.device = (S.offline.items || []).filter((i) => workById(i.workId)); labels.device = 'No aparelho'; }
@@ -746,8 +766,8 @@ function readingView() {
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
       h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    tab === 'mine' ? shelfPanel() : tab === 'friends' ? friendsPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState('bookmark', { reading: 'Nenhuma leitura em andamento', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
-      { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
+    tab === 'mine' ? shelfPanel() : tab === 'friends' ? friendsPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState(tab === 'favorites' ? 'heart' : 'bookmark', { reading: 'Nenhuma leitura em andamento', favorites: 'Nenhum favorito ainda', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+      { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', favorites: 'Abra a página de uma obra e use "Favoritar": ela fica guardada aqui.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
 }
 
 // ── Pedidos: pedir a quem cuida do acervo uma obra que não está nele ──────
@@ -2039,11 +2059,11 @@ function settingsStorage() {
       setting('Limite das cópias de leitura', 'HQs e e-books abertos ficam guardados para abrir rápido. PDFs abrem por trechos, sem cópia.', segmentedSetting('cacheLimitGb', [[2, '2 GB'], [4, '4 GB'], [8, '8 GB'], [16, '16 GB'], [32, '32 GB']])),
       setting('Apagar cópias de leitura', 'Libera espaço. As obras continuam no canal.', busyButton('Limpar', { iconName: 'trash', size: 'small' }, async () => { await api.library.clear(); await refreshCached(); renderContent({ keepTop: true }); toast('success', 'Cópias apagadas.'); })),
       setting('Capas', 'Guardadas para o acervo abrir rápido (até 300 MB, limpo sozinho).', busyButton('Limpar capas', { iconName: 'trash', size: 'small' }, async () => { await api.cache.clear(); toast('success', 'Capas apagadas.'); })),
-      setting('Progresso de leitura',
+      setting('Progresso e favoritos',
         hasProgressSync()
-          ? h('span', 'Onde você parou e o que já leu aparecem em todos os aparelhos em que você entrar com esta conta. ', h('span.progress-sync-text', { title: S.progressSync?.error || '' }, progressSyncText()))
-          : `Onde você parou e o que já leu ficam só neste ${device()}.`,
-        h('span.faint.mono', plural(Object.keys(S.progress).length, 'obra', 'obras')))));
+          ? h('span', 'Onde você parou, o que já leu e os seus favoritos aparecem em todos os aparelhos em que você entrar com esta conta. ', h('span.progress-sync-text', { title: syncState().error || '' }, progressSyncText()))
+          : `Onde você parou, o que já leu e os seus favoritos ficam só neste ${device()}.`,
+        h('span.faint.mono', `${plural(Object.keys(S.progress).length, 'obra', 'obras')} · ${plural(Object.keys(S.favorites).length, 'favorito', 'favoritos')}`))));
 }
 
 function settingsAbout() {
@@ -2165,7 +2185,7 @@ async function boot() {
   document.documentElement.classList.add(`platform-${S.info.platform}`);
   watchTheme(S.info.theme);
   let dlList;
-  [S.settings, S.tg, S.cat, S.progress, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.dl.list()]);
+  [S.settings, S.tg, S.cat, S.progress, S.favorites, dlList] = await Promise.all([api.settings.get(), api.tg.status(), api.catalog.get(), api.progress.all(), api.favorites.all(), api.dl.list()]);
   for (const i of dlList || []) S.dl.set(i.id, i);
   if (hasShelf()) { const st = await api.shelf.state(); if (st && st.status) S.shelf = st; }
   if (hasFriends()) { const st = await api.friends.state(); if (st && st.status) S.friends = st; }
@@ -2207,9 +2227,16 @@ async function boot() {
       if (S.welcomeStep || isViewerOpen()) return;
       if (['home', 'library', 'series', 'seriesDetail', 'work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
     });
-    api.on('progress:sync', (st2) => {
-      S.progressSync = st2;
-      for (const el of document.querySelectorAll('.progress-sync-text')) { el.textContent = progressSyncText(); el.title = st2.error || ''; }
+    const paintSync = () => { for (const el of document.querySelectorAll('.progress-sync-text')) { el.textContent = progressSyncText(); el.title = syncState().error || ''; } };
+    api.on('progress:sync', (st2) => { S.progressSync = st2; paintSync(); });
+    const fav = await api.favorites.syncState();
+    if (fav?.status) S.favoritesSync = fav;
+    api.on('favorites:sync', (st2) => { S.favoritesSync = st2; paintSync(); });
+    // Favoritou (ou tirou) em outro aparelho: só a página da obra e a Minha estante mostram isso
+    api.on('favorites:changed', (all) => {
+      S.favorites = all || {};
+      if (S.welcomeStep || isViewerOpen()) return;
+      if (['work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
     });
   }
   if (api.requests) {

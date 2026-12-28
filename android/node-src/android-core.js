@@ -29,6 +29,8 @@ const { SecretBox } = require('./secret-box');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ProgressSync } = require('./shared/progress-sync');
+const { FavoritesStore } = require('./shared/favorites-store');
+const { FavoritesSync } = require('./shared/favorites-sync');
 const { ApkUpdater } = require('./apk-updater');
 const { ReadingCache } = require('./library');
 const { BookOpener } = require('./books');
@@ -132,6 +134,11 @@ class AndroidCore extends EventEmitter {
     this.progressSync = new ProgressSync({ dir: this.dataDir, store: this.progress, telegram: this.telegram });
     this.progressSync.on('progress', (all) => this.send('progress:changed', all));
     this.progressSync.on('state', (st) => this.send('progress:sync', st));
+    // Os favoritos, no mesmo canal (shared/main/favorites-sync.js)
+    this.favorites = new FavoritesStore(this.dataDir);
+    this.favoritesSync = new FavoritesSync({ dir: this.dataDir, store: this.favorites, telegram: this.telegram, channel: this.progressSync.channel });
+    this.favoritesSync.on('favorites', (all) => this.send('favorites:changed', all));
+    this.favoritesSync.on('state', (st) => this.send('favorites:sync', st));
     this.cache = new ReadingCache({ dir: path.join(this.dataDir, 'obras'), telegram: this.telegram, getChannelId, getLimitBytes: () => this.settings.get('cacheLimitGb') * GB });
     // No celular, HQ em CBZ abre por streaming (só as páginas pedidas vêm do canal); o que a pessoa
     // quiser ter sem internet ela baixa (offline)
@@ -190,9 +197,9 @@ class AndroidCore extends EventEmitter {
     this.catalog.on('updated', (c) => this.send('catalog:updated', { works: c.works.length }));
     this.cache.on('fetch', (p) => this.send('book:fetch', p));
     this.opener.on('pages', (p) => this.send('book:pages', p));
-    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); this.friends.refresh().catch(() => {}); this.progressSync.sync(); this.progressSync.start(); });
+    this.on('channel-ready', () => { this.catalog.loadCached(); this.catalog.refresh(); this.shelf.open(); this.friends.refresh().catch(() => {}); for (const s of [this.progressSync, this.favoritesSync]) { s.sync(); s.start(); } });
     this.on('channel-changed', () => { this.opener.closeAll(); this.catalog.reset(); });
-    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); this.progressSync.reset(); });
+    this.on('logged-out', () => { this.catalog.reset(); this.shelf.reset(); this.friends.reset(); this.progressSync.reset(); this.favoritesSync.reset(); });
 
     // Atualização pelo próprio app (apk-updater.js). Na demonstração e no APK de teste não há o
     // que procurar no GitHub, a não ser com um servidor local fazendo o papel dele (testes)
@@ -228,6 +235,9 @@ class AndroidCore extends EventEmitter {
     this.progress?.flush();
     this.progressSync?.stop();
     this.progressSync?.flush();
+    this.favorites?.flush();
+    this.favoritesSync?.stop();
+    this.favoritesSync?.flush();
     this.shelf?.flush();
     this.catalog?.stop();
     this.friends?.stop();
@@ -269,7 +279,7 @@ class AndroidCore extends EventEmitter {
    */
   wake() {
     if (this.telegram.status.state !== 'ready' || (this.settings.get('channelId') && !this.telegram.channel)) this.ensureConnected().catch(() => {});
-    else { this.catalog.refresh(); this.progressSync.check(); }
+    else { this.catalog.refresh(); this.progressSync.check(); this.favoritesSync.check(); }
   }
 
   async openChannel(channelId) {
@@ -589,7 +599,7 @@ class AndroidCore extends EventEmitter {
     this.handle('progress:all', () => this.progress.all());
     this.handle('progress:update', (workId, pos) => this.progress.update(workId, pos));
     this.handle('progress:finished', (workId, finished) => { const r = this.progress.setFinished(workId, finished); this.progressSync.flushSoon(); return r; });
-    for (const [channel, fn] of Object.entries(this.progressSync.handlers())) this.handle(channel, fn);
+    for (const [channel, fn] of Object.entries({ ...this.progressSync.handlers(), ...this.favoritesSync.handlers() })) this.handle(channel, fn);
 
     this.handle('book:open', async (workId) => {
       const mine = this.shelf.getWork(workId);

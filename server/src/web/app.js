@@ -415,7 +415,7 @@ function usersCard() {
         h('span.small.faint', { style: { flex: '1 1 160px' } }, u.sessions ? plural(u.sessions, 'navegador com a sessão aberta', 'navegadores com a sessão aberta') : 'Sem sessão aberta'),
         button('Trocar a senha', { size: 'small', iconName: 'key', onClick: () => changeUserPassword(u, paint) }),
         busyButton('Remover', { size: 'small', kind: 'ghost danger', iconName: 'trash', busyLabel: 'Removendo…' }, async () => {
-          if (!(await confirmDialog({ title: 'Remover ' + u.name + '?', message: u.name + ' não entra mais no visualizador e o progresso de leitura dessa pessoa é apagado. O acervo não muda.', confirmLabel: 'Remover', danger: true, iconName: 'trash' }))) return;
+          if (!(await confirmDialog({ title: 'Remover ' + u.name + '?', message: u.name + ' não entra mais no visualizador e o progresso de leitura e os favoritos dessa pessoa são apagados. O acervo não muda.', confirmLabel: 'Remover', danger: true, iconName: 'trash' }))) return;
           const r = await api.auth.removeUser(u.id);
           if (!r?.ok) { toast('error', r?.error || 'Não foi possível remover o usuário.'); return; }
           paint(r.users);
@@ -445,7 +445,7 @@ function usersCard() {
   } }, h('div.field', h('label', { for: name.id }, 'Nome do usuário'), name), pass.el, error, h('div.row', submit));
 
   return h('div.card.set-card', h('h2', 'Usuários do visualizador'),
-    h('p', 'Pessoas que entram só para ler, com nome e senha, em ', h('code', address), '. Elas não veem o Gerenciar e cada uma tem o próprio progresso de leitura.'),
+    h('p', 'Pessoas que entram só para ler, com nome e senha, em ', h('code', address), '. Elas não veem o Gerenciar e cada uma tem o próprio progresso de leitura e os próprios favoritos.'),
     list, form);
 }
 

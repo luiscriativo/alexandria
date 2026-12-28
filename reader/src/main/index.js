@@ -9,6 +9,8 @@ const { windowsIdentity } = require('./shared/win-shortcut');
 const { CatalogManager } = require('./catalog-manager');
 const { ProgressStore } = require('./progress-store');
 const { ProgressSync } = require('./shared/progress-sync');
+const { FavoritesStore } = require('./shared/favorites-store');
+const { FavoritesSync } = require('./shared/favorites-sync');
 const { ReadingCache, DownloadQueue, publicItem, asFormat } = require('./library');
 const { BookOpener } = require('./books');
 const { Shelf } = require('./shared/shelf');
@@ -88,6 +90,8 @@ const core = new AppCore({
 let catalog;
 let progress;
 let progressSync; // o progresso de leitura nos outros aparelhos da mesma conta (shared/main/progress-sync.js)
+let favorites;
+let favoritesSync; // os favoritos nos outros aparelhos da mesma conta (shared/main/favorites-sync.js)
 let cache;
 let downloads;
 let opener;
@@ -171,6 +175,10 @@ app.whenReady().then(async () => {
   progressSync = new ProgressSync({ dir: ud, store: progress, telegram: core.telegram });
   progressSync.on('progress', (all) => core.send('progress:changed', all));
   progressSync.on('state', (st) => core.send('progress:sync', st));
+  favorites = new FavoritesStore(ud);
+  favoritesSync = new FavoritesSync({ dir: ud, store: favorites, telegram: core.telegram, channel: progressSync.channel });
+  favoritesSync.on('favorites', (all) => core.send('favorites:changed', all));
+  favoritesSync.on('state', (st) => core.send('favorites:sync', st));
   cache = new ReadingCache({ dir: path.join(ud, 'obras'), telegram: core.telegram, getChannelId: () => core.settings.get('channelId'), getLimitBytes: () => core.settings.get('cacheLimitGb') * GB });
   downloads = new DownloadQueue({ telegram: core.telegram, cache, getDir: downloadsDir });
   opener = new BookOpener({ cache, stream: core.stream, pagesDir: path.join(ud, 'paginas') });
@@ -241,9 +249,9 @@ app.whenReady().then(async () => {
     if (doneInBatch) core.notify('Downloads concluídos', `${plural(doneInBatch, 'obra baixada', 'obras baixadas')} em ${downloadsDir()}. Clique para abrir a pasta.`, () => shell.openPath(downloadsDir()));
     doneInBatch = 0;
   });
-  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); shelf.open(); friends.refresh().catch(() => {}); progressSync.sync(); progressSync.start(); });
+  core.on('channel-ready', () => { catalog.loadCached(); catalog.refresh(); shelf.open(); friends.refresh().catch(() => {}); for (const s of [progressSync, favoritesSync]) { s.sync(); s.start(); } });
   core.on('channel-changed', () => { opener.closeAll(); catalog.reset(); });
-  core.on('logged-out', () => { catalog.reset(); shelf.reset(); friends.reset(); progressSync.reset(); });
+  core.on('logged-out', () => { catalog.reset(); shelf.reset(); friends.reset(); progressSync.reset(); favoritesSync.reset(); });
 
   handle('catalog:get', () => {
     if (catalog.state.status === 'empty') catalog.loadCached();
@@ -254,7 +262,7 @@ app.whenReady().then(async () => {
   handle('progress:all', () => progress.all());
   handle('progress:update', (workId, pos) => progress.update(workId, pos));
   handle('progress:finished', (workId, finished) => { const r = progress.setFinished(workId, finished); progressSync.flushSoon(); return r; });
-  for (const [channel, fn] of Object.entries(progressSync.handlers())) handle(channel, fn);
+  for (const [channel, fn] of Object.entries({ ...progressSync.handlers(), ...favoritesSync.handlers() })) handle(channel, fn);
 
   handle('book:open', async (workId) => {
     const mine = shelf.getWork(workId);
@@ -342,8 +350,8 @@ app.whenReady().then(async () => {
   });
 
   const win = core.createWindow();
-  // Voltou para a janela (pode ter lido no celular nesse meio-tempo): confere o progresso
-  win.on('focus', () => progressSync.check());
+  // Voltou para a janela (pode ter lido no celular nesse meio-tempo): confere o progresso e os favoritos
+  win.on('focus', () => { progressSync.check(); favoritesSync.check(); });
   win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(ZOOM[core.settings.get('textSize')] || 1));
   catalog.loadCached(); // mostra o acervo mesmo antes de conectar
   catalog.startPolling();
@@ -357,6 +365,9 @@ app.on('before-quit', () => {
   progress?.flush();
   progressSync?.stop();
   progressSync?.flush();
+  favorites?.flush();
+  favoritesSync?.stop();
+  favoritesSync?.flush();
   shelf?.flush();
   catalog?.stop();
   friends?.stop();

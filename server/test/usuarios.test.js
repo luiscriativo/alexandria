@@ -177,3 +177,28 @@ test('progresso de leitura: cada pessoa tem o seu, e o do usuário removido é a
   assert.equal(files().length, 1);
   assert.equal((await all(s.admin))['obra-1'].page, 3, 'o do administrador continua');
 });
+
+test('favoritos: cada pessoa tem os seus, ficam no servidor e saem com o usuário', async (t) => {
+  const s = await boot(t);
+  await s.rpc(s.admin, 'library:init', {});
+  const ana = await s.post('/api/auth/user-add', { name: 'Ana', password: SENHA_ANA }, s.admin);
+  const anaCookie = (await s.post('/api/auth/login', { user: 'Ana', password: SENHA_ANA })).cookie;
+  const ids = async (cookie) => Object.keys((await s.rpc(cookie, 'reader:favorites:all')).body).sort();
+  assert.deepEqual(await ids(s.admin), []);
+
+  await s.rpc(s.admin, 'reader:favorites:set', 'obra-1', true);
+  await s.rpc(anaCookie, 'reader:favorites:set', 'obra-1', true);
+  const r = await s.rpc(anaCookie, 'reader:favorites:set', 'obra-2', true);
+  assert.deepEqual(Object.keys(r.body).sort(), ['obra-1', 'obra-2']);
+  await s.rpc(anaCookie, 'reader:favorites:set', 'obra-1', false);
+  assert.deepEqual(await ids(anaCookie), ['obra-2']);
+  assert.deepEqual(await ids(s.admin), ['obra-1']);
+  assert.notEqual((await s.post('/api/rpc/reader:favorites:all', { args: [] })).status, 200, 'sem entrar, nada');
+
+  s.core.reading.flush();
+  const files = () => fs.readdirSync(s.configDir).filter((n) => n.startsWith('favoritos-'));
+  assert.equal(files().length, 2);
+  await s.post('/api/auth/user-remove', { id: ana.body.user.id }, s.admin);
+  assert.equal(files().length, 1);
+  assert.deepEqual(await ids(s.admin), ['obra-1']);
+});

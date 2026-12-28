@@ -163,6 +163,11 @@ window.api = {
     update: (workId, pos) => invoke('reader:progress:update', workId, pos),
     finished: (workId, done) => invoke('reader:progress:finished', workId, done),
   },
+  // Favoritos: ficam no servidor, os de cada pessoa separados
+  favorites: {
+    all: () => invoke('reader:favorites:all'),
+    set: (workId, on) => invoke('reader:favorites:set', workId, on),
+  },
   book: {
     open: (workId) => invoke('reader:book:open', workId),
     close: (key) => invoke('reader:book:close', key),

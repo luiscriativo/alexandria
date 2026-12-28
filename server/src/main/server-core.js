@@ -320,11 +320,13 @@ class ServerCore extends EventEmitter {
     // Ler no navegador (as telas do leitor de desktop, servidas pelo acervo do HD)
     const reading = this.reading;
     // Um usuário do visualizador vê só o que está no HD (trazer do canal é do administrador) e tem
-    // o próprio progresso de leitura
+    // o próprio progresso de leitura e os próprios favoritos
     this.handle('reader:catalog', function () { return reading.catalogState({ remote: !this.userId }); });
     this.handle('reader:progress:all', function () { return reading.progressAll(this.userId); });
     this.handle('reader:progress:update', function (id, pos) { return reading.progressUpdate(id, pos, this.userId); });
     this.handle('reader:progress:finished', function (id, finished) { return reading.progressFinished(id, finished, this.userId); });
+    this.handle('reader:favorites:all', function () { return reading.favoritesAll(this.userId); });
+    this.handle('reader:favorites:set', function (id, on) { return reading.favoriteSet(id, on, this.userId); });
     this.handle('reader:book:open', async (id) => ({ ok: true, book: await reading.open(id) }));
     this.handle('reader:book:close', (key) => { reading.close(key); return { ok: true }; });
     this.handle('reader:book:assets', () => reading.assets());

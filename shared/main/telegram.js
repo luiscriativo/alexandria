@@ -732,7 +732,8 @@ class TelegramService extends EventEmitter {
 
   /**
    * O arquivo que este canal guarda. Num canal aberto com secondary() pode ser outro que não o
-   * catálogo (docName): o progresso de leitura (progress-sync.js) é lido e gravado do mesmo jeito.
+   * catálogo (docName): o progresso de leitura e os favoritos (account-sync.js) são lidos e
+   * gravados do mesmo jeito. Com secondDoc, é o segundo arquivo do canal: não toma a fixação do primeiro.
    */
   _docName() { return this.docName || CATALOG_FILENAME; }
 
@@ -819,7 +820,7 @@ class TelegramService extends EventEmitter {
     }
     const msg = await client.sendFile(channel, { file: file(), caption, forceDocument: true, silent: true });
     this.lastDocStamp = this._docStampOf(msg);
-    await this._pinQuietly(msg.id);
+    if (!this.secondDoc) await this._pinQuietly(msg.id);
     if (previousMessageId && Number(previousMessageId) !== msg.id) await this.deleteMessages([Number(previousMessageId)]).catch(() => {});
     return msg.id;
   }

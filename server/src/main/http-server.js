@@ -38,7 +38,7 @@ const CSP = "default-src 'self'; img-src 'self' data: blob: https:; font-src 'se
 const CSP_READER = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
 
 /** O que um usuário do visualizador pode pedir: só o que as telas de leitura usam. */
-const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:all', 'reader:progress:update', 'reader:progress:finished', 'reader:book:open', 'reader:book:close', 'reader:book:assets',
+const READER_CHANNELS = new Set(['app:info', 'reader:catalog', 'reader:progress:all', 'reader:progress:update', 'reader:progress:finished', 'reader:favorites:all', 'reader:favorites:set', 'reader:book:open', 'reader:book:close', 'reader:book:assets',
   'reader:requests:info', 'reader:requests:search', 'reader:requests:send', 'reader:requests:cancel', 'reader:requests:notified']);
 /** Os avisos que chegam a um usuário do visualizador (o resto é do Gerenciar). */
 const READER_EVENTS = new Set(['work:saved', 'work:removed', 'catalog:reload', 'library:status', 'book:pages']);
