@@ -1,4 +1,20 @@
-# ✨ Alexandria 0.10.0 — Continue no computador o que começou no celular, e o Android se atualiza sozinho
+# ✨ Alexandria 0.11.0 — Favoritos, iguais no celular e no computador
+
+### ❤️ Favoritos (Alexandria, Android e Ler do servidor)
+- **Guarde as obras de que você gosta, ou que quer ler depois.** Na página de qualquer obra, do acervo, sua ou de um amigo, use "Favoritar". Para tirar, é só tocar em "Nos favoritos".
+- **Elas ficam em Minha estante › Favoritos**, com as mais recentes primeiro.
+- **Favoritou no celular, aparece no computador, e o contrário.** Vale em todos os aparelhos em que você entrar com a mesma conta do Telegram, sem ligar nem configurar nada. Com os dois abertos, leva até uns dois minutos.
+- **Só você vê os seus favoritos.** Eles ficam no canal privado "Alexandria · Leitura", o mesmo que guarda onde você parou. Se você ainda não tem esse canal, o primeiro favorito o cria. Quem recebe o convite da sua estante não vê os favoritos.
+- Sem internet, o favorito fica no aparelho e segue quando a conexão voltar.
+- Um aparelho que ainda está na 0.10.0 não mostra os favoritos, mas também não os apaga. Atualize todos para vê-los em todos.
+
+### 🔄 Atualização (Alexandria, Admin e Android)
+- **O aviso de versão nova não some mais sozinho.** A procura automática, feita de tempos em tempos, tirava o aviso da tela e o trazia de volta, e às vezes repetia o aviso do sistema.
+
+### 🗂️ Servidor
+- **Favoritos em Ler**, guardados no servidor: cada pessoa tem os seus, em qualquer navegador. Eles não se misturam com os do Telegram.
+
+## Na 0.10.0 — Continue no computador o que começou no celular, e o Android se atualiza sozinho
 
 ### 🔄 Parou num aparelho, continua no outro (Alexandria e Android)
 - **O que você leu no celular aparece no computador, e o contrário.** Onde você parou em cada obra e o que já terminou passam a valer em todos os aparelhos em que você entrar com a mesma conta do Telegram.
