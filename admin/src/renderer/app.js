@@ -7,7 +7,7 @@ import { formatBytes, plural } from './shared/format.js';
 import { coverEl, bookSub, barcode, relativeTime } from './shared/widgets.js';
 import { adminMark } from './shared/logos.js';
 import { KIND_LABEL, displayTitle, subtitleOf, numberLabel, catalogStats, catalogCodes, seriesList, searchWorks, filterWorks, sortWorks, normalize, cachedFor } from './shared/catalog-view.js';
-import { S, api, go, setNavigate, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME, pickImageFile, imageChoice } from './state.js';
+import { S, api, go, setNavigate, setPanelHidden, works, workById, imageUrl, fileUrl, jobForWork, jobsChanged, isActiveJob, workStatus, filesFromDrop, FORMAT_NAME, pickImageFile, imageChoice } from './state.js';
 import { importView, draftInspector, onImportState, setImportRepaint, addPaths, pickFiles, pickFolder, firstSteps, importPending, paintScan } from './import-view.js';
 import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
@@ -39,18 +39,29 @@ setNavigate(async (name, params = {}) => {
 const TITLES = { library: 'Acervo', import: 'Importar', queue: 'Fila de envio', series: 'Séries', search: 'Buscar', downloads: 'Downloads', tgsources: 'Fontes do Telegram', requests: 'Pedidos', settings: 'Configurações', diagnostics: 'Diagnóstico' };
 /** Há uma ficha para mostrar nesta tela? (uma obra escolhida no Acervo, ou obras na Importar) */
 const panelAvailable = () => (S.view.name === 'search' ? searchPanelOpen() : S.view.name === 'series' ? seriesPanelOpen() : S.view.name === 'import' ? importPending() > 0 : S.view.name === 'library' && !!S.selected && !!workById(S.selected));
-// A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira; a escolha fica guardada
-let panelHidden = localStorage.getItem('admin-ficha-oculta') === '1';
-const hasPanel = () => panelAvailable() && (['search', 'series'].includes(S.view.name) || !panelHidden); // a ficha da busca abre e fecha por conta própria
+// A ficha (painel da direita) pode ser ocultada para a lista ocupar a janela inteira (S.panelHidden,
+// em state.js). Clicar numa obra do Acervo ou num arquivo da Importar abre a ficha de novo.
+const hasPanel = () => panelAvailable() && (['search', 'series'].includes(S.view.name) || !S.panelHidden); // a ficha da busca abre e fecha por conta própria
 function togglePanel() {
-  panelHidden = !panelHidden;
-  try { localStorage.setItem('admin-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta sessão */ }
+  setPanelHidden(!S.panelHidden);
   renderContent({ keepTop: true });
 }
-/** Botão do cabeçalho que oculta ou mostra a ficha (só nas telas que têm ficha). */
+/**
+ * Botão do cabeçalho que oculta ou mostra a ficha (só nas telas que têm ficha). Sem uma obra
+ * escolhida não há ficha para mostrar nem para ocultar: o botão fica desligado e diz por quê
+ * (antes ele aceitava o clique e nada acontecia, o que parecia defeito).
+ */
 function panelToggle() {
   if (!['library', 'import'].includes(S.view.name)) return null;
-  return button('', { size: 'small', kind: panelHidden ? 'ghost' : '', iconName: 'panel-right', title: panelHidden ? 'Mostrar a ficha (painel da direita)' : 'Ocultar a ficha (painel da direita)', onClick: togglePanel });
+  const can = panelAvailable();
+  const open = can && !S.panelHidden;
+  const title = !can ? (S.view.name === 'library' ? 'Clique numa obra para abrir a ficha dela' : 'A ficha aparece quando houver arquivos na lista')
+    : open ? 'Ocultar a ficha (clicar numa obra abre de novo)' : 'Mostrar a ficha';
+  const b = button('', { size: 'small', kind: open ? '' : 'ghost', iconName: 'panel-right', title, disabled: !can, onClick: togglePanel });
+  b.classList.add('panel-toggle');
+  b.setAttribute('aria-label', title);
+  b.setAttribute('aria-pressed', String(open));
+  return b;
 }
 
 // ── Estrutura: barra de ícones + cabeçalho + conteúdo (+ ficha) + rodapé ──
@@ -217,6 +228,10 @@ function renderPanel({ force = false } = {}) {
   if (!el) return;
   const show = hasPanel();
   root.querySelector('.a-body')?.classList.toggle('with-panel', show);
+  // O botão do cabeçalho acompanha (escolher uma obra redesenha só a ficha, não o cabeçalho)
+  const toggle = root.querySelector('.a-top .panel-toggle');
+  const fresh = toggle ? panelToggle() : null;
+  if (toggle && fresh && (toggle.disabled !== fresh.disabled || toggle.title !== fresh.title)) toggle.replaceWith(fresh);
   if (!show) { clear(el); panelKey = ''; panelSig = ''; return; }
   const key = S.view.name === 'search' ? `s:${S.search?.open}` : S.view.name === 'series' ? `r:${S.seriesView?.open}` : S.view.name === 'import' ? `i:${S.impSelected}` : `w:${S.selected}`;
   // Não redesenha a ficha enquanto você digita nela (o estado chega a cada obra analisada)
@@ -341,7 +356,8 @@ function workRow(w) {
 }
 
 function select(id) {
-  S.selected = S.selected === id ? null : id;
+  // Com a ficha oculta, o clique numa obra (até na que já estava escolhida) abre a ficha dela
+  if (S.panelHidden) { setPanelHidden(false); S.selected = id; } else S.selected = S.selected === id ? null : id;
   root.querySelectorAll('[data-work]').forEach((el) => el.classList.toggle(el.tagName === 'TR' ? 'selected' : 'sel', el.dataset.work === S.selected));
   renderPanel({ force: true });
 }

@@ -38,7 +38,7 @@ export const C = {
   upload: null,         // envio pelo navegador em andamento: { done, total, bytes, bytesTotal, current, skipped, failed, abort }
 };
 
-let host = { repaint: () => {}, go: () => {}, libraryOk: () => false };
+let host = { repaint: () => {}, go: () => {}, libraryOk: () => false, openPanel: () => {} };
 export function setCatalogHost(h2) { host = { ...host, ...h2 }; }
 
 export const workById = (id) => C.works.find((w) => w.id === id) || null;
@@ -238,7 +238,7 @@ function visibleWorks() {
 
 function workTile(w) {
   const on = C.checked.has(w.id);
-  const open = () => { C.selected = w.id; host.repaint({ keepScroll: true }); };
+  const open = () => { C.selected = w.id; host.openPanel(); host.repaint({ keepScroll: true }); };
   return h(`article.book.tile${C.selected === w.id ? '.sel' : ''}${on ? '.checked' : ''}${w.missing ? '.pending' : ''}`, {
     dataset: { work: w.id }, tabindex: 0, title: displayTitle(w), onclick: open,
     onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
@@ -312,7 +312,7 @@ export function libraryView() {
     body = repeatedView({
       groups: visibleDups(), workById, coverSrc: (w) => coverUrl(w, true), fileOf: (w) => ({ size: w.local?.size || 0, name: w.local?.file || '' }), formatName: fmtName,
       canChange: ok, selected: C.selected, intro: 'as outras vão para a lixeira da biblioteca', initial: dupRows, onGrow: (n) => { dupRows = n; },
-      onOpen: (w) => { C.selected = w.id; host.repaint({ keepScroll: true }); }, onKeep: keepRepeated, onDistinct: distinctRepeated,
+      onOpen: (w) => { C.selected = w.id; host.openPanel(); host.repaint({ keepScroll: true }); }, onKeep: keepRepeated, onDistinct: distinctRepeated,
     });
   } else if (!all.length && remote) {
     body = emptyState('send', 'Nada só no Telegram', 'Tudo o que está no canal também está no HD.');
@@ -706,7 +706,7 @@ function askRow(d) {
   const on = C.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-  return h(`div.item${C.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id }, onclick: () => { C.impSelected = d.id; host.repaint({ keepScroll: true }); } },
+  return h(`div.item${C.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id }, onclick: () => { C.impSelected = d.id; host.openPanel(); host.repaint({ keepScroll: true }); } },
     check,
     coverPair(d),
     h('div.grow', { style: { minWidth: 0 } },
@@ -762,7 +762,7 @@ function row(d) {
   const on = C.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
   const sub = [d.meta.kind === 'book' ? (d.meta.authors || [])[0] : d.meta.publisher, d.meta.year, d.rel || d.name].filter(Boolean).join(' · ');
-  return h(`div.item${C.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id }, onclick: () => { C.impSelected = d.id; host.repaint({ keepScroll: true }); } },
+  return h(`div.item${C.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id }, onclick: () => { C.impSelected = d.id; host.openPanel(); host.repaint({ keepScroll: true }); } },
     check,
     h('div.item-cover', coverEl(w, draftCoverUrl(d), { label: false })),
     h('div.grow', { style: { minWidth: 0 } }, h('div.item-title.ellipsis', displayTitle(w)), h('div.small.faint.ellipsis', { title: d.rel }, sub)),

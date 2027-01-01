@@ -161,13 +161,17 @@ function bannersEl() {
   return host;
 }
 
-// A ficha (painel da direita) pode ser ocultada para a lista ocupar a página inteira; a escolha fica guardada neste navegador
+// A ficha (painel da direita) pode ser ocultada para a lista ocupar a página inteira; a escolha fica guardada neste
+// navegador. Clicar numa obra (ou num arquivo da importação) abre a ficha de novo (openPanel).
 let panelHidden = false;
 try { panelHidden = localStorage.getItem('alexandria-ficha-oculta') === '1'; } catch { panelHidden = false; }
 const showPanel = (view) => hasPanel(view) && !panelHidden;
-function togglePanel() {
-  panelHidden = !panelHidden;
+function setPanelHidden(hidden) {
+  panelHidden = hidden;
   try { localStorage.setItem('alexandria-ficha-oculta', panelHidden ? '1' : '0'); } catch { /* vale só nesta aba */ }
+}
+function togglePanel() {
+  setPanelHidden(!panelHidden);
   renderShell({ keepScroll: true });
 }
 
@@ -180,7 +184,7 @@ function panelEl() {
   const body = S.view === 'library' ? workInspector() : draftInspector();
   if (!body) return null;
   return h('aside.srv-panel', { 'aria-label': 'Ficha da obra' },
-    h('div.srv-panel-top', button('', { iconName: 'panel-right', kind: 'ghost', size: 'small', title: 'Ocultar a ficha (a obra continua escolhida)', onClick: togglePanel }), button('', { iconName: 'x', kind: 'ghost', size: 'small', title: 'Fechar a ficha', onClick: () => { if (S.view === 'library') C.selected = null; else C.impSelected = null; renderShell({ keepScroll: true }); } })),
+    h('div.srv-panel-top', button('', { iconName: 'panel-right', kind: 'ghost', size: 'small', title: 'Ocultar a ficha (clicar numa obra abre de novo)', onClick: togglePanel }), button('', { iconName: 'x', kind: 'ghost', size: 'small', title: 'Fechar a ficha', onClick: () => { if (S.view === 'library') C.selected = null; else C.impSelected = null; renderShell({ keepScroll: true }); } })),
     body);
 }
 
@@ -555,7 +559,7 @@ async function enter() {
   renderShell();
 }
 
-setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.library?.state === 'ok' });
+setCatalogHost({ repaint: (opts) => renderShell(opts), go, libraryOk: () => S.library?.state === 'ok', openPanel: () => { if (panelHidden) setPanelHidden(false); } });
 wireCatalogEvents(() => (S.entered ? S.view : null));
 setClaudeHost({ repaint: (opts) => renderShell(opts), go, view: () => (S.entered ? S.view : null), libraryOk: () => S.library?.state === 'ok', workById, coverUrl, putWork, works: () => C.works, unmark: (ids) => { for (const id of ids) C.checked.delete(id); } });
 wireClaudeEvents();

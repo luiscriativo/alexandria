@@ -6,7 +6,7 @@ import { h, clear, icon, button, busyButton, toast, modal, confirmDialog, lazyFi
 import { formatBytes, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
 import { displayTitle, numberLabel, KIND_LABEL } from './shared/catalog-view.js';
-import { S, api, go, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel, pickImageFile, imageChoice } from './state.js';
+import { S, api, go, setPanelHidden, fileUrl, imageUrl, filesFromDrop, workById, LANGS, FORMAT_NAME, isPremium, fileLimit, limitLabel, pickImageFile, imageChoice } from './state.js';
 import { metaForm, lookupPanel, lookupPatch } from './form.js';
 import { coverDialog } from './shared/claude-research.js';
 
@@ -281,7 +281,7 @@ function askRow(d) {
   const on = S.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { title: 'Marcar', onclick: (e) => { e.stopPropagation(); if (on) S.impChecked.delete(d.id); else S.impChecked.add(d.id); repaint(); } }, on ? icon('check') : null);
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; repaint(); } },
+  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; if (S.panelHidden) setPanelHidden(false); repaint(); } },
     check,
     coverPair(d),
     h('div.grow', { style: { minWidth: 0 } },
@@ -340,7 +340,7 @@ function row(d) {
   const sub = [d.meta.kind === 'book' ? (d.meta.authors || [])[0] : d.meta.publisher, d.meta.year, d.name].filter(Boolean).join(' · ');
   if (d.error) {
     const fromDl = originOf(d)?.text === 'download';
-    return h(`div.item.failed${S.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; repaint(); } },
+    return h(`div.item.failed${S.impSelected === d.id ? '.sel' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; if (S.panelHidden) setPanelHidden(false); repaint(); } },
       check,
       h('div.item-cover', coverEl(w, null, { label: false })),
       h('div.grow', { style: { minWidth: 0 } },
@@ -352,7 +352,7 @@ function row(d) {
         button('Tentar ler de novo', { size: 'small', iconName: 'refresh', onClick: (e) => { e.stopPropagation(); retryErrors([d]); } }),
         button('Tirar da lista', { kind: 'ghost', size: 'small', iconName: 'x', title: 'O arquivo original não é tocado', onClick: (e) => { e.stopPropagation(); apply(api.importer.remove([d.id])); } })));
   }
-  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; repaint(); } },
+  return h(`div.item${S.impSelected === d.id ? '.sel' : ''}${d.error ? '.failed' : ''}`, { dataset: { draft: d.id, sig: shortSig(rowSig(d)) }, onclick: () => { S.impSelected = d.id; if (S.panelHidden) setPanelHidden(false); repaint(); } },
     check,
     h('div.item-cover', coverEl(w, fileUrl(d.cover?.file), { label: false })),
     h('div.grow', { style: { minWidth: 0 } }, h('div.row', { style: { gap: '8px', minWidth: 0 } }, h('div.item-title.ellipsis', displayTitle(w)), originChip(d)), h('div.small.faint.ellipsis', { title: d.path }, sub)),

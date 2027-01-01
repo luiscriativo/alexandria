@@ -46,7 +46,17 @@ const GATED = {
 const slowMs = Number(new URLSearchParams(location.search).get('lento') || localStorage.getItem('alexandria-lento') || 0) || 0;
 export const api = gateApi(gate, window.api, GATED, { slowMs });
 
+/**
+ * A ficha (o painel da direita do Acervo e da Importar) pode ser ocultada, para a lista ocupar a
+ * janela inteira. A escolha fica guardada neste computador. Clicar numa obra abre a ficha de novo.
+ */
+export function setPanelHidden(hidden) {
+  S.panelHidden = !!hidden;
+  try { localStorage.setItem('admin-ficha-oculta', hidden ? '1' : '0'); } catch { /* vale só nesta sessão */ }
+}
+
 export const S = {
+  panelHidden: (() => { try { return localStorage.getItem('admin-ficha-oculta') === '1'; } catch { return false; } })(),
   info: null,
   settings: null,
   tg: null,
