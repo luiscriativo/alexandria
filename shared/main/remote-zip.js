@@ -16,10 +16,11 @@ class ChunkReader extends yauzl.RandomAccessReader {
    * @param {{ size: number, fetchChunk: (offset: number, limit: number) => Promise<Buffer> }} source
    * @param {AbortSignal} [signal]
    */
-  constructor(source, signal) {
+  constructor(source, signal, chunkSize = CHUNK) {
     super();
     this.source = source;
     this.signal = signal;
+    this.chunkSize = chunkSize; // pedaços menores para quem só quer o índice e o começo de algumas páginas
     this.chunks = new Map(); // deslocamento → Promise<Buffer>
     this.fetched = 0;        // blocos pedidos ao canal (para medir quanto do arquivo veio)
   }
@@ -37,15 +38,18 @@ class ChunkReader extends yauzl.RandomAccessReader {
 
   _readStreamForRange(start, end) {
     // yauzl pede [start, end): o leitor de trechos usa o fim inclusivo
-    return Readable.from(readRange({ start, end: end - 1, fetchChunk: (off, limit) => this._chunk(off, limit), signal: this.signal, concurrency: 2 }));
+    return Readable.from(readRange({ start, end: end - 1, fetchChunk: (off, limit) => this._chunk(off, limit), chunkSize: this.chunkSize, signal: this.signal, concurrency: 2 }));
   }
 }
 
 /**
- * Abre o ZIP remoto. Devolve { entries: [{ name, size }], read(name) → Buffer, close(), stats() }.
+ * Abre o ZIP remoto. Devolve { entries: [{ name, size, packed, method, offset }], read(name) → Buffer,
+ * close(), stats() }. packed, method e offset dizem onde e como a entrada está guardada (tamanho
+ * compactado, 0 = sem compressão e 8 = deflate, posição do cabeçalho dela no arquivo).
+ * chunkSize: o tamanho dos pedaços pedidos à fonte (o normal serve para ler; menor, para espiar).
  */
-function openRemoteZip(source, { signal } = {}) {
-  const reader = new ChunkReader(source, signal);
+function openRemoteZip(source, { signal, chunkSize = CHUNK } = {}) {
+  const reader = new ChunkReader(source, signal, chunkSize);
   return new Promise((resolve, reject) => {
     yauzl.fromRandomAccessReader(reader, source.size, { lazyEntries: true, autoClose: false, decodeStrings: true, strictFileNames: false, validateEntrySizes: true }, (err, zip) => {
       if (err) { reject(err); return; }
@@ -53,7 +57,7 @@ function openRemoteZip(source, { signal } = {}) {
       zip.on('entry', (e) => { if (!/\/$/.test(e.fileName)) byName.set(e.fileName, e); zip.readEntry(); });
       zip.on('error', reject);
       zip.on('end', () => resolve({
-        entries: [...byName.values()].map((e) => ({ name: e.fileName, size: e.uncompressedSize })),
+        entries: [...byName.values()].map((e) => ({ name: e.fileName, size: e.uncompressedSize, packed: e.compressedSize, method: e.compressionMethod, offset: e.relativeOffsetOfLocalHeader })),
         read: (name) => new Promise((res, rej) => {
           const entry = byName.get(name);
           if (!entry) { rej(new Error(`"${name}" não está no arquivo.`)); return; }
@@ -66,7 +70,7 @@ function openRemoteZip(source, { signal } = {}) {
           });
         }),
         close: () => { try { zip.close(); } catch { /* já fechado */ } },
-        stats: () => ({ chunks: reader.fetched, bytes: Math.min(source.size, reader.fetched * CHUNK), size: source.size }),
+        stats: () => ({ chunks: reader.fetched, bytes: Math.min(source.size, reader.fetched * chunkSize), size: source.size }),
       }));
       zip.readEntry();
     });

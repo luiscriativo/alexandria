@@ -27,6 +27,7 @@
     "demo:data": "node scripts/make-demo-data.js",
     "demo:reader": "npm run demo --prefix reader",
     "demo:admin": "npm run demo --prefix admin",
+    "demo:quality": "node scripts/make-demo-quality.js",
     "icons": "node scripts/make-icons.js"
   },
   "devDependencies": {

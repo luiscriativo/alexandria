@@ -122,6 +122,26 @@ class Imaging {
     } finally { cleanup(); }
   }
 
+  /**
+   * Uma imagem (a página de amostra de um arquivo das Fontes): { width, height, metrics } com as
+   * medidas de shared/main/image-quality.js, ou null se o Chromium não abrir a imagem.
+   */
+  async imageMetrics(input) {
+    const { url, cleanup } = this._urlFor(input);
+    try { return await this._run(`window.__imageMetrics(${JSON.stringify(url)})`); } finally { cleanup(); }
+  }
+
+  /**
+   * Uma página de um PDF publicado num endereço do servidor local (lido por trechos): quantas
+   * páginas o arquivo tem, o tamanho das imagens da página e, com withImage, a página desenhada
+   * (image.buffer, em JPEG) e as medidas dela. index null = a página do meio.
+   */
+  async pdfPage(url, index = null, withImage = false) {
+    const r = await this._run(`window.__pdfPage(${JSON.stringify(url)}, ${index == null ? 'null' : Number(index)}, ${withImage ? 'true' : 'false'})`);
+    if (r?.image) r.image = { buffer: Buffer.from(r.image.data, 'base64'), width: r.image.width, height: r.image.height };
+    return r;
+  }
+
   destroy() {
     try { this.win?.destroy(); } catch { /* já foi */ }
     this.win = null;

@@ -42,6 +42,7 @@ class StreamServer extends EventEmitter {
     this.totalBytes = 0;
     this.statsTimer = null;
     this.locals = new Map();
+    this.sources = new Map(); // fontes de trechos publicadas por um tempo (registerSource)
     this.books = new Map(); // chave → { pages: [caminho | null], waiters: Map<n, fn[]>, failed }
     this.statics = new Map(); // nome → pasta
   }
@@ -99,6 +100,17 @@ class StreamServer extends EventEmitter {
     this.locals.set(id, { path: filePath, mimeType: mimeType || mimeOfPath(filePath) });
     if (this.locals.size > 2000) this.locals.delete(this.locals.keys().next().value);
     return `${this.base()}/l/${this.token}/${id}`;
+  }
+
+  /**
+   * Publica por um tempo uma fonte de trechos ({ size, mimeType, fetchChunk, chunkSize? }) num
+   * endereço local com token, com pedidos parciais (Range): é como o PDF.js espia um PDF que está
+   * numa fonte do Telegram sem baixá-lo. release() tira do ar.
+   */
+  registerSource(source) {
+    const id = crypto.randomBytes(8).toString('hex');
+    this.sources.set(id, source);
+    return { url: `${this.base()}/r/${this.token}/${id}`, release: () => this.sources.delete(id) };
   }
 
   // ── Páginas de HQ ────────────────────────────────────────────────────────
@@ -219,9 +231,10 @@ class StreamServer extends EventEmitter {
     if (kind === 'l') { await this._sendLocal(this.locals.get(id), req, res); return; }
     if (kind === 'pg') { await this._servePage(id, rawExtra, req, res); return; }
     if (kind === 's') { await this._serveStatic(id, url.pathname.split('/').slice(4).join('/'), req, res); return; }
-    if (kind !== 'f') { res.writeHead(404); res.end(); return; }
+    if (kind !== 'f' && kind !== 'r') { res.writeHead(404); res.end(); return; }
 
-    const file = await this.resolveFile(id);
+    const file = kind === 'r' ? this.sources.get(id) : await this.resolveFile(id);
+    if (!file) { res.writeHead(404); res.end(); return; }
     const range = parseRange(req.headers.range, file.size);
     if (!range) {
       res.writeHead(416, { 'Content-Range': `bytes */${file.size}` });
@@ -246,7 +259,7 @@ class StreamServer extends EventEmitter {
     res.on('close', abort);
     this.active++;
     try {
-      for await (const part of readRange({ start: range.start, end: range.end, fetchChunk: file.fetchChunk, signal: ac.signal })) {
+      for await (const part of readRange({ start: range.start, end: range.end, fetchChunk: file.fetchChunk, ...(file.chunkSize ? { chunkSize: file.chunkSize } : {}), signal: ac.signal })) {
         if (ac.signal.aborted) break;
         this.totalBytes += part.length;
         this.bytesWindow.push([Date.now(), part.length]);

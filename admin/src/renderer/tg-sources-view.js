@@ -121,12 +121,14 @@ async function search({ keep = false, more = false } = {}) {
   if (!T.st || T.st.folderId == null) { repaintImpl({ keepTop: keep }); return; }
   const seq = ++T.seq;
   T.loading = true;
-  if (!keep && !more) { api.tgs.coversDrop(); repaintImpl({}); }
+  if (!keep && !more) { api.tgs.coversDrop(); asked.clear(); unverifiable.clear(); searchGen++; repaintImpl({}); }
   const offset = more ? T.results.length : 0;
   const r = await api.tgs.search({ q: T.q, format: T.format, source: T.source, sort: T.sort, hideOwned: T.hideOwned, seen: T.seen, offset, limit: more || !keep ? PAGE : Math.max(PAGE, T.results.length) });
   if (seq !== T.seq) return;
   T.loading = false;
   if (r?.ok) { T.results = more ? [...T.results, ...r.results] : r.results; T.total = r.total; }
+  for (const x of T.results) if (x.quality && !quality.has(x.ref)) quality.set(x.ref, x.quality);
+  recomputeBest();
   const alive = new Set(T.results.map((x) => x.ref));
   for (const ref of [...T.checked]) if (!alive.has(ref)) T.checked.delete(ref);
   repaintImpl({ keepTop: keep || more });
@@ -298,6 +300,340 @@ async function identify(r) {
   await download([{ ref: r.ref, meta }]);
 }
 
+// ── Qualidade: o que cada arquivo tem por dentro, sem baixar ──────────────
+// Só numa busca, e só para o que aparece na tela (como as capas). O processo principal espia o
+// arquivo na fonte (páginas, tamanho em pixels, compressão) e guarda a medida; aqui ela vira uma
+// linha no cartão e os selos. Comparar versões baixa uma página de cada e mede pelos pixels.
+
+const quality = new Map();   // ref → a medida (vinda com a busca ou pedida quando o cartão apareceu)
+const asked = new Set();     // refs já pedidos nesta busca (uma medida que falhou não é pedida a cada redesenho)
+const verifying = new Set(); // refs cuja página está sendo conferida agora (a líder de um grupo de versões)
+const unverifiable = new Set(); // refs cuja página não deu para conferir
+let verifyChain = Promise.resolve(); // uma página conferida de cada vez
+let searchGen = 0;           // muda a cada busca nova: o que foi pedido para a anterior não é mais conferido
+let qualityWatch = null;
+let best = new Set();        // refs com a melhor imagem entre as versões da mesma obra que estão na tela
+const IMG_TYPE = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP', gif: 'GIF', bmp: 'BMP', pdf: 'PDF' };
+/** Este arquivo e as cópias iguais dele em outras fontes. */
+const refsOf = (r) => [r.ref, ...(r.copies || []).map((c) => c.ref)];
+const qOf = (r) => quality.get(r.ref) || r.quality || null;
+const pxText = (q) => (q?.w ? `${q.w}×${q.h}` : '');
+const pagesText = (q) => (q?.pages ? `${q.exact ? '' : '~'}${q.pages.toLocaleString('pt-BR')} pág.` : '');
+
+/** Com quanta compressão as páginas foram salvas, em palavras. → { text, strong } */
+function compressionOf(q) {
+  if (!q || q.kind !== 'pages' || !q.type) return null;
+  if (q.type === 'pdf') return { text: 'não aparece em PDF', short: 'PDF', strong: false };
+  const name = IMG_TYPE[q.type] || q.type;
+  if (q.lossless) return { text: `${name}, sem perda`, short: `${name} sem perda`, strong: false };
+  if (q.q == null) return { text: name, short: name, strong: false };
+  const word = q.q >= 85 ? 'pouca compressão' : q.q >= 70 ? 'compressão moderada' : q.q >= 55 ? 'bem comprimida' : 'compressão forte';
+  return { text: `${name}, qualidade ~${q.q} (${word})`, short: `${name} ~${q.q}`, strong: q.q < 55 };
+}
+
+/** A altura da página que é detalhe de verdade (depois de medida uma página pelos pixels). */
+const realHeight = (q) => (q?.h && q.px && !q.px.unknown ? Math.round((q.h * q.px.scale) / 10) * 10 : null);
+
+/** Os avisos de um arquivo: [{ kind, text, tip }] */
+function warningsOf(q) {
+  const out = [];
+  if (!q) return out;
+  if (q.note === 'broken') out.push({ kind: 'err', text: 'Arquivo cortado', tip: 'O arquivo não abre: o envio dele para a fonte parou no meio ou ele está corrompido.' });
+  if (q.note === 'locked') out.push({ kind: 'warn', text: 'Com senha', tip: 'O arquivo está protegido por senha.' });
+  if (q.kind !== 'pages') return out;
+  const strong = q.q != null && q.q < 55;
+  if (q.px?.blocky && !strong) out.push(q.lossless || q.q == null || q.q >= 75
+    ? { kind: 'warn', text: 'Regravada', tip: 'A página foi salva antes com compressão forte e regravada depois em qualidade alta: os quadradinhos da compressão ficaram na imagem.' }
+    : { kind: 'warn', text: 'Muito comprimida', tip: 'A página mostra os quadradinhos de uma compressão forte.' });
+  else if (strong) out.push({ kind: 'warn', text: 'Muito comprimida', tip: `As páginas foram salvas em JPEG de qualidade ~${q.q}: a compressão aparece na imagem.` });
+  if (q.px?.soft) out.push({ kind: 'warn', text: 'Ampliada ou borrada', tip: `O detalhe da página equivale a uma de uns ${realHeight(q)} px de altura, não aos ${q.h} px do arquivo. Ou ela foi ampliada a partir de uma menor, ou o scan está borrado.` });
+  return out;
+}
+
+/** Uma nota para comparar versões: a altura com detalhe de verdade, descontada a compressão. 0 = sem medida. */
+function scoreOf(q) {
+  if (!q || q.kind !== 'pages' || !q.h) return 0;
+  let s = q.h * (q.px && !q.px.unknown ? q.px.scale : 1);
+  s *= q.lossless ? 1 : q.q == null ? 0.95 : q.q >= 85 ? 1 : q.q >= 70 ? 0.93 : q.q >= 55 ? 0.82 : 0.65;
+  return q.px?.blocky ? s * 0.8 : s;
+}
+
+// Palavras que não ajudam a dizer se dois arquivos são a mesma obra
+const FILLER = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'as', 'os', 'em', 'um', 'uma', 'the', 'of', 'and', 'hq', 'hqs', 'cbr', 'cbz', 'pdf', 'epub', 'mobi', 'azw3', 'br', 'scan', 'scans', 'digital', 'hd', 'completo', 'completa', 'edicao', 'volume', 'vol', 'n', 'n°', 'nº']);
+function workKey(r) {
+  const tokens = cleanName(r.name).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return { words: new Set(tokens.filter((t) => !/^\d+$/.test(t) && !FILLER.has(t))), nums: tokens.filter((t) => /^\d+$/.test(t)).map(Number).sort((a, b) => a - b).join(',') };
+}
+/** A mesma obra em outro arquivo: os mesmos números (edição, volume, ano) e quase as mesmas palavras. */
+function sameWork(a, b) {
+  if (a.nums !== b.nums) return false;
+  let inter = 0;
+  for (const w of a.words) if (b.words.has(w)) inter++;
+  const small = Math.min(a.words.size, b.words.size);
+  if (!small) return false;
+  return small === 1 ? inter === 1 && a.words.size === b.words.size : inter >= 2 && inter / small >= 0.75;
+}
+
+/** As versões da mesma obra entre os resultados: grupos de resultados (cada um com um ou mais). */
+function versionGroups(list) {
+  const keys = list.map(workKey);
+  const parent = list.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) if (find(i) !== find(j) && sameWork(keys[i], keys[j])) parent[find(j)] = find(i);
+  const groups = new Map();
+  list.forEach((r, i) => { const g = find(i); groups.set(g, [...(groups.get(g) || []), r]); });
+  return [...groups.values()];
+}
+const versionsOf = (r) => versionGroups(T.results).find((g) => g.includes(r)) || [r];
+
+const FORMAT_RANK = ['cbz', 'cbr', 'pdf', 'epub', 'azw3', 'mobi'];
+const rankOf = (r) => { const i = FORMAT_RANK.indexOf(r.ext); return i < 0 ? 9 : i; };
+/** A melhor de um grupo de versões (ou null se menos de duas têm medida). Empate: o formato mais direto, depois o arquivo menor. */
+function bestOf(group) {
+  const scored = group.map((r) => ({ r, s: scoreOf(qOf(r)) })).filter((x) => x.s > 0);
+  if (scored.length < 2) return null;
+  const top = Math.max(...scored.map((x) => x.s));
+  return scored.filter((x) => x.s >= top * 0.97).sort((a, b) => rankOf(a.r) - rankOf(b.r) || a.r.size - b.r.size)[0].r;
+}
+/**
+ * O selo "Melhor imagem" só vale para quem teve uma página conferida pelos pixels: pelos números
+ * do arquivo, uma versão esticada (página enorme, detalhe nenhum) ficaria na frente. Por isso a
+ * líder de cada grupo tem uma página buscada na fonte e medida; se ela cai, confere-se a seguinte.
+ */
+function recomputeBest() {
+  best = new Set();
+  if (!T.q) return;
+  for (const group of versionGroups(T.results)) {
+    const top = bestOf(group);
+    if (!top) continue;
+    if (qOf(top).px) { best.add(top.ref); continue; }
+    if (verifying.has(top.ref) || unverifiable.has(top.ref)) continue;
+    verifying.add(top.ref);
+    const gen = searchGen;
+    verifyChain = verifyChain.then(async () => {
+      if (gen !== searchGen) { verifying.delete(top.ref); return; }
+      const s = await api.tgs.sample(top.ref, null).catch(() => null);
+      verifying.delete(top.ref);
+      if (s?.ok && s.measure?.px) quality.set(top.ref, s.measure); else unverifiable.add(top.ref);
+      if (gen === searchGen) repaintQuality();
+    });
+  }
+}
+
+const badgeOf = (w) => h(`span.badge.${w.kind}`, { title: w.tip }, w.text);
+const bestBadge = () => h('span.badge.ok', { title: 'Entre as versões desta obra que estão na tela, é a de página com mais detalhe e menos compressão. Para conferir pelos olhos, marque as versões e use "Comparar qualidade".' }, icon('check'), 'Melhor imagem');
+
+/** O que se sabe do arquivo, numa frase (a dica do cartão e da linha). */
+function qualityTip(q) {
+  if (!q) return '';
+  if (q.kind === 'text') return q.pages ? `${q.pages.toLocaleString('pt-BR')} páginas. Livro de texto: não há página em imagem para medir.` : 'Livro de texto: não há página em imagem para medir.';
+  if (q.kind !== 'pages') return q.note === 'broken' ? 'O arquivo não abre (cortado ou corrompido).' : 'Não deu para ler este arquivo por dentro sem baixar.';
+  const c = compressionOf(q);
+  return [
+    q.pages ? `${q.exact ? '' : 'cerca de '}${q.pages.toLocaleString('pt-BR')} páginas` : '',
+    q.w ? `página de ${q.w} × ${q.h} pixels` : q.note === 'packed' ? 'páginas compactadas dentro do CBR: o tamanho delas só aparece baixando' : '',
+    realHeight(q) && q.px.scale < 1 ? `detalhe real de uns ${realHeight(q)} px de altura` : '',
+    c ? c.text : '',
+    q.pageBytes ? `${formatBytes(q.pageBytes)} por página` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+/** Preenche a linha de qualidade de um cartão ou de uma linha da lista. */
+function fillQuality(el, r) {
+  const q = qOf(r);
+  el.title = qualityTip(q);
+  if (!q) { clear(el, asked.has(r.ref) && !quality.has(r.ref) ? h('span.faint', 'medindo…') : null); return; }
+  const parts = q.kind === 'pages' ? [pagesText(q), pxText(q) || (q.note === 'packed' ? 'CBR compactado' : '')] : q.kind === 'text' ? [pagesText(q), 'texto'] : [];
+  clear(el, parts.filter(Boolean).length ? h('span.mono', parts.filter(Boolean).join(' · ')) : null,
+    best.has(r.ref) ? bestBadge() : verifying.has(r.ref) ? h('span.faint', { title: 'Buscando uma página na fonte para medir se ela foi ampliada ou regravada' }, 'conferindo a página…') : null, warningsOf(q).map(badgeOf));
+}
+
+const qualityLine = (r) => { const el = h('div.tgs-q', { dataset: { q: r.ref } }); fillQuality(el, r); return el; };
+
+/** Uma medida chegou: as linhas que estão na tela são refeitas no lugar (o "melhor" depende de todas). */
+function repaintQuality() {
+  recomputeBest();
+  for (const el of document.querySelectorAll('.page [data-q]')) { const r = T.results.find((x) => x.ref === el.dataset.q); if (r) fillQuality(el, r); }
+}
+
+async function loadQuality(ref) {
+  if (quality.has(ref)) return quality.get(ref);
+  asked.add(ref);
+  const r = await api.tgs.quality(ref);
+  if (r?.ok && r.quality) quality.set(ref, r.quality);
+  return quality.get(ref) || null;
+}
+
+/** Pede a medida de cada arquivo quando ele entra na tela (só numa busca). */
+function watchQuality(listEl) {
+  qualityWatch?.disconnect();
+  if (!T.q) return;
+  let soon = 0;
+  qualityWatch = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const el = e.target;
+      qualityWatch.unobserve(el);
+      const ref = el.dataset.q;
+      const r = T.results.find((x) => x.ref === ref);
+      if (!r || qOf(r) || asked.has(ref)) continue;
+      const wait = loadQuality(ref);
+      fillQuality(el, r); // "medindo…"
+      wait.then(() => { clearTimeout(soon); soon = setTimeout(repaintQuality, 60); });
+    }
+  }, { root: document.querySelector('.a-scroll'), rootMargin: '200px' });
+  listEl.querySelectorAll('[data-q]').forEach((el) => qualityWatch.observe(el));
+}
+
+/** A página inteira de uma amostra: cabe na janela; um clique mostra no tamanho real. */
+async function pageViewer(r, s) {
+  // Pode abrir por cima da comparação: o Esc fecha só esta janela
+  let shut = () => {};
+  const onEsc = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); shut(null); } };
+  window.addEventListener('keydown', onEsc, true);
+  try { await pageWindow(r, s, (close) => { shut = close; }); } finally { window.removeEventListener('keydown', onEsc, true); }
+}
+
+function pageWindow(r, s, onClose) {
+  const c = compressionOf({ kind: 'pages', type: s.type, q: s.q, lossless: s.lossless });
+  const box = h('div.tgs-page', h('img', { src: fileUrl(s.file), alt: `Página ${s.index + 1}`, draggable: false, title: 'Clique para ver no tamanho real', onclick: () => box.classList.toggle('real') }));
+  return modal({
+    title: `${cleanName(r.name)} · página ${s.index + 1}${s.pages ? ` de ${s.pages}` : ''}`, iconName: 'image', wide: true,
+    onOpen: (el, close) => { el.classList.add('tgs-wide'); onClose(close); },
+    body: h('div.col', { style: { gap: '10px' } },
+      h('div.row.small.muted', { style: { gap: '10px', flexWrap: 'wrap' } },
+        h('span.badge.outline', (r.ext || '?').toUpperCase()),
+        h('span.mono', `${s.width} × ${s.height}`), c ? h('span', c.short) : null, s.bytes ? h('span', formatBytes(s.bytes)) : null,
+        warningsOf({ kind: 'pages', h: s.height, q: s.q, lossless: s.lossless, px: s.judge }).map(badgeOf),
+        h('span.spacer'), h('span.faint', 'Clique na página para ver no tamanho real')),
+      box),
+    actions: [{ label: 'Fechar', kind: 'primary', value: null, autofocus: true }],
+  });
+}
+
+/** "Ver uma página" de um arquivo: busca uma do miolo na fonte (fica guardada) e mostra. */
+async function viewSample(r) {
+  const close = toast('info', 'Buscando uma página do miolo na fonte…', { timeout: 60000 });
+  const s = await api.tgs.sample(r.ref, null);
+  close?.();
+  if (!s?.ok) { toast('error', s?.error || 'Não foi possível abrir uma página deste arquivo.'); return; }
+  if (s.measure) { quality.set(r.ref, s.measure); repaintQuality(); }
+  await pageViewer(r, s);
+}
+
+const REGIONS = [['top', 'Topo', 0.22], ['mid', 'Meio', 0.5], ['low', 'Baixo', 0.78]];
+const ZOOMS = [['near', 'Perto', 0.13], ['far', 'Longe', 0.3]];
+
+/**
+ * Comparar versões: uma página de cada uma, o mesmo trecho lado a lado, com os números de cada
+ * arquivo. As páginas vêm da fonte (uma por versão) e ficam guardadas.
+ */
+async function compareVersions(list) {
+  const versions = list.slice(0, 8);
+  const hasCbr = versions.some((r) => r.ext === 'cbr');
+  const state = { turn: 0, region: 'mid', zoom: 'near', samples: new Map(), seq: 0 };
+  let order = versions; // a ordem dos cartões: a da busca até todas as páginas chegarem; depois, da melhor para a pior
+  const grid = h('div.tgs-cmp');
+  const status = h('span.small.faint');
+  let closed = false;
+
+  // A mesma página para todas: a do meio da versão mais curta. Com um CBR no meio (que só deixa
+  // chegar às primeiras páginas), uma das primeiras.
+  const pageIndex = () => {
+    if (hasCbr) return [4, 2, 6, 1][state.turn % 4];
+    const counts = versions.map((r) => qOf(r)?.pages).filter(Boolean);
+    const n = counts.length ? Math.min(...counts) : 0;
+    if (!n) return null;
+    return (Math.floor(n / 2) + state.turn * Math.max(3, Math.round(n / 7))) % n;
+  };
+
+  const crop = (r, s) => {
+    const [, , cy] = REGIONS.find((x) => x[0] === state.region);
+    const [, , rw] = ZOOMS.find((x) => x[0] === state.zoom);
+    const rh = Math.min(1, rw * (s.width / s.height)); // o quadro é quadrado
+    const x = 50;
+    const y = rh >= 1 ? 0 : (Math.max(0, Math.min(1 - rh, cy - rh / 2)) / (1 - rh)) * 100;
+    return h('button.tgs-crop', { type: 'button', title: 'Clique para ver a página inteira', style: { backgroundImage: `url("${fileUrl(s.file)}")`, backgroundSize: `${100 / rw}% auto`, backgroundPosition: `${x}% ${y}%` }, onclick: () => pageViewer(r, s) });
+  };
+
+  const card = (r) => {
+    const q = qOf(r);
+    const s = state.samples.get(r.ref);
+    const c = compressionOf(q);
+    const real = realHeight(q);
+    const busy = busyOf(r);
+    const top = bestOf(versions);
+    return h(`div.tgs-cmp-card${top === r ? '.best' : ''}`, { dataset: { cmp: r.ref } },
+      h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } }, h('span.badge.outline', (r.ext || '?').toUpperCase()), h('span.mono.small', formatBytes(r.size)), top === r ? bestBadge() : null),
+      !s ? h('div.tgs-crop.wait', icon('loader', 'spin'), h('span.small', 'Buscando a página…'))
+        : s.error ? h('div.tgs-crop.wait', icon('alert'), h('span.small', s.error))
+          : crop(r, s),
+      h('div.small.faint', s && !s.error ? `página ${s.index + 1}${s.pages ? ` de ${s.pages}` : ''} · ${s.width} × ${s.height}` : ' '),
+      kvTable([
+        ['Páginas', q?.pages ? `${q.exact ? '' : 'cerca de '}${q.pages.toLocaleString('pt-BR')}` : ''],
+        ['Página', pxText(q) ? `${pxText(q)} px` : q?.note === 'packed' ? 'compactada: só aparece baixando' : ''],
+        ['Detalhe real', q?.px && !q.px.unknown ? (q.px.scale >= 1 ? 'o tamanho todo' : `uns ${real} px de altura (${Math.round(q.px.scale * 100)}%)`) : ''],
+        ['Compressão', c ? c.text : ''],
+        ['Por página', q?.pageBytes ? formatBytes(q.pageBytes) : ''],
+        ['Fonte', r.copies?.length ? `${r.source} e mais ${r.copies.length}` : r.source],
+      ]),
+      h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } }, warningsOf(q).map(badgeOf)),
+      h('span.spacer'),
+      busy ? h('span.badge.signal', DL_STATE[busy.state]) : doneOf(r) ? h('span.badge.ok', icon('download'), 'Baixado')
+        : busyButton('Baixar esta', { size: 'small', kind: top === r ? 'primary' : '', iconName: 'download', busyLabel: 'Pondo na fila…' }, async () => { await download([{ ref: r.ref }]); paint(); }));
+  };
+
+  const paint = () => {
+    if (closed) return;
+    const waiting = versions.filter((r) => !state.samples.has(r.ref)).length;
+    status.textContent = waiting ? `Buscando uma página de cada versão… falta${waiting === 1 ? '' : 'm'} ${waiting}` : 'As páginas ficam guardadas: comparar de novo não volta à fonte.';
+    clear(grid, order.map(card));
+  };
+
+  const load = async () => {
+    const seq = ++state.seq;
+    state.samples = new Map();
+    paint();
+    // As medidas baratas primeiro (dizem quantas páginas cada versão tem), depois uma página de cada, duas por vez
+    await Promise.all(versions.map((r) => (qOf(r) ? null : loadQuality(r.ref))));
+    if (seq !== state.seq || closed) return;
+    const index = pageIndex();
+    const todo = [...versions];
+    const worker = async () => {
+      for (;;) {
+        const r = todo.shift();
+        if (!r || seq !== state.seq || closed) return;
+        const s = await api.tgs.sample(r.ref, index);
+        if (seq !== state.seq || closed) return;
+        if (s?.ok) { state.samples.set(r.ref, s); if (s.measure) quality.set(r.ref, s.measure); } else state.samples.set(r.ref, { error: s?.error || 'Não foi possível abrir uma página desta versão.' });
+        paint();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    if (seq !== state.seq || closed) return;
+    order = [...versions].sort((a, b) => scoreOf(qOf(b)) - scoreOf(qOf(a)));
+    paint();
+    repaintQuality();
+  };
+
+  const seg = (options, key) => { const el = h('div.segmented'); const fill = () => clear(el, options.map(([k, label]) => h(`button${state[key] === k ? '.active' : ''}`, { type: 'button', onclick: () => { state[key] = k; fill(); paint(); } }, label))); fill(); return el; };
+  load();
+  await modal({
+    title: `Comparar ${versions.length} versões`, iconName: 'image', wide: true,
+    onOpen: (el) => el.classList.add('tgs-wide'),
+    body: h('div.col', { style: { gap: '12px' } },
+      h('p.muted', { style: { margin: 0 } }, 'Uma página de cada versão, com o mesmo trecho lado a lado. Páginas e tamanho vêm do arquivo; "detalhe real" e os avisos vêm da página que foi medida. Os números derrubam as versões ruins; para escolher a melhor, olhe o trecho.'),
+      h('div.row', { style: { gap: '10px', flexWrap: 'wrap' } },
+        h('span.count-label', 'trecho'), seg(REGIONS, 'region'), seg(ZOOMS, 'zoom'),
+        button('Outra página', { size: 'small', iconName: 'refresh', title: 'Troca a página comparada em todas as versões', onClick: () => { state.turn++; load(); } }),
+        status),
+      grid),
+    actions: [{ label: 'Fechar', kind: 'primary', value: null, autofocus: true }],
+  });
+  closed = true;
+  repaintImpl({ keepTop: true });
+}
+
 // ── Lista ────────────────────────────────────────────────────────────────
 
 /**
@@ -340,7 +676,7 @@ async function markSeenAll() {
 }
 
 /** O botão de um item: "já verifiquei" (ou "voltar para a verificar", quando ele já está verificado). */
-const seenButton = (r, extra = {}) => button(extra.label || '', { size: 'small', kind: 'ghost', iconName: r.seen ? 'undo' : 'eye-off', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', onClick: () => markSeen([r.ref], !r.seen) });
+const seenButton = (r, extra = {}) => button(extra.label || '', { size: 'small', kind: 'ghost', iconName: r.seen ? 'undo' : 'eye-off', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', onClick: () => markSeen(refsOf(r), !r.seen) });
 
 const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['waiting', 'downloading', 'importing'].includes(d.state));
 /** Já foi baixado nesta sessão (e ainda não foi tirado da lista de downloads). */
@@ -372,9 +708,30 @@ async function openDetails(r) {
     if (gone) { toast('info', 'Este arquivo foi apagado na fonte e saiu da busca.'); search({ keep: true }); }
   });
   const busy = busyOf(r);
+  // A qualidade: o que já foi medido aparece na hora; senão, mede agora (é um arquivo só)
+  const qHost = h('div.col', { style: { gap: '8px' } });
+  const others = T.q ? versionsOf(r).filter((x) => x !== r) : [];
+  const paintQ = (close) => {
+    const q = qOf(r);
+    const c = compressionOf(q);
+    clear(qHost,
+      h('div.label', 'Qualidade'),
+      !q ? h('div.small.faint', asked.has(r.ref) ? 'Não deu para medir agora. Tente de novo daqui a pouco.' : 'Lendo o arquivo por dentro, sem baixar…')
+        : q.kind !== 'pages' ? h('div.small.faint', qualityTip(q))
+          : [kvTable([
+            ['Páginas', q.pages ? `${q.exact ? '' : 'cerca de '}${q.pages.toLocaleString('pt-BR')}` : ''],
+            ['Página', pxText(q) ? `${pxText(q)} px` : q.note === 'packed' ? 'compactada dentro do CBR: só aparece baixando' : ''],
+            ['Detalhe real', q.px && !q.px.unknown ? (q.px.scale >= 1 ? 'o tamanho todo' : `uns ${realHeight(q)} px de altura (${Math.round(q.px.scale * 100)}%)`) : ''],
+            ['Compressão', c ? c.text : ''],
+            ['Por página', q.pageBytes ? formatBytes(q.pageBytes) : ''],
+          ]), h('div.row', { style: { gap: '6px', flexWrap: 'wrap' } }, best.has(r.ref) ? bestBadge() : null, warningsOf(q).map(badgeOf))],
+      h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } },
+        q?.kind === 'pages' && q.note !== 'packed' ? button('Ver uma página', { size: 'small', iconName: 'image', title: 'Busca na fonte uma página do miolo, sem baixar o arquivo, e mede se ela foi ampliada ou regravada', onClick: () => close('sample') }) : null,
+        others.length ? button(`Comparar com ${others.length === 1 ? 'a outra versão' : `as outras ${others.length} versões`}`, { size: 'small', iconName: 'image', title: 'Uma página de cada versão desta obra, com o mesmo trecho lado a lado', onClick: () => close('compare') }) : null));
+  };
   const v = await modal({
     title: cleanName(r.name), iconName: COMIC.includes(r.ext) ? 'comic' : 'book', wide: true,
-    body: h('div.tgs-detail',
+    body: (close) => { paintQ(close); if (!qOf(r)) loadQuality(r.ref).then(() => { if (qHost.isConnected) { paintQ(close); repaintQuality(); } }); return h('div.tgs-detail',
       coverHost,
       h('div.col', { style: { gap: '12px', minWidth: 0 } },
         h('div.row', { style: { gap: '8px', flexWrap: 'wrap' } },
@@ -383,13 +740,14 @@ async function openDetails(r) {
           busy ? h('span.badge.signal', DL_STATE[busy.state]) : doneOf(r) ? h('span.badge.ok', icon('download'), 'Baixado') : null),
         kvTable([
           ['Arquivo', h('span', { style: { overflowWrap: 'anywhere' } }, r.name)],
-          ['Fonte', r.source],
+          ['Fonte', r.copies?.length ? [...new Set([r.source, ...r.copies.map((c) => c.source)])].join(', ') : r.source],
           ['Tamanho', formatBytes(r.size)],
           ['Publicado', r.date ? `${new Date(r.date).toLocaleDateString('pt-BR')} · ${relativeTime(r.date)}` : ''],
           ['No acervo', r.owned ? ownedWhy(r.owned) : ''],
         ]),
+        qHost,
         r.caption ? h('div.col', { style: { gap: '4px' } }, h('div.label', 'Legenda da mensagem'), h('div.tgs-caption', r.caption)) : null,
-        status)),
+        status)); },
     actions: [
       { label: 'Fechar', value: null },
       { label: r.seen ? 'Voltar para a verificar' : 'Já verifiquei', iconName: r.seen ? 'undo' : 'eye-off', value: 'seen' },
@@ -398,7 +756,9 @@ async function openDetails(r) {
     ].filter(Boolean),
   });
   if (gone || !v) return;
-  if (v === 'seen') await markSeen([r.ref], !r.seen); else if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
+  if (v === 'sample') await viewSample(r);
+  else if (v === 'compare') await compareVersions([r, ...others]);
+  else if (v === 'seen') await markSeen(refsOf(r), !r.seen); else if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
 }
 
 /** O cartão da grade: clicar na capa marca para baixar; clicar no título abre a ficha. */
@@ -424,11 +784,20 @@ function tile(r) {
     coverTile(r),
     h('span.cover-badge', (r.ext || '?').toUpperCase()),
     busy ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
-    h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen([r.ref], !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
+    h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen(refsOf(r), !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
     h('div.dl-status', statusBadge(r, busy))),
   h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: (e) => { e.stopPropagation(); openDetails(r); } }, cleanName(r.name)),
-  h('div.book-sub.ellipsis', r.source),
-  h('div.dl-meta', h('span.mono', formatBytes(r.size)), r.date ? h('span', relativeTime(r.date)) : null));
+  sourceLine(r),
+  h('div.dl-meta', h('span.mono', formatBytes(r.size)), r.date ? h('span', relativeTime(r.date)) : null),
+  T.q ? qualityLine(r) : null);
+}
+
+/** De onde o arquivo vem; com cópias iguais em outras fontes, diz em quantas está. */
+function sourceLine(r) {
+  const n = r.copies?.length || 0;
+  if (!n) return h('div.book-sub.ellipsis', r.source);
+  const all = [...new Set([r.source, ...r.copies.map((c) => c.source)])];
+  return h('div.book-sub.ellipsis', { title: `O mesmo arquivo (mesmo formato e mesmo tamanho, byte a byte) está em: ${all.join(', ')}` }, `${n + 1} cópias iguais · ${r.source}`);
 }
 
 function row(r) {
@@ -440,7 +809,8 @@ function row(r) {
     h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
       h('div.row', { style: { gap: '8px' } }, h('button.tgs-name.ellipsis', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: () => openDetails(r) }, r.name),
         busy ? null : statusBadge(r, null)),
-      h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · '))),
+      h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.copies?.length ? `${r.copies.length + 1} cópias iguais · ${r.source}` : r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · ')),
+      T.q ? qualityLine(r) : null),
     busy ? h('div.row', { style: { gap: '6px', flex: 'none' } }, h('span.badge.signal', DL_STATE[busy.state]), seenButton(r))
       : h('div.row', { style: { gap: '6px', flex: 'none' } },
         seenButton(r),
@@ -448,14 +818,18 @@ function row(r) {
         busyButton('Baixar', { size: 'small', kind: 'primary', iconName: 'download', busyLabel: '' }, () => download([{ ref: r.ref }]))));
 }
 
+/** Os marcados e as cópias iguais de cada um (verificar um arquivo vale para as cópias dele). */
+const checkedRefs = () => T.results.filter((x) => T.checked.has(x.ref)).flatMap(refsOf);
+
 function bulkBar() {
   const el = h('div.tgs-bulk');
   if (!T.checked.size) return el;
   el.append(h('div.row', { style: { gap: '10px', padding: '8px 2px' } },
     h('span.count-label', `${plural(T.checked.size, 'marcado', 'marcados')}`),
     busyButton(`Baixar ${T.checked.size}`, { size: 'small', kind: 'primary', iconName: 'download', busyLabel: 'Pondo na fila…' }, () => download([...T.checked].map((ref) => ({ ref })))),
-    T.seen === 'only' ? busyButton(`Voltar ${T.checked.size} para a verificar`, { size: 'small', iconName: 'undo', busyLabel: 'Marcando…' }, () => markSeen([...T.checked], false))
-      : busyButton(`Já verifiquei ${T.checked.size}`, { size: 'small', iconName: 'eye-off', busyLabel: 'Marcando…', title: 'Marca como verificados: somem da tela e só voltam pelo filtro' }, () => markSeen([...T.checked], true)),
+    T.q && T.checked.size >= 2 ? button(`Comparar qualidade (${Math.min(8, T.checked.size)})`, { size: 'small', iconName: 'image', title: 'Busca uma página de cada arquivo marcado e mostra o mesmo trecho lado a lado, com as medidas de cada um', onClick: () => compareVersions(T.results.filter((x) => T.checked.has(x.ref))) }) : null,
+    T.seen === 'only' ? busyButton(`Voltar ${T.checked.size} para a verificar`, { size: 'small', iconName: 'undo', busyLabel: 'Marcando…' }, () => markSeen(checkedRefs(), false))
+      : busyButton(`Já verifiquei ${T.checked.size}`, { size: 'small', iconName: 'eye-off', busyLabel: 'Marcando…', title: 'Marca como verificados: somem da tela e só voltam pelo filtro' }, () => markSeen(checkedRefs(), true)),
     button('Desmarcar', { size: 'small', kind: 'ghost', onClick: () => { T.checked.clear(); repaintImpl({ keepTop: true }); } })));
   return el;
 }
@@ -511,7 +885,7 @@ export function tgSourcesView() {
       !live.length ? h('div.empty-line', icon('send'), sources.length ? 'Nenhuma fonte ligada e no ar. Veja em Fontes.' : 'A pasta não tem canais nem grupos. Ponha as fontes nela pelo Telegram e atualize.')
         : T.loading && !list.length ? h('div.empty-line', icon('loader'), 'Procurando…')
           : !list.length ? h('div.empty-line', icon('search'), T.q || T.format || T.source || T.hideOwned ? 'Nada encontrado com essa busca e esses filtros.' : st.syncing ? 'As fontes ainda estão sendo lidas. Os arquivos aparecem aqui conforme entram no índice.' : 'Nenhum arquivo de HQ, livro ou revista nas fontes.')
-            : (() => { const el = T.mode === 'grid' ? h('div.book-grid.tiles.dl-grid', list.map(tile)) : h('div.dl-list', list.map(row)); setTimeout(() => { if (el.isConnected) watchCovers(el); }, 0); return el; })()),
+            : (() => { const el = T.mode === 'grid' ? h('div.book-grid.tiles.dl-grid', list.map(tile)) : h('div.dl-list', list.map(row)); setTimeout(() => { if (el.isConnected) { watchCovers(el); watchQuality(el); } }, 0); return el; })()),
     list.length < T.total ? h('div.row', { style: { justifyContent: 'center' } }, busyButton(`Mostrar mais (${(T.total - list.length).toLocaleString('pt-BR')} restantes)`, { busyLabel: 'Carregando…' }, () => search({ more: true }))) : null);
   return {
     actions,
