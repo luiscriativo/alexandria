@@ -1,4 +1,28 @@
-# ✨ Alexandria 0.11.0 — Favoritos, iguais no celular e no computador
+# ✨ Alexandria 0.12.0 — Favoritar séries e pela capa, filtros em Séries, e o app reconecta sozinho
+
+### ❤️ Favoritos (Alexandria, Android e Ler do servidor)
+- **Favorite uma série inteira.** Na página da série, use "Favoritar série". Ela fica em Minha estante › Favoritos, junto das obras: as séries primeiro, as obras depois.
+- **Favorite pela capa, sem abrir a obra.** No computador, passe o mouse sobre a capa: o coração aparece ao lado do botão de ler. No celular e no tablet, o coração fica sempre no canto da capa: é só tocar.
+- As séries favoritas valem em todos os aparelhos da mesma conta, como as obras. Um aparelho que ainda está na 0.11.0 não mostra as séries favoritas, mas também não as apaga.
+- Se uma série for renomeada no acervo, é preciso favoritá-la de novo com o nome novo.
+
+### 🗂️ Séries (Alexandria, Android e Ler do servidor)
+- **Filtros na página Séries**, iguais aos de HQs, Livros e Revistas: tipo, gênero, editora, década e situação (lendo, lidas, não começadas).
+- **Escolha a ordem**: nome, mais recentes, mais edições ou ano de publicação. A escolha fica guardada.
+
+### 📶 Conexão (Alexandria, Admin e Android)
+- **Abriu o app sem internet? Ele conecta sozinho quando ela volta.** Antes, o app podia ficar em "Offline" por mais de um minuto depois de a internet voltar, e muita gente fechava e abria de novo. Agora ele tenta de novo em poucos segundos e reconecta na hora em que a internet volta ou em que você volta para a janela.
+- A conexão também não fica mais esperando para sempre quando a rede cai logo depois de abrir.
+
+### ✨ Pesquisar com o Claude (Alexandria, em Minhas obras)
+- **O botão de pesquisar só aparece quando você marca alguma obra.** Quem já preencheu a ficha à mão não precisa do Claude para aquela obra. Sem nada marcado, fica só uma linha dizendo como pedir a pesquisa e o "Última pesquisa".
+- Para pesquisar várias de uma vez, use o filtro "Não pesquisadas" e "Marcar as que estão à vista".
+
+### 🔧 Acertos
+- **O filtro de década não mostra mais dois "Anos 60"** (1860 e 1960): fora do século XX aparece o ano inteiro, como "Anos 1860" e "Anos 2010".
+- O filtro escolhido em HQs, Livros e Revistas fica destacado na hora.
+
+## Na 0.11.0 — Favoritos, iguais no celular e no computador
 
 ### ❤️ Favoritos (Alexandria, Android e Ler do servidor)
 - **Guarde as obras de que você gosta, ou que quer ler depois.** Na página de qualquer obra, do acervo, sua ou de um amigo, use "Favoritar". Para tirar, é só tocar em "Nos favoritos".
