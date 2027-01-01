@@ -5,8 +5,9 @@
 //   CBZ e EPUB   são ZIP: o índice fica no fim e diz tudo (páginas e peso de cada uma, exatos).
 //   MOBI e AZW3  a tabela de registros fica no começo; as imagens são registros inteiros.
 //   CBR (RAR)    não tem índice: os cabeçalhos vêm um depois do outro, cada um antes do seu
-//                arquivo. Leem-se os primeiros; o total de páginas é uma estimativa. Se as
-//                páginas estão compactadas (e não só guardadas), não dá para ver o tamanho delas.
+//                arquivo. Na prática quase nenhum CBR deixa medir sem baixar (nos arquivos reais,
+//                2 de 22: as páginas vêm compactadas, ou o arquivo nem é lido). Por isso lê-se só
+//                o começo: se a primeira página está só guardada, mede-se; senão, "só baixando".
 //   PDF          quem lê é o PDF.js, na janela escondida do Admin (o.pdf).
 //
 //   probeRemote(source, ext)          → a medida barata (ver abaixo)
@@ -145,9 +146,23 @@ async function mobiRecords(peek) {
   const offs = [];
   for (let i = 0; i < n; i++) offs.push(head.readUInt32BE(78 + i * 8));
   const sizeOf = (i) => (i + 1 < n ? offs[i + 1] : peek.size) - offs[i];
-  const rec0 = await peek.read(offs[0], Math.min(sizeOf(0), 512));
+  const rec0 = await peek.read(offs[0], Math.min(sizeOf(0), PEEK));
   const first = rec0.length >= 112 && rec0.toString('latin1', 16, 20) === 'MOBI' ? rec0.readUInt32BE(108) : 0xffffffff;
-  if (first >= n) return { offs, sizeOf, pages: [] };
+  if (first >= n) return { offs, sizeOf, pages: [], cover: null };
+  // A capa: os dados extras do cabeçalho (EXTH, item 201) dizem qual imagem é, contando da primeira
+  let cover = null;
+  if (rec0.length >= 132 && (rec0.readUInt32BE(128) & 0x40)) {
+    const at = 16 + rec0.readUInt32BE(20);
+    if (at + 12 <= rec0.length && rec0.toString('latin1', at, at + 4) === 'EXTH') {
+      const count = rec0.readUInt32BE(at + 8);
+      for (let k = 0, p = at + 12; k < count && p + 8 <= rec0.length; k++) {
+        const len = rec0.readUInt32BE(p + 4);
+        if (len < 8) break;
+        if (rec0.readUInt32BE(p) === 201 && len >= 12) { const off = rec0.readUInt32BE(p + 8); if (first + off < n) cover = first + off; }
+        p += len;
+      }
+    }
+  }
   // O arquivo "duplo" (MOBI antigo + KF8) traz cada imagem duas vezes: a cópia tem o mesmo tamanho exato
   const seen = new Set();
   const pages = [];
@@ -157,7 +172,7 @@ async function mobiRecords(peek) {
     seen.add(s);
     pages.push(i);
   }
-  return { offs, sizeOf, pages };
+  return { offs, sizeOf, pages, cover };
 }
 
 async function probeMobi(peek) {
@@ -263,22 +278,26 @@ async function rarWalk(peek, max) {
 const rarImages = (walk) => walk.files.filter((f) => isImageName(f.name) && !isJunk(f.name) && f.packed > 0);
 
 async function probeRar(peek) {
+  // O começo do arquivo já diz se vale continuar (um pedido, quase sempre; mais um ou dois se o
+  // primeiro arquivo de dentro não for uma página)
+  let start = await rarWalk(peek, 1);
+  if (!start) return { kind: 'unknown' };
+  if (start.locked) return { kind: 'unknown', note: 'locked' };
+  if (!rarImages(start).length && !start.end) start = await rarWalk(peek, 3);
+  const head = rarImages(start)[0];
+  if (!head || start.solid || !head.stored || head.locked) return { kind: 'unknown', note: 'packed' };
   const walk = await rarWalk(peek, 6);
-  if (!walk) return { kind: 'unknown' };
-  if (walk.locked) return { kind: 'unknown', note: 'locked' };
   const images = rarImages(walk);
-  if (!images.length) return { kind: 'unknown' };
   const sizes = images.map((f) => f.packed);
   // Sem índice, o total de páginas sai do peso médio das primeiras (menos a capa, se houver outras)
   const inner = sizes.length > 2 ? sizes.slice(1) : sizes;
   const mean = inner.reduce((a, b) => a + b, 0) / inner.length;
   const pages = walk.end ? images.length : Math.max(images.length, Math.round(peek.size / (mean + 60)));
   const base = { kind: 'pages', pages, exact: walk.end, pageBytes: median(inner) };
-  if (walk.solid || images.every((f) => !f.stored || f.locked)) return { ...base, note: 'packed' };
   const heads = [];
   for (const f of (images.length > 3 ? images.slice(1) : images).filter((x) => x.stored && !x.locked).slice(0, 3)) heads.push(await imageHead(peek, f.start, f.packed, 0));
   const out = summarize(base, heads);
-  return out.w ? out : { ...base, note: 'packed' };
+  return out.w ? out : { kind: 'unknown', note: 'packed' };
 }
 
 // ── Para quem chama ──────────────────────────────────────────────────────
@@ -291,7 +310,7 @@ async function probeRar(peek) {
  *   pageBytes  o peso de uma página típica (a mediana)
  *   w, h       o tamanho em pixels de uma página do miolo (ausente se não deu para ver)
  *   type, q    o formato da página e, no JPEG, a qualidade aproximada com que foi salva
- *   note       'packed' (páginas compactadas: só dá para ver baixando) | 'locked' (arquivo com senha)
+ *   note       'packed' (CBR com as páginas compactadas: só dá para medir baixando) | 'locked' (arquivo com senha)
  *   requests   quantos pedidos foram feitos à fonte
  * o.pdf(source, { signal }): quem lê PDF (a janela escondida do Admin); sem ele, PDF fica 'unknown'.
  */
@@ -345,4 +364,38 @@ async function samplePage(source, ext, index, { signal } = {}) {
   throw userError('Não dá para ver uma página deste formato sem baixar.', 'UNSUPPORTED');
 }
 
-module.exports = { probeRemote, samplePage, peeker, rarWalk, PEEK };
+/**
+ * A capa tirada de dentro do arquivo, para quando a fonte não tem uma. Só quando é certa: nos
+ * arquivos reais, a "primeira imagem" de um MOBI ou EPUB convertido era uma página qualquer ou a
+ * capa genérica do conversor, e uma capa errada é pior do que nenhuma.
+ *   CBZ    a primeira página;
+ *   EPUB   a imagem chamada "cover", se não for a genérica (bem mais leve que as páginas);
+ *   MOBI   a imagem que o cabeçalho diz ser a capa.
+ * → Buffer, ou null se o arquivo não diz qual é a capa ou ela passa de maxBytes. (CBR fica de
+ * fora; PDF não passa por aqui: a primeira página é desenhada pelo PDF.js.)
+ */
+async function coverPage(source, ext, { signal, maxBytes = Infinity } = {}) {
+  if (ZIP_EXT.includes(ext)) {
+    // Pedaços médios: o índice cabe num pedido e a página vem em poucos
+    const zip = await openRemoteZip(source, { signal, chunkSize: 128 * 1024 });
+    try {
+      const pages = zipPages(zip);
+      let pick = pages[0];
+      if (ext === 'epub') {
+        // A imagem chamada "cover" é a capa, a não ser num EPUB de HQ em que ela é bem mais leve que
+        // as páginas: aí é a capa genérica que o conversor gera (um título num fundo liso)
+        const named = pages.find((e) => /(^|\/)(cover|capa)[^/]*$/i.test(e.name));
+        const comic = looksLikePages(pages.length, pages.reduce((n, e) => n + e.packed, 0), source.size);
+        pick = named && !(comic && named.packed < 0.25 * median(pages.map((e) => e.packed))) ? named : null;
+      }
+      return pick && pick.size <= maxBytes ? await zip.read(pick.name) : null;
+    } finally { zip.close(); }
+  }
+  if (!MOBI_EXT.includes(ext)) return null;
+  const r = await mobiRecords(peeker(source, { signal }));
+  if (r?.cover == null || !(r.sizeOf(r.cover) > 0) || r.sizeOf(r.cover) > maxBytes) return null;
+  const data = await peeker(source, { signal, chunk: FULL }).read(r.offs[r.cover], r.sizeOf(r.cover));
+  return probeImage(data) ? data : null;
+}
+
+module.exports = { probeRemote, samplePage, coverPage, peeker, rarWalk, PEEK };

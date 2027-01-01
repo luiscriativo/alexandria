@@ -1236,6 +1236,8 @@ class TelegramService extends EventEmitter {
           const raw = rawMessage(err);
           const wait = floodWaitSeconds(err);
           if (/FILE_REFERENCE_(EXPIRED|INVALID)/.test(raw)) continue;
+          // O Telegram pediu uma pausa: quem lê as fontes em segundo plano (capas, medidas) fica sabendo e para
+          if (wait) this.emit('flood-wait', wait);
           if (wait && wait <= 60) { await sleep(wait * 1000); continue; }
           if (/TIMEOUT|Not connected|disconnected/i.test(raw) && attempt < 3) { await sleep(800 * (attempt + 1)); continue; }
           throw err;

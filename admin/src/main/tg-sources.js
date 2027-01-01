@@ -13,16 +13,21 @@
 //    hora; o índice fica guardado por alguns dias, caso volte, e depois é apagado.
 //  - Fonte com conteúdo protegido (o Telegram não deixa salvar) não é lida.
 //  - Arquivo apagado na fonte sai do índice quando alguém tenta baixá-lo ou conferi-lo.
-//  - Capas: a miniatura que o Telegram gerou para o arquivo ou a foto postada logo antes dele.
-//    São buscadas só para o que aparece na tela, poucas de cada vez, e ficam guardadas no disco
-//    (com um limite de espaço).
+//  - Capas: a miniatura que o Telegram gerou para o arquivo ou a foto postada antes dele. Quando a
+//    fonte não tem nenhuma das duas, a capa sai de dentro do próprio arquivo (a primeira página da
+//    HQ, a capa do EPUB, a primeira página do PDF), lida na fonte sem baixar o arquivo. São
+//    buscadas só para o que aparece na tela, poucas de cada vez, e ficam guardadas no disco (com um
+//    limite de espaço).
 //  - Cópias iguais: numa busca, os arquivos de mesmo formato e mesmo tamanho exato (a mesma cópia
 //    repostada em vários canais) aparecem como um só, dizendo em quantas fontes está.
 //  - Qualidade: numa busca, cada arquivo que aparece na tela é espiado na fonte, sem baixar
 //    (shared/remote-probe.js): quantas páginas, o tamanho delas em pixels e a compressão. A medida
-//    fica guardada pelo formato e tamanho do arquivo (vale para todas as cópias iguais). Para
-//    comparar versões, baixa-se uma página de cada uma e mede-se pelos pixels se ela foi ampliada
-//    ou regravada (shared/image-quality.js); a página fica guardada para olhar (com limite de espaço).
+//    fica guardada pelo formato e tamanho do arquivo (vale para todas as cópias iguais). Sozinho
+//    o Admin só faz isso, que é barato e não depende do costume de cada fonte. Baixar uma página
+//    para medir pelos pixels se ela foi ampliada ou regravada (shared/image-quality.js) só acontece
+//    quando a pessoa pede (comparar versões, ver uma página); a página fica guardada (com limite).
+//  - Freio: quando o Telegram pede uma pausa, as capas e as medidas em segundo plano param até ela
+//    passar, e a tela avisa. Os downloads que a pessoa pediu não entram nisso.
 //  - Baixar: o arquivo vem para uma pasta de trabalho e é entregue a quem chamou (a importação
 //    e/ou a biblioteca do Zima). A pasta é limpa do que ninguém mais usa.
 //
@@ -36,9 +41,10 @@ const { readJson, writeJsonAtomic } = require('./shared/store');
 const { userError, friendlyError, floodWaitSeconds, rawMessage } = require('./shared/errors');
 const { isSupportedName, extOf } = require('./shared/formats');
 const { normalizeTitle } = require('./shared/requests');
-const { probeRemote, samplePage, peeker, PEEK } = require('./shared/remote-probe');
+const { probeRemote, samplePage, coverPage, peeker, PEEK } = require('./shared/remote-probe');
 const { probeImage } = require('./shared/image-probe');
-const { judgePage } = require('./shared/image-quality');
+const { judgePage, SOFT_SCALE } = require('./shared/image-quality');
+const pageLook = require('./shared/cover-compare');
 
 const DAY = 24 * 3600 * 1000;
 const KEEP_GONE_MS = 7 * DAY;
@@ -53,6 +59,12 @@ const COVER_PARALLEL = 2;
 // regra antiga (e os "não tem capa") saem, para serem buscadas de novo quando aparecerem na tela.
 const COVERS_RULE = '2';
 const COVERS_MARK = 'regra.txt';
+const NO_COVER = '.nada';           // marca de "nem a fonte nem o arquivo têm capa" (ao lado de onde a capa ficaria)
+const INSIDE_COVER_MAX = 12 * 1024 * 1024; // página de abertura maior que isto não é baixada só para virar capa
+const INSIDE_COVER_EXT = ['cbz', 'pdf', 'epub', 'mobi', 'azw3', 'azw']; // EPUB e MOBI só quando o arquivo diz qual é a capa (coverPage)
+const INSIDE_COVER_SIDE = 480;      // o maior lado da capa tirada de um PDF
+/** Falhas de rede e pausas do Telegram: não dizem nada sobre o arquivo, tenta-se de novo depois. */
+const TRANSIENT = /TIMEOUT|Not connected|disconnected|ENET|ECONN|ETIMEDOUT|EAI_AGAIN|socket|sem rede|AbortError|USER_CANCELED/i;
 const QUALITY_PARALLEL = 2;
 const QUALITY_MAX = 30000;       // medidas guardadas; passando disso, saem as mais antigas
 const QUALITY_TIMEOUT_MS = 90 * 1000;
@@ -60,6 +72,14 @@ const SAMPLES_MAX = 200 * 1024 * 1024; // espaço das páginas de amostra guarda
 const SAMPLES_KEEP = 140 * 1024 * 1024;
 const EARLY_PAGE = ['cbr', 'pdf']; // formatos em que só as primeiras páginas saem baratas
 const PDF_PROBE_PAGE = 2;          // a página do PDF lida na medida barata (a terceira: pula a capa e o rosto)
+// Alguns PDFs obrigam a ler um terço do arquivo para abrir uma página (um de 40 MB levou 50 s e
+// 200 pedidos por página). Na medida e na capa, que o Admin faz sozinho, passa disto e para: fica
+// para quando a pessoa pedir para ver ou comparar.
+const PDF_BUDGET = 48;
+// Quantos dos 64 bits da "cara" de duas páginas podem diferir para contarem como a mesma página
+// (shared/main/cover-compare.js)
+const SAME_PAGE_MAX = 12;
+const BRAKE_MIN_MS = 20 * 1000; // o Telegram pediu pausa: as leituras em segundo plano param pelo menos isto
 const SAMPLE_EXT = { jpeg: 'jpg', png: 'png', webp: 'webp', gif: 'gif', bmp: 'bmp', pdf: 'jpg' };
 /** Erros de quem lê o arquivo (não da rede): o arquivo está cortado ou não é o que o nome diz. */
 const BROKEN = /central directory|invalid (zip|central|local|comment|characters)|not a zip|compressed.uncompressed size mismatch|unexpected EOF|relative offset|multi-disk|expected zip64/i;
@@ -77,6 +97,18 @@ const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(re
 const hay = (text) => ` ${normalizeTitle(text).split(' ').map((w) => (/^\d+$/.test(w) ? String(Number(w)) : w)).join(' ')} `;
 const safeName = (name) => String(name || 'arquivo').replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'arquivo';
 
+/**
+ * O que as páginas medidas de um arquivo dizem dele. Uma página de texto grande ou quase vazia
+ * mostra menos detalhe do que o arquivo tem: vale a página que mostrou mais (ela prova que o
+ * detalhe existe). Os degraus de compressão contam se aparecerem em qualquer página.
+ */
+function summarizeJudges(pages) {
+  const known = Object.entries(pages).filter(([, j]) => j && !j.unknown);
+  if (!known.length) return { scale: 1, soft: false, blocky: false, unknown: true, index: Number(Object.keys(pages)[0]) || 0 };
+  const [index, top] = known.reduce((a, b) => (b[1].scale > a[1].scale ? b : a));
+  return { scale: top.scale, soft: top.scale <= SOFT_SCALE, blocky: known.some(([, j]) => j.blocky), unknown: false, index: Number(index) };
+}
+
 class TelegramSources extends EventEmitter {
   /**
    * @param {object} o
@@ -90,8 +122,10 @@ class TelegramSources extends EventEmitter {
    * @param {() => Set<string>} [o.inUse]       caminhos (em minúsculas) que a importação e a fila ainda usam
    * @param {(file: object, index: number|null, withImage: boolean) => Promise<object>} [o.pdfPage]  lê uma página de um PDF publicado por trechos (a janela escondida do Admin); sem ele, PDF não é medido
    * @param {(image: Buffer) => Promise<object|null>} [o.imageMetrics]  { width, height, metrics } de uma página (a mesma janela); sem ele, a página de amostra não é medida pelos pixels
+   * @param {(image: Buffer) => Promise<Buffer|null>} [o.shrinkImage]  reduz a página que vai virar capa (a mesma janela); sem ele, a página fica guardada como veio
+   * @param {(image: Buffer) => Promise<Uint8Array|null>} [o.pageGray]  a página em 9 × 8 tons de cinza (imaging.tinyGray), para reconhecer a mesma página em outra versão
    */
-  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pdfPage = null, imageMetrics = null, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
+  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pdfPage = null, imageMetrics = null, shrinkImage = null, pageGray = null, brakeMinMs = BRAKE_MIN_MS, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
     super();
     this.dir = path.join(dir, 'tg-fontes');
     this.indexDir = path.join(this.dir, 'indice');
@@ -105,6 +139,14 @@ class TelegramSources extends EventEmitter {
     this.coverQueue = [];
     this.coverBusy = 0;
     this._dropOldCovers();
+    this.coverInside = [];    // capas que a fonte não tem: saem de dentro do arquivo, uma de cada vez
+    this.coverInsideBusy = false;
+    this.shrinkImage = shrinkImage;
+    this.pageGray = pageGray;
+    this.brakeMinMs = brakeMinMs;
+    this.brakeUntil = 0;      // até quando as leituras em segundo plano estão paradas (0 = não estão)
+    this.brakeTimer = null;
+    telegram.on?.('flood-wait', (seconds) => this._brake(seconds));
     this.pdfPage = pdfPage;
     this.imageMetrics = imageMetrics;
     this.qualityFile = path.join(this.dir, 'qualidade.json');
@@ -193,46 +235,99 @@ class TelegramSources extends EventEmitter {
   }
 
   /**
-   * A capa de um resultado: o caminho da imagem guardada, ou null se a fonte não tem capa para
-   * ele. A resposta (inclusive "não tem") fica no disco: cada capa é pedida ao Telegram uma vez.
+   * A capa de um resultado: o caminho da imagem guardada, ou null se não há capa para ele. Vem da
+   * fonte (miniatura do arquivo ou foto postada antes); se a fonte não tem, de dentro do arquivo.
+   * A resposta (inclusive "não tem") fica no disco: cada capa é buscada uma vez.
    */
   cover(ref) {
     const x = this._entry(ref);
     if (!x || x.s.state !== 'ok' || x.s.protected) return Promise.resolve(null);
     const file = path.join(this._coverDir(x.s.key), `${x.e.id}.jpg`);
     if (fs.existsSync(file)) return Promise.resolve(file);
-    if (fs.existsSync(`${file}.no`)) return Promise.resolve(null);
+    if (fs.existsSync(`${file}${NO_COVER}`)) return Promise.resolve(null);
     if (this.coverWaiters.has(ref)) return this.coverWaiters.get(ref);
-    const p = new Promise((resolve) => { this.coverQueue.push({ ref, key: x.s.key, id: x.e.id, file, resolve }); this._coverPump(); });
+    const p = new Promise((resolve) => { this.coverQueue.push({ ref, key: x.s.key, id: x.e.id, name: x.e.n, file, resolve }); this._coverPump(); });
     this.coverWaiters.set(ref, p);
     return p;
   }
 
   /** A tela mudou de página: o que ainda estava esperando na fila de capas não é mais pedido. */
   dropCoverQueue() {
-    for (const job of this.coverQueue.splice(0)) { this.coverWaiters.delete(job.ref); job.resolve(null); }
+    for (const job of [...this.coverQueue.splice(0), ...this.coverInside.splice(0)]) { this.coverWaiters.delete(job.ref); job.resolve(null); }
   }
 
   async _coverPump() {
-    while (this.coverBusy < COVER_PARALLEL && this.coverQueue.length) {
+    while (!this._braked() && this.coverBusy < COVER_PARALLEL && this.coverQueue.length) {
       const job = this.coverQueue.shift();
       this.coverBusy++;
       (async () => {
         let out = null;
+        let inside = false;
         try {
           const buf = await this._call(() => this.telegram.chatCover(job.key, job.id));
-          fs.mkdirSync(path.dirname(job.file), { recursive: true });
-          const mark = path.join(this.coversDir, COVERS_MARK);
-          if (!fs.existsSync(mark)) fs.writeFileSync(mark, COVERS_RULE);
-          if (buf && buf.length > 200) { fs.writeFileSync(job.file, buf); out = job.file; } else fs.writeFileSync(`${job.file}.no`, '');
+          // A fonte não tem capa para ele: vai para a fila das que saem de dentro do arquivo (mais
+          // caras, uma de cada vez, sem segurar as capas prontas dos outros)
+          if (buf && buf.length > 200) out = this._saveCover(job, buf); else inside = true;
         } catch { /* sem resposta agora: tenta de novo quando a linha aparecer outra vez */ }
         await sleep(120);
         this.coverBusy--;
-        this.coverWaiters.delete(job.ref);
-        job.resolve(out);
+        if (inside) { this.coverInside.push(job); this._coverInsidePump(); } else { this.coverWaiters.delete(job.ref); job.resolve(out); }
         this._coverPump();
       })();
     }
+  }
+
+  /** Grava a capa (ou, sem imagem, a marca de "não tem") e devolve o caminho dela (ou null). */
+  _saveCover(job, buf) {
+    fs.mkdirSync(path.dirname(job.file), { recursive: true });
+    const mark = path.join(this.coversDir, COVERS_MARK);
+    if (!fs.existsSync(mark)) fs.writeFileSync(mark, COVERS_RULE);
+    if (buf && buf.length > 200) { fs.writeFileSync(job.file, buf); return job.file; }
+    fs.writeFileSync(`${job.file}${NO_COVER}`, '');
+    return null;
+  }
+
+  async _coverInsidePump() {
+    if (this.coverInsideBusy) return;
+    this.coverInsideBusy = true;
+    try {
+      for (let job = this._braked() ? null : this.coverInside.shift(); job; job = this._braked() ? null : this.coverInside.shift()) {
+        let out = null;
+        try {
+          out = this._saveCover(job, await this._insideCover(job));
+        } catch (err) {
+          // Rede ou pausa do Telegram: nada é anotado. Qualquer outra falha é do arquivo: não tem capa
+          if (!floodWaitSeconds(err) && !TRANSIENT.test(`${err?.name || ''} ${rawMessage(err)}`)) { try { this._saveCover(job, null); } catch { /* disco: fica para depois */ } }
+        }
+        this.coverWaiters.delete(job.ref);
+        job.resolve(out);
+        await sleep(150);
+      }
+    } finally { this.coverInsideBusy = false; }
+  }
+
+  /**
+   * A capa tirada de dentro do arquivo, lendo na fonte só o índice e a página de abertura: a
+   * primeira página da HQ, a capa do EPUB ou a primeira página do PDF. → Buffer (já pequena) ou null.
+   */
+  async _insideCover(job) {
+    const ext = extOf(job.name);
+    if (!INSIDE_COVER_EXT.includes(ext)) return null; // CBR e os outros: nem se abre o arquivo na fonte
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), QUALITY_TIMEOUT_MS);
+    try {
+      const src = await this._call(() => this.telegram.chatFileSource(job.key, job.id), ac.signal);
+      if (ext === 'pdf') {
+        if (!this.pdfPage) return null;
+        try { return (await this._pdfMeasure(src, 0, true, { budget: PDF_BUDGET, maxSide: INSIDE_COVER_SIDE })).image?.buffer || null; } catch (err) {
+          if (err?.code === 'PDF_COSTLY') return null; // caro demais só para uma capa
+          throw err;
+        }
+      }
+      const page = await this._call(() => coverPage(src, ext, { signal: ac.signal, maxBytes: INSIDE_COVER_MAX }), ac.signal);
+      if (!page) return null;
+      return this.shrinkImage ? await this.shrinkImage(page) : page;
+    } finally { clearTimeout(timer); }
   }
 
   /** As capas guardadas passaram do limite: saem as usadas há mais tempo. */
@@ -249,6 +344,8 @@ class TelegramSources extends EventEmitter {
       try { inside = fs.readdirSync(path.join(this.coversDir, d)); } catch { continue; }
       for (const n of inside) {
         const p = path.join(this.coversDir, d, n);
+        // Marcas de "a fonte não tem capa" de antes de a capa poder sair de dentro do arquivo: o arquivo ganha outra chance
+        if (n.endsWith('.jpg.no')) { rmQuiet(p); continue; }
         try { const st = fs.statSync(p); files.push({ p, size: st.size, at: st.mtimeMs }); total += st.size; } catch { /* sumiu */ }
       }
     }
@@ -256,6 +353,31 @@ class TelegramSources extends EventEmitter {
     files.sort((a, b) => a.at - b.at);
     for (const f of files) { if (total <= COVERS_KEEP) break; if (rmQuiet(f.p)) total -= f.size; }
   }
+
+  // ── Freio ────────────────────────────────────────────────────────────────
+
+  /**
+   * O Telegram pediu uma pausa de `seconds`: as capas e as medidas em segundo plano param até ela
+   * passar (no mínimo brakeMinMs) e voltam sozinhas. Insistir só alonga a pausa e atrasa os
+   * downloads que a pessoa pediu.
+   */
+  _brake(seconds) {
+    const wait = Math.max(this.brakeMinMs, (Number(seconds) || 0) * 1000 + 1000);
+    const until = this.now() + wait;
+    if (until <= this.brakeUntil) return;
+    this.brakeUntil = until;
+    clearTimeout(this.brakeTimer);
+    this.brakeTimer = setTimeout(() => {
+      this.brakeUntil = 0;
+      this._changed();
+      this._coverPump();
+      this._coverInsidePump();
+      this._qualityPump();
+    }, wait);
+    this._changed();
+  }
+
+  _braked() { return this.brakeUntil > 0; }
 
   // ── Qualidade ────────────────────────────────────────────────────────────
 
@@ -266,6 +388,7 @@ class TelegramSources extends EventEmitter {
     if (!this.qualityMap) {
       const d = readJson(this.qualityFile, null);
       this.qualityMap = new Map(Object.entries(d && d.items && typeof d.items === 'object' ? d.items : {}));
+      this._reconcilePages(this.qualityMap);
     }
     return this.qualityMap;
   }
@@ -310,7 +433,7 @@ class TelegramSources extends EventEmitter {
   }
 
   _qualityPump() {
-    while (this.qualityBusy < QUALITY_PARALLEL && this.qualityQueue.length) {
+    while (!this._braked() && this.qualityBusy < QUALITY_PARALLEL && this.qualityQueue.length) {
       const job = this.qualityQueue.shift();
       this.qualityBusy++;
       (async () => {
@@ -319,11 +442,13 @@ class TelegramSources extends EventEmitter {
         const timer = setTimeout(() => ac.abort(), QUALITY_TIMEOUT_MS);
         try {
           const src = await this._call(() => this.telegram.chatFileSource(job.skey, job.id), ac.signal);
-          const m = await this._call(() => probeRemote(src, job.ext, { signal: ac.signal, pdf: this.pdfPage ? (source) => this._pdfMeasure(source, PDF_PROBE_PAGE, false) : null }), ac.signal);
+          const m = await this._call(() => probeRemote(src, job.ext, { signal: ac.signal, pdf: this.pdfPage ? (source) => this._pdfMeasure(source, PDF_PROBE_PAGE, false, { budget: PDF_BUDGET }) : null }), ac.signal);
           out = { ...m, at: this.now() };
         } catch (err) {
-          // Apagado na fonte: sai do índice. Arquivo cortado: fica anotado. Rede ou pausa: tenta de novo quando aparecer outra vez
-          if (err?.code === 'NOT_FOUND') { this._dropEntry(job.skey, job.id); this._changed(); } else if (BROKEN.test(rawMessage(err))) out = { kind: 'unknown', note: 'broken', at: this.now() };
+          // Apagado na fonte: sai do índice. Arquivo cortado ou PDF caro de ler: fica anotado. Rede ou pausa: tenta de novo quando aparecer outra vez
+          if (err?.code === 'NOT_FOUND') { this._dropEntry(job.skey, job.id); this._changed(); }
+          else if (err?.code === 'PDF_COSTLY') out = { kind: 'unknown', note: 'costly', at: this.now() };
+          else if (BROKEN.test(rawMessage(err))) out = { kind: 'unknown', note: 'broken', at: this.now() };
         } finally { clearTimeout(timer); }
         if (out) { this._qualityData().set(job.key, out); this._saveQualitySoon(); }
         await sleep(100);
@@ -340,9 +465,19 @@ class TelegramSources extends EventEmitter {
    * páginas: para chegar à página 98 ele lê as 97 anteriores, uma a uma (num PDF de 40 MB foram 202
    * pedidos à fonte, um terço do arquivo).
    */
-  async _pdfMeasure(source, index, withImage) {
+  async _pdfMeasure(source, index, withImage, { budget = 0, maxSide = 0 } = {}) {
     const peek = peeker(source, { chunk: PEEK });
-    const r = await this.pdfPage({ size: source.size, mimeType: 'application/pdf', fetchChunk: peek.source.fetchChunk, chunkSize: PEEK }, index, withImage);
+    const fetchChunk = (off, limit) => {
+      // Recusa como um cancelamento: o servidor local não avisa a tela de um "erro de leitura"
+      if (budget && peek.requests() >= budget) return Promise.reject(Object.assign(new Error('USER_CANCELED'), { name: 'AbortError', code: 'PDF_COSTLY' }));
+      return peek.source.fetchChunk(off, limit);
+    };
+    let r;
+    try { r = await this.pdfPage({ size: source.size, mimeType: 'application/pdf', fetchChunk, chunkSize: PEEK }, index, withImage, maxSide); } catch (err) {
+      // Quem falha é o PDF.js, com a mensagem dele: o motivo de verdade é o limite de pedidos
+      if (budget && peek.requests() >= budget) throw userError('Este PDF obriga a ler muito do arquivo para abrir uma página.', 'PDF_COSTLY');
+      throw err;
+    }
     const measure = r.w
       ? { kind: 'pages', pages: r.pages, exact: true, pageBytes: Math.round(source.size / Math.max(1, r.pages)), w: r.w, h: r.h, type: 'pdf', q: null, requests: peek.requests() }
       : { kind: 'text', pages: r.pages, exact: true, requests: peek.requests() };
@@ -353,6 +488,8 @@ class TelegramSources extends EventEmitter {
    * Uma página do arquivo para olhar e medir pelos pixels (ampliada? regravada?). index: qual
    * página (0 = a primeira); null = uma do miolo. A página fica guardada: pedir de novo não volta à fonte.
    * → { ok, file, index, pages, width, height, type, q, sub, lossless, bytes, metrics, judge, measure }
+   * É sempre um pedido da pessoa (ver uma página, comparar versões): não passa pelo freio nem
+   * pelo limite de pedidos do PDF.
    */
   async sample(ref, index = null) {
     const x = this._entry(ref);
@@ -370,6 +507,9 @@ class TelegramSources extends EventEmitter {
     if (saved?.file && fs.existsSync(path.join(this.samplesDir, saved.file))) {
       const t = new Date();
       fs.utimes(path.join(this.samplesDir, saved.file), t, t, () => {});
+      // Amostra guardada antes de as páginas ganharem "cara": calcula agora
+      if (saved.look === undefined && this.pageGray) { saved.look = await this._pageLook(fs.readFileSync(path.join(this.samplesDir, saved.file))); writeJsonAtomic(metaFile, saved); }
+      this._notePage(key, base, saved.index, saved.judge);
       return withMeasure(saved);
     }
     if (this.sampleWaiters.has(name)) return this.sampleWaiters.get(name);
@@ -392,18 +532,76 @@ class TelegramSources extends EventEmitter {
         out = { index: s.index, pages: s.pages ?? base?.pages ?? null, width: m?.width || head.width, height: m?.height || head.height, type: head.type, q: head.quality ?? null, sub: head.sub || null, lossless: !!head.lossless, bytes: s.data.length, metrics: m?.metrics || null };
       }
       out.judge = judgePage(out.metrics);
+      out.look = await this._pageLook(data);
       out.file = `${name}.${SAMPLE_EXT[out.type] || 'jpg'}`;
       fs.mkdirSync(this.samplesDir, { recursive: true });
       fs.writeFileSync(path.join(this.samplesDir, out.file), data);
       writeJsonAtomic(metaFile, out);
-      // A medida do arquivo passa a dizer também o que a página mostrou
-      const cur = this._qualityData().get(key) || base;
-      if (cur && cur.kind === 'pages') { this._qualityData().set(key, { ...cur, px: { ...out.judge, index: out.index } }); this._saveQualitySoon(); }
+      this._notePage(key, base, out.index, out.judge);
       this._trimSamples();
       return withMeasure(out);
     })().finally(() => this.sampleWaiters.delete(name));
     this.sampleWaiters.set(name, job);
     return job;
+  }
+
+  /** A medida do arquivo passa a contar o que esta página mostrou (uma página já anotada não muda nada). */
+  _notePage(key, base, index, judge) {
+    const cur = this._qualityData().get(key) || base;
+    if (!cur || cur.kind !== 'pages' || !judge) return;
+    const before = cur.pxPages || (cur.px ? { [cur.px.index]: cur.px } : {});
+    if (cur.pxPages && before[index]) return;
+    const pxPages = { ...before, [index]: judge };
+    this._qualityData().set(key, { ...cur, pxPages, px: summarizeJudges(pxPages) });
+    this._saveQualitySoon();
+  }
+
+  /**
+   * As páginas de amostra guardadas no disco contam na nota de cada arquivo, mesmo que a medida
+   * dele não as tenha anotado (uma versão anterior guardava só a última página medida; ou a
+   * medida foi refeita depois). Feito uma vez, ao ler as medidas.
+   */
+  _reconcilePages(map) {
+    let names;
+    try { names = fs.readdirSync(this.samplesDir); } catch { return; }
+    const found = new Map(); // chave do arquivo → { posição: nota }
+    for (const n of names) {
+      const m = /^([a-z0-9]+)-(\d+)-p\d+\.json$/i.exec(n);
+      if (!m) continue;
+      const meta = readJson(path.join(this.samplesDir, n), null);
+      if (!meta?.judge || !Number.isInteger(meta.index)) continue;
+      const key = `${m[1]}:${m[2]}`;
+      found.set(key, { ...(found.get(key) || {}), [meta.index]: meta.judge });
+    }
+    for (const [key, pages] of found) {
+      const cur = map.get(key);
+      if (!cur || cur.kind !== 'pages') continue;
+      const pxPages = { ...(cur.pxPages || {}), ...pages };
+      if (cur.pxPages && Object.keys(pxPages).length === Object.keys(cur.pxPages).length) continue;
+      map.set(key, { ...cur, pxPages, px: summarizeJudges(pxPages) });
+    }
+  }
+
+  /** A "cara" de uma página: 64 bits, em texto ("0110…"), ou null se a imagem não pôde ser reduzida. */
+  async _pageLook(data) {
+    if (!this.pageGray) return null;
+    const bits = pageLook.hashOf(await this.pageGray(data).catch(() => null));
+    return bits ? Array.from(bits).join('') : null;
+  }
+
+  /**
+   * A página desta versão que vai ao lado da de referência numa comparação (look: a "cara" da de
+   * referência). Vem a da mesma posição, e matched diz se é a mesma página (null: não deu para
+   * saber). As versões nem sempre têm as páginas na mesma posição (capa dupla, créditos de quem
+   * escaneou); procurar nas vizinhas custava até 9 páginas por versão e acertava pouco nos
+   * arquivos reais, então a tela só avisa quando a página é outra.
+   */
+  async sampleLike(ref, index, look) {
+    const s = await this.sample(ref, index);
+    if (typeof look !== 'string' || look.length !== 64 || !s.look) return { ...s, matched: null };
+    let diff = 0;
+    for (let k = 0; k < 64; k++) if (s.look[k] !== look[k]) diff++;
+    return { ...s, matched: diff <= SAME_PAGE_MAX };
   }
 
   /** As páginas de amostra passaram do limite: saem as usadas há mais tempo (a imagem e a ficha dela). */
@@ -443,6 +641,7 @@ class TelegramSources extends EventEmitter {
       ok: true, folderId: this.getFolderId() ?? null, folderTitle: this.folderTitle, sources: this.publicSources(),
       total: this._live().reduce((n, s) => n + (s.count || 0), 0), seen: this.seenCount(), syncing: this.syncing, error: this.error, lastRefresh: this.lastRefresh,
       downloads: this.downloads.map(({ ac, ...d }) => d),
+      probePause: this._braked() ? this.brakeUntil : null, // o Telegram pediu pausa: até quando as capas e medidas estão paradas
     };
   }
 
@@ -542,6 +741,7 @@ class TelegramSources extends EventEmitter {
     for (let attempt = 0; ; attempt++) {
       try { return await fn(); } catch (err) {
         const wait = floodWaitSeconds(err);
+        if (wait) this._brake(wait);
         if (!wait || wait > MAX_WAIT_S || attempt >= 5 || signal?.aborted) throw err;
         if (this.syncing) { this.syncing.pauseUntil = this.now() + wait * 1000; this._changed(); }
         await sleep((wait + 1) * 1000, signal);
@@ -643,7 +843,7 @@ class TelegramSources extends EventEmitter {
     this.timer.unref?.();
   }
 
-  shutdown() { clearInterval(this.timer); this.flushSeen(); if (this.qualityTimer) this.flushQuality(); this.dropQualityQueue(); this.stop(); for (const d of this.downloads) d.ac?.abort(); }
+  shutdown() { clearInterval(this.timer); clearTimeout(this.brakeTimer); this.flushSeen(); if (this.qualityTimer) this.flushQuality(); this.dropQualityQueue(); this.stop(); for (const d of this.downloads) d.ac?.abort(); }
 
   // ── Busca ────────────────────────────────────────────────────────────────
 
@@ -869,7 +1069,7 @@ class TelegramSources extends EventEmitter {
     this.rev++;
     if (this._seen(key).delete(Number(id))) this._saveSeenSoon(key);
     fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg`), { force: true });
-    fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg.no`), { force: true });
+    fs.rmSync(path.join(this._coverDir(key), `${Number(id)}.jpg${NO_COVER}`), { force: true });
     if (this.sources[key]) this.sources[key].count = list.length;
     this._saveIndex(key);
     this._save();

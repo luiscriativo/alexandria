@@ -134,10 +134,11 @@ class Imaging {
   /**
    * Uma página de um PDF publicado num endereço do servidor local (lido por trechos): quantas
    * páginas o arquivo tem, o tamanho das imagens da página e, com withImage, a página desenhada
-   * (image.buffer, em JPEG) e as medidas dela. index null = a página do meio.
+   * (image.buffer, em JPEG) e as medidas dela. index null = a página do meio. maxSide: o maior
+   * lado do desenho (para uma capa pequena; aí a página não é medida).
    */
-  async pdfPage(url, index = null, withImage = false) {
-    const r = await this._run(`window.__pdfPage(${JSON.stringify(url)}, ${index == null ? 'null' : Number(index)}, ${withImage ? 'true' : 'false'})`);
+  async pdfPage(url, index = null, withImage = false, maxSide = 0) {
+    const r = await this._run(`window.__pdfPage(${JSON.stringify(url)}, ${index == null ? 'null' : Number(index)}, ${withImage ? 'true' : 'false'}, ${Number(maxSide) || 0})`);
     if (r?.image) r.image = { buffer: Buffer.from(r.image.data, 'base64'), width: r.image.width, height: r.image.height };
     return r;
   }

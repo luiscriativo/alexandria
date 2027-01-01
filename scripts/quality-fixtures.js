@@ -100,8 +100,11 @@ function rar5Of(entries) {
  * MOBI com as imagens como registros. dual: repete as imagens, como o arquivo "duplo" (MOBI antigo
  * + KF8) que os conversores geram.
  */
-function mobiOf(images, { dual = false, text = 'Texto do livro. '.repeat(40) } = {}) {
-  const rec0 = Buffer.alloc(16 + 232);
+function mobiOf(images, { dual = false, text = 'Texto do livro. '.repeat(40), cover = null } = {}) {
+  // cover: qual imagem é a capa (0 = a primeira), dito nos dados extras do cabeçalho (EXTH, item 201)
+  const exth = cover == null ? Buffer.alloc(0) : Buffer.concat([Buffer.from('EXTH'), u32be(24), u32be(1), u32be(201), u32be(12), u32be(cover)]);
+  const rec0 = Buffer.concat([Buffer.alloc(16 + 232), exth]);
+  if (cover != null) rec0.writeUInt32BE(0x40, 128);
   rec0.writeUInt16BE(1, 0);
   rec0.writeUInt32BE(text.length, 4);
   rec0.writeUInt16BE(1, 8);

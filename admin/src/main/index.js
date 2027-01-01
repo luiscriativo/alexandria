@@ -154,11 +154,14 @@ function setupTgSources() {
     ownedReset: () => { idx = null; },
     // Medir a qualidade sem baixar: o PDF é lido por trechos pelo PDF.js e a página de amostra é
     // decodificada na janela escondida (imaging.js), que só existe depois que o app abre
-    pdfPage: async (file, index, withImage) => {
+    pdfPage: async (file, index, withImage, maxSide) => {
       const pub = core.stream.registerSource(file);
-      try { return await imaging.pdfPage(pub.url, index, withImage); } finally { pub.release(); }
+      try { return await imaging.pdfPage(pub.url, index, withImage, maxSide); } finally { pub.release(); }
     },
     imageMetrics: (image) => imaging.imageMetrics(image),
+    pageGray: (image) => imaging.tinyGray(image),
+    // A capa tirada de dentro do arquivo é uma página inteira: fica guardada pequena
+    shrinkImage: async (image) => (await imaging.toJpeg(image, { maxSide: 480, quality: 0.82 }))?.buffer || null,
     inUse: () => new Set([
       ...(session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : []),
       ...queue.list().filter((j) => !['done', 'canceled'].includes(j.stage)).map((j) => j.file),
@@ -201,6 +204,7 @@ function setupTgSources() {
   core.handle('tgs:coversDrop', () => { tgSources.dropCoverQueue(); tgSources.dropQualityQueue(); return { ok: true }; });
   core.handle('tgs:quality', async (ref) => ({ ok: true, quality: await tgSources.quality(String(ref)) }));
   core.handle('tgs:sample', (ref, index) => tgSources.sample(String(ref), index == null ? null : Number(index)));
+  core.handle('tgs:sampleLike', (ref, index, look) => tgSources.sampleLike(String(ref), index == null ? null : Number(index), look));
   core.handle('tgs:seen', (refs, on) => tgSources.markSeen(refs, on !== false));
   core.handle('tgs:seenQuery', (opts, on) => tgSources.markSeenFound(opts || {}, on !== false));
   core.handle('tgs:verify', async (refs) => ({ ok: true, gone: await tgSources.verify(refs) }));

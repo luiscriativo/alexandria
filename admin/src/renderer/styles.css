@@ -206,7 +206,7 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 .imp-ask-acts .btn { justify-content: center; }
 
 /* Fontes do Telegram: as faixas (leitura, downloads, marcados) não ocupam espaço quando estão vazias */
-.tgs-sync:empty, .tgs-downloads:empty, .tgs-bulk:empty { display: none; }
+.tgs-sync:empty, .tgs-downloads:empty, .tgs-bulk:empty, .tgs-pause:empty { display: none; }
 /* Uma busca que demora (a primeira conferência com o acervo leva alguns segundos): depois de um
    instante a lista esmaece e um aviso aparece. Busca rápida não chega a mostrar nada. */
 .tgs-wait { display: inline-flex; align-items: center; gap: 6px; opacity: 0; animation: tgs-wait .15s .3s forwards; }
@@ -252,6 +252,7 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 .tgs-crop { width: 100%; aspect-ratio: 1; padding: 0; border: 1px solid var(--border-strong); border-radius: 2px; background-color: var(--surface); background-repeat: no-repeat; cursor: zoom-in; }
 .tgs-crop.wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; cursor: default; color: var(--text-3); text-align: center; padding: 12px; }
 .tgs-crop.wait .icon { width: 20px; height: 20px; }
+.tgs-other-page { color: var(--warn); }
 .tgs-page { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 2px; background: var(--surface-2); }
 .tgs-page img { display: block; max-width: 100%; max-height: 68vh; margin: 0 auto; cursor: zoom-in; }
 .tgs-page.real img { max-width: none; max-height: none; cursor: zoom-out; }

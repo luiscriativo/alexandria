@@ -280,7 +280,7 @@ test('capas: a miniatura do arquivo ou a foto postada logo antes dele, pedida um
   assert.equal(await s.src.cover(tex), null);
   s.tg.chatCover = real;
   assert.equal(await s.src.cover(tex), null); // este não tem capa mesmo; agora fica anotado
-  assert.ok(fs.existsSync(path.join(s.root, 'tg-fontes', 'capas', 'c100', '1.jpg.no')));
+  assert.ok(fs.existsSync(path.join(s.root, 'tg-fontes', 'capas', 'c100', '1.jpg.nada')));
 
   // A fonte saiu de vez: as capas dela saem junto
   s.src.folderChanged();
@@ -513,10 +513,10 @@ test('a regra de escolher a capa mudou: as capas guardadas pela regra antiga sae
   same.shutdown();
   // Capas de antes da marca (ou de outra regra): saem ao abrir
   fs.writeFileSync(path.join(dir, 'regra.txt'), '1');
-  fs.writeFileSync(path.join(dir, 'c200', '99.jpg.no'), '');
+  fs.writeFileSync(path.join(dir, 'c200', '99.jpg.nada'), '');
   const next = new TelegramSources({ dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0 });
   assert.equal(fs.existsSync(file), false);
-  assert.equal(fs.existsSync(path.join(dir, 'c200', '99.jpg.no')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'c200', '99.jpg.nada')), false);
   assert.ok(fs.existsSync(await next.cover(ref)), 'e voltam quando o arquivo aparece de novo');
   next.shutdown();
 });

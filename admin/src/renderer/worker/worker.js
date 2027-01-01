@@ -115,11 +115,12 @@ window.__imageMetrics = async (url) => {
 /**
  * Uma página de um PDF que está numa fonte (lido por trechos): quantas páginas o arquivo tem e
  * de quantos pixels são as imagens desta página. index: a página (0 = a primeira; null = a do
- * meio). withImage: desenha a página no tamanho das imagens dela, mede e devolve em JPEG.
+ * meio). withImage: desenha a página no tamanho das imagens dela, mede e devolve em JPEG;
+ * maxSide limita o maior lado do desenho (para uma capa pequena).
  * → { pages, index, w, h, text, image?: { data, width, height }, metrics? }
  *   w, h: o tamanho em pixels equivalente ao das imagens da página (0 se ela não tem imagem)
  */
-window.__pdfPage = async (url, index, withImage) => {
+window.__pdfPage = async (url, index, withImage, maxSide) => {
   const lib = await loadPdfjs();
   const task = lib.getDocument({
     url, isEvalSupported: false, enableXfa: false, disableAutoFetch: true, disableStream: true, rangeChunkSize: 64 * 1024,
@@ -150,7 +151,7 @@ window.__pdfPage = async (url, index, withImage) => {
     const out = { pages, index: i, w, h, text };
     if (withImage) {
       // Sem imagem na página (PDF de texto): desenha num tamanho de leitura
-      const side = Math.min(4200, Math.max(w, h) || 1800);
+      const side = Math.min(maxSide || 4200, Math.max(w, h) || 1800);
       const scale = side / Math.max(vp1.width, vp1.height);
       const vp = page.getViewport({ scale });
       const canvas = new OffscreenCanvas(Math.round(vp.width), Math.round(vp.height));
@@ -158,7 +159,7 @@ window.__pdfPage = async (url, index, withImage) => {
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvas, canvasContext: ctx, viewport: vp, intent: 'print', annotationMode: lib.AnnotationMode.DISABLE }).promise;
-      out.metrics = w ? measureCanvas(canvas) : null;
+      out.metrics = w && !maxSide ? measureCanvas(canvas) : null; // reduzida para capa: não há o que medir
       out.image = await canvasToJpeg(canvas, 0.93);
     }
     return out;

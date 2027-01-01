@@ -139,6 +139,7 @@ contextBridge.exposeInMainWorld('api', {
     coversDrop: () => invoke('tgs:coversDrop'),
     quality: (ref) => invoke('tgs:quality', ref),
     sample: (ref, index) => invoke('tgs:sample', ref, index),
+    sampleLike: (ref, index, look) => invoke('tgs:sampleLike', ref, index, look),
     seen: (refs, on) => invoke('tgs:seen', refs, on),
     seenQuery: (opts, on) => invoke('tgs:seenQuery', opts, on),
     verify: (refs) => invoke('tgs:verify', refs),
