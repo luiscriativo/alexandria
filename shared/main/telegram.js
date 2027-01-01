@@ -11,6 +11,7 @@
 const { EventEmitter } = require('events');
 const { CHUNK } = require('./range-reader');
 const { userError, floodWaitSeconds, rawMessage } = require('./errors');
+const { coverPhotoAt, LOOK_BACK } = require('./cover-guess');
 
 const CATALOG_FILENAME = 'alexandria-catalogo.json.gz';
 const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30 min
@@ -1177,13 +1178,15 @@ class TelegramService extends EventEmitter {
   /**
    * A capa de um arquivo de outra conversa, como imagem pequena (Buffer) ou null:
    *  1. a miniatura que o próprio Telegram gerou para o arquivo (comum em PDF);
-   *  2. senão, a foto postada logo antes dele — o costume de muitos canais é mandar a capa e, em
-   *     seguida, o arquivo. Só vale foto de quem postou o arquivo, até 3 mensagens e 15 minutos antes.
+   *  2. senão, a foto postada antes dele — o costume de muitos canais é mandar a capa e, em
+   *     seguida, o arquivo; ou um álbum de capas e, em seguida, os arquivos na mesma ordem (aí vale
+   *     a foto da mesma posição: ver cover-guess.js). Só vale foto de quem postou o arquivo, até
+   *     15 minutos antes.
    */
   async chatCover(key, messageId) {
     const client = this._requireClient();
     const id = Number(messageId);
-    const ids = [id, id - 1, id - 2, id - 3].filter((n) => n > 0);
+    const ids = [id, ...Array.from({ length: LOOK_BACK }, (_, k) => id - 1 - k)].filter((n) => n > 0);
     const msgs = await client.getMessages(this._chatEntity(key), { ids });
     const at = (n) => { const m = msgs[ids.indexOf(n)]; return m && m.className === 'Message' ? m : null; };
     const doc = at(id);
@@ -1192,18 +1195,13 @@ class TelegramService extends EventEmitter {
     const own = pickThumb(doc.media.document.thumbs);
     if (own) { try { const buf = await client.downloadMedia(doc, { thumb: own }); if (buf?.length) return Buffer.from(buf); } catch (err) { if (floodWaitSeconds(err)) throw err; } }
     const who = (m) => String(m.fromId?.userId || m.fromId?.channelId || m.peerId?.channelId || '');
-    for (const n of ids.slice(1)) {
-      const m = at(n);
-      if (!m) continue;
-      if (m.media?.document) break; // outro arquivo no meio: a foto de antes é dele
-      const photo = m.media?.photo;
-      if (!photo || who(m) !== who(doc) || Math.abs(Number(doc.date) - Number(m.date)) > 15 * 60) continue;
-      const size = pickThumb(photo.sizes);
-      if (!size) continue;
-      const buf = await client.downloadMedia(m, { thumb: size });
-      return buf?.length ? Buffer.from(buf) : null;
-    }
-    return null;
+    const before = ids.slice(1).map((n) => at(n));
+    const kind = (m) => (!m ? null : m.media?.document ? 'doc' : m.media?.photo && who(m) === who(doc) && Math.abs(Number(doc.date) - Number(m.date)) <= 15 * 60 && pickThumb(m.media.photo.sizes) ? 'photo' : null);
+    const pos = coverPhotoAt(before.map(kind));
+    if (pos < 0) return null;
+    const m = before[pos];
+    const buf = await client.downloadMedia(m, { thumb: pickThumb(m.media.photo.sizes) });
+    return buf?.length ? Buffer.from(buf) : null;
   }
 
   /** O arquivo de uma mensagem de outra conversa: tamanho, nome e leitor de pedaços. */

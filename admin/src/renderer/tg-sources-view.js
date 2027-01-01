@@ -443,7 +443,7 @@ function fillQuality(el, r) {
   const q = qOf(r);
   el.title = qualityTip(q);
   if (!q) { clear(el, asked.has(r.ref) && !quality.has(r.ref) ? h('span.faint', 'medindo…') : null); return; }
-  const parts = q.kind === 'pages' ? [pagesText(q), pxText(q) || (q.note === 'packed' ? 'CBR compactado' : '')] : q.kind === 'text' ? [pagesText(q), 'texto'] : [];
+  const parts = q.kind === 'pages' ? [pagesText(q), pxText(q) || (q.note === 'packed' ? 'compactado' : '')] : q.kind === 'text' ? [pagesText(q), 'texto'] : [];
   clear(el, parts.filter(Boolean).length ? h('span.mono', parts.filter(Boolean).join(' · ')) : null,
     best.has(r.ref) ? bestBadge() : verifying.has(r.ref) ? h('span.faint', { title: 'Buscando uma página na fonte para medir se ela foi ampliada ou regravada' }, 'conferindo a página…') : null, warningsOf(q).map(badgeOf));
 }
@@ -530,17 +530,17 @@ const ZOOMS = [['near', 'Perto', 0.13], ['far', 'Longe', 0.3]];
  */
 async function compareVersions(list) {
   const versions = list.slice(0, 8);
-  const hasCbr = versions.some((r) => r.ext === 'cbr');
+  const early = versions.some((r) => r.ext === 'cbr' || r.ext === 'pdf');
   const state = { turn: 0, region: 'mid', zoom: 'near', samples: new Map(), seq: 0 };
   let order = versions; // a ordem dos cartões: a da busca até todas as páginas chegarem; depois, da melhor para a pior
   const grid = h('div.tgs-cmp');
   const status = h('span.small.faint');
   let closed = false;
 
-  // A mesma página para todas: a do meio da versão mais curta. Com um CBR no meio (que só deixa
-  // chegar às primeiras páginas), uma das primeiras.
+  // A mesma página para todas: a do meio da versão mais curta. Com um CBR ou um PDF entre elas (que
+  // só deixam chegar barato às primeiras páginas), uma das primeiras.
   const pageIndex = () => {
-    if (hasCbr) return [4, 2, 6, 1][state.turn % 4];
+    if (early) return [4, 2, 6, 1][state.turn % 4];
     const counts = versions.map((r) => qOf(r)?.pages).filter(Boolean);
     const n = counts.length ? Math.min(...counts) : 0;
     if (!n) return null;

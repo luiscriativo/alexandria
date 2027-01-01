@@ -133,3 +133,22 @@ test('varredura do acervo: junta os arquivos que não abrem, conta os que não d
   assert.equal(checkTail({ format: 'mobi', size: 5000, tail: Buffer.alloc(3000) }).unchecked, true);
   assert.equal(checkTail({ format: 'epub', size: 0, tail: Buffer.alloc(0) }).ok, false);
 });
+
+test('capa de um arquivo numa conversa: a foto logo antes, ou a da mesma posição num álbum de capas', () => {
+  const { coverPhotoAt } = require('../main/cover-guess');
+  // capa, arquivo, capa, arquivo: a foto colada ao arquivo
+  assert.equal(coverPhotoAt(['photo', 'doc', 'photo']), 0);
+  // capa e dois arquivos da mesma obra (CBR e PDF): a capa é do primeiro
+  assert.equal(coverPhotoAt(['doc', 'photo']), -1);
+  // álbum de 6 capas e 6 arquivos: o primeiro arquivo fica com a primeira capa (a mais distante), o terceiro com a terceira
+  assert.equal(coverPhotoAt(['photo', 'photo', 'photo', 'photo', 'photo', 'photo']), 5);
+  assert.equal(coverPhotoAt(['doc', 'doc', 'photo', 'photo', 'photo', 'photo', 'photo', 'photo']), 5);
+  assert.equal(coverPhotoAt(['doc', 'doc', 'doc', 'doc', 'doc', 'photo', 'photo', 'photo', 'photo', 'photo', 'photo']), 5);
+  // mais arquivos do que capas: os que sobram não têm capa
+  assert.equal(coverPhotoAt(['doc', 'doc', 'photo', 'photo']), -1);
+  // uma legenda ou um aviso entre as capas e os arquivos é tolerado; conversa comprida, não
+  assert.equal(coverPhotoAt([null, 'photo']), 1);
+  assert.equal(coverPhotoAt(['doc', null, null, 'photo', 'photo']), 3);
+  assert.equal(coverPhotoAt([null, null, null, 'photo']), -1);
+  assert.equal(coverPhotoAt([]), -1);
+});

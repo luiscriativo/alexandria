@@ -470,3 +470,53 @@ test('limpeza da pasta de trabalho: arquivo que o Windows não deixa apagar agor
   s.src.sweep();
   assert.deepEqual(fs.readdirSync(dir), [], 'quando o arquivo é solto, ele sai');
 });
+
+test('capas em álbum: as capas vêm juntas e os arquivos depois, na mesma ordem; cada arquivo fica com a sua', async () => {
+  const s = await setup({ docs: 3 });
+  const img = (n) => Buffer.alloc(900, n);
+  const photo = (id, n) => ({ id, photo: `capa-${id}.jpg`, date: 5000, from: 'ana', file: `capa-${id}.jpg`, body: img(n) });
+  s.write('c200', [
+    // Um lote: três capas e, em seguida, os três arquivos (o caso de "A Diferença Invisível" com a capa do "BEAR")
+    photo(20, 1), photo(21, 2), photo(22, 3),
+    { id: 23, name: 'Primeira Obra.cbz', date: 5060, from: 'ana' },
+    { id: 24, name: 'Segunda Obra.cbz', date: 5060, from: 'ana' },
+    { id: 25, name: 'Terceira Obra.cbz', date: 5060, from: 'ana' },
+    // Outro lote logo depois: duas capas, um aviso em texto e três arquivos (o terceiro fica sem capa)
+    photo(26, 4), photo(27, 5),
+    { id: 28, date: 5100, from: 'ana' },
+    { id: 29, name: 'Quarta Obra.cbz', date: 5120, from: 'ana' },
+    { id: 30, name: 'Quinta Obra.cbz', date: 5120, from: 'ana' },
+    { id: 31, name: 'Sexta Obra.cbz', date: 5120, from: 'ana' },
+  ]);
+  await s.src.refresh();
+  const cover = async (name) => { const file = await s.src.cover(s.src.search({ limit: 500 }).results.find((r) => r.name.startsWith(name)).ref); return file ? fs.readFileSync(file)[0] : null; };
+  assert.deepEqual([await cover('Primeira'), await cover('Segunda'), await cover('Terceira')], [1, 2, 3]);
+  assert.deepEqual([await cover('Quarta'), await cover('Quinta'), await cover('Sexta')], [4, 5, null]);
+  s.src.shutdown();
+});
+
+test('a regra de escolher a capa mudou: as capas guardadas pela regra antiga saem e são buscadas de novo', async () => {
+  const s = await setup({ docs: 3 });
+  s.write('c200', [
+    { id: 10, photo: 'capa-a.jpg', date: 1000, from: 'ana', file: 'capa-a.jpg', body: Buffer.alloc(900, 1) },
+    { id: 11, name: 'Livro A.epub', date: 1010, from: 'ana' },
+  ]);
+  await s.src.refresh();
+  const ref = s.src.search({ q: 'livro a' }).results[0].ref;
+  const dir = path.join(s.root, 'tg-fontes', 'capas');
+  const file = await s.src.cover(ref);
+  assert.ok(fs.existsSync(path.join(dir, 'regra.txt')), 'a pasta de capas diz por qual regra foi preenchida');
+  s.src.shutdown();
+  // Abrir de novo com a mesma regra: as capas ficam
+  const same = new TelegramSources({ dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0 });
+  assert.ok(fs.existsSync(file));
+  same.shutdown();
+  // Capas de antes da marca (ou de outra regra): saem ao abrir
+  fs.writeFileSync(path.join(dir, 'regra.txt'), '1');
+  fs.writeFileSync(path.join(dir, 'c200', '99.jpg.no'), '');
+  const next = new TelegramSources({ dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0 });
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(path.join(dir, 'c200', '99.jpg.no')), false);
+  assert.ok(fs.existsSync(await next.cover(ref)), 'e voltam quando o arquivo aparece de novo');
+  next.shutdown();
+});

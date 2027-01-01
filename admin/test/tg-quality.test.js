@@ -212,7 +212,7 @@ test('cada formato na fonte: CBR por estimativa, PDF pela janela escondida, arqu
   const pdf = await src.quality(by(r, /\.pdf$/).ref);
   assert.deepEqual([pdf.kind, pdf.pages, pdf.exact, pdf.w, pdf.h, pdf.type, pdf.q], ['pages', 90, true, 1000, 1500, 'pdf', null]);
   assert.ok(pdf.pageBytes > 4000 && pdf.pageBytes < 5000);
-  assert.deepEqual([seen.pdf[0].chunk, seen.pdf[0].index, seen.pdf[0].withImage], [PEEK, null, false], 'o PDF é lido em pedaços pequenos, a página do meio');
+  assert.deepEqual([seen.pdf[0].chunk, seen.pdf[0].index, seen.pdf[0].withImage], [PEEK, 2, false], 'o PDF é lido em pedaços pequenos, numa das primeiras páginas (chegar ao meio custa caro)');
   const cut = await src.quality(by(r, /cortado/).ref);
   assert.deepEqual([cut.kind, cut.note], ['unknown', 'broken']);
 });
@@ -246,6 +246,8 @@ test('página de amostra: fica guardada, é medida pelos pixels e a medida do ar
   const pdf = await src.sample(by(r, /\.pdf$/).ref, 7);
   assert.deepEqual([pdf.index, pdf.type, pdf.width, pdf.judge.soft], [7, 'pdf', 1000, false]);
   assert.deepEqual([seen.pdf.at(-1).index, seen.pdf.at(-1).withImage], [7, true]);
+  // Sem dizer a página, o PDF também fica numa das primeiras
+  assert.equal((await src.sample(by(r, /\.pdf$/).ref, null)).index, 4);
   // O arquivo cortado não tem página para mostrar
   const bad = await src.sample(by(r, /cortado/).ref, null).then(() => null, (err) => err);
   assert.ok(bad, 'o arquivo cortado dá erro');

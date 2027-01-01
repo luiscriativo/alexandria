@@ -240,7 +240,8 @@ button.sr-num:focus-visible { outline: 2px solid var(--info); outline-offset: 2p
 
 /* Fontes do Telegram: qualidade (a linha do cartão, comparar versões e a página de amostra) */
 .tgs-q { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; min-height: 18px; font-size: 11.5px; color: var(--text-3); }
-.tgs-q .mono { white-space: nowrap; }
+.tgs-q { min-width: 0; overflow: hidden; }
+.tgs-q .mono { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .tgs-q .badge { font-size: 9.5px; height: 17px; padding: 0 5px; display: inline-flex; align-items: center; gap: 3px; }
 .tgs-q .badge .icon, .tgs-cmp-card .badge .icon { width: 10px; height: 10px; stroke-width: 2.6; }
 .modal.tgs-wide { width: min(1500px, calc(100vw - 48px)); }

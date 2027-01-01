@@ -49,11 +49,17 @@ const MAX_WAIT_S = 15 * 60;     // pausa pedida pelo Telegram maior que isto: pa
 const COVERS_MAX = 250 * 1024 * 1024; // espaço das capas guardadas; passando disso, saem as mais antigas
 const COVERS_KEEP = 180 * 1024 * 1024;
 const COVER_PARALLEL = 2;
+// A regra de escolher a capa (shared/main/cover-guess.js). Quando ela muda, as capas guardadas pela
+// regra antiga (e os "não tem capa") saem, para serem buscadas de novo quando aparecerem na tela.
+const COVERS_RULE = '2';
+const COVERS_MARK = 'regra.txt';
 const QUALITY_PARALLEL = 2;
 const QUALITY_MAX = 30000;       // medidas guardadas; passando disso, saem as mais antigas
 const QUALITY_TIMEOUT_MS = 90 * 1000;
 const SAMPLES_MAX = 200 * 1024 * 1024; // espaço das páginas de amostra guardadas
 const SAMPLES_KEEP = 140 * 1024 * 1024;
+const EARLY_PAGE = ['cbr', 'pdf']; // formatos em que só as primeiras páginas saem baratas
+const PDF_PROBE_PAGE = 2;          // a página do PDF lida na medida barata (a terceira: pula a capa e o rosto)
 const SAMPLE_EXT = { jpeg: 'jpg', png: 'png', webp: 'webp', gif: 'gif', bmp: 'bmp', pdf: 'jpg' };
 /** Erros de quem lê o arquivo (não da rede): o arquivo está cortado ou não é o que o nome diz. */
 const BROKEN = /central directory|invalid (zip|central|local|comment|characters)|not a zip|compressed.uncompressed size mismatch|unexpected EOF|relative offset|multi-disk|expected zip64/i;
@@ -98,6 +104,7 @@ class TelegramSources extends EventEmitter {
     this.coverWaiters = new Map(); // ref → promessa da capa em andamento
     this.coverQueue = [];
     this.coverBusy = 0;
+    this._dropOldCovers();
     this.pdfPage = pdfPage;
     this.imageMetrics = imageMetrics;
     this.qualityFile = path.join(this.dir, 'qualidade.json');
@@ -177,6 +184,14 @@ class TelegramSources extends EventEmitter {
 
   _coverDir(key) { return path.join(this.coversDir, String(key).replace(/[^a-z0-9]/gi, '')); }
 
+  /** Capas guardadas por uma regra antiga de escolha: saem todas (voltam quando os arquivos aparecerem na tela). */
+  _dropOldCovers() {
+    let rule = null;
+    try { rule = fs.readFileSync(path.join(this.coversDir, COVERS_MARK), 'utf8').trim(); } catch { /* pasta nova, ou de antes da marca */ }
+    if (rule === COVERS_RULE || !fs.existsSync(this.coversDir)) return;
+    rmQuiet(this.coversDir, { recursive: true });
+  }
+
   /**
    * A capa de um resultado: o caminho da imagem guardada, ou null se a fonte não tem capa para
    * ele. A resposta (inclusive "não tem") fica no disco: cada capa é pedida ao Telegram uma vez.
@@ -207,6 +222,8 @@ class TelegramSources extends EventEmitter {
         try {
           const buf = await this._call(() => this.telegram.chatCover(job.key, job.id));
           fs.mkdirSync(path.dirname(job.file), { recursive: true });
+          const mark = path.join(this.coversDir, COVERS_MARK);
+          if (!fs.existsSync(mark)) fs.writeFileSync(mark, COVERS_RULE);
           if (buf && buf.length > 200) { fs.writeFileSync(job.file, buf); out = job.file; } else fs.writeFileSync(`${job.file}.no`, '');
         } catch { /* sem resposta agora: tenta de novo quando a linha aparecer outra vez */ }
         await sleep(120);
@@ -225,6 +242,7 @@ class TelegramSources extends EventEmitter {
     let dirs;
     try { dirs = fs.readdirSync(this.coversDir); } catch { return; }
     for (const d of dirs) {
+      if (d === COVERS_MARK) continue;
       // Pasta de capas de uma fonte que não existe mais
       if (!Object.keys(this.sources).some((k) => k.replace(/[^a-z0-9]/gi, '') === d)) { rmQuiet(path.join(this.coversDir, d), { recursive: true }); continue; }
       let inside;
@@ -301,7 +319,7 @@ class TelegramSources extends EventEmitter {
         const timer = setTimeout(() => ac.abort(), QUALITY_TIMEOUT_MS);
         try {
           const src = await this._call(() => this.telegram.chatFileSource(job.skey, job.id), ac.signal);
-          const m = await this._call(() => probeRemote(src, job.ext, { signal: ac.signal, pdf: this.pdfPage ? (source) => this._pdfMeasure(source, null, false) : null }), ac.signal);
+          const m = await this._call(() => probeRemote(src, job.ext, { signal: ac.signal, pdf: this.pdfPage ? (source) => this._pdfMeasure(source, PDF_PROBE_PAGE, false) : null }), ac.signal);
           out = { ...m, at: this.now() };
         } catch (err) {
           // Apagado na fonte: sai do índice. Arquivo cortado: fica anotado. Rede ou pausa: tenta de novo quando aparecer outra vez
@@ -317,7 +335,11 @@ class TelegramSources extends EventEmitter {
     }
   }
 
-  /** PDF: o PDF.js lê o arquivo por trechos pequenos, direto da fonte. index null = a página do meio. */
+  /**
+   * PDF: o PDF.js lê o arquivo por trechos pequenos, direto da fonte. Sempre uma das primeiras
+   * páginas: para chegar à página 98 ele lê as 97 anteriores, uma a uma (num PDF de 40 MB foram 202
+   * pedidos à fonte, um terço do arquivo).
+   */
   async _pdfMeasure(source, index, withImage) {
     const peek = peeker(source, { chunk: PEEK });
     const r = await this.pdfPage({ size: source.size, mimeType: 'application/pdf', fetchChunk: peek.source.fetchChunk, chunkSize: PEEK }, index, withImage);
@@ -339,8 +361,8 @@ class TelegramSources extends EventEmitter {
     const ext = extOf(x.e.n);
     const key = this._qualityKey(ref, x.e);
     const base = await this.quality(ref);
-    // CBR não tem índice: só se chega às primeiras páginas
-    const i = index == null ? (ext === 'cbr' ? 4 : Math.floor((base?.pages || 1) / 2)) : Math.max(0, Math.floor(index) || 0);
+    // CBR não tem índice e o PDF é lido página a página desde o começo: nos dois, uma das primeiras páginas
+    const i = index == null ? (EARLY_PAGE.includes(ext) ? Math.min(4, Math.max(0, (base?.pages || 5) - 1)) : Math.floor((base?.pages || 1) / 2)) : Math.max(0, Math.floor(index) || 0);
     const name = `${key.replace(/[^a-z0-9]/gi, '-')}-p${i}`;
     const metaFile = path.join(this.samplesDir, `${name}.json`);
     const withMeasure = (s) => ({ ok: true, ...s, file: path.join(this.samplesDir, s.file), measure: this._qualityData().get(key) || base || null });

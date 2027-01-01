@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { userError } = require('./errors');
+const { coverPhotoAt, LOOK_BACK } = require('./cover-guess');
 const { readJson, writeJsonAtomic } = require('./store');
 const { inviteHash } = require('./telegram');
 
@@ -489,7 +490,7 @@ class FakeTelegramService extends EventEmitter {
     return new Set((ids || []).map(Number).filter((id) => have.has(id)));
   }
 
-  /** A capa: a miniatura do próprio arquivo ("thumb") ou a foto da mensagem logo antes ("photo"). */
+  /** A capa: a miniatura do próprio arquivo ("thumb") ou a foto postada antes dele (a da mesma posição, se for um álbum de capas: cover-guess.js). */
   async chatCover(key, messageId) {
     this._requireLogin();
     await sleep(20);
@@ -499,13 +500,10 @@ class FakeTelegramService extends EventEmitter {
     const doc = all.find((m) => m.id === id && m.name);
     if (!doc) return null;
     if (doc.thumb) return fs.readFileSync(path.join(dir, doc.thumb));
-    for (const n of [id - 1, id - 2, id - 3]) {
-      const m = all.find((x) => x.id === n);
-      if (!m) continue;
-      if (m.name) break;
-      if (m.photo && (m.from || '') === (doc.from || '') && Math.abs((doc.date || 0) - (m.date || 0)) <= 15 * 60) return fs.readFileSync(path.join(dir, m.photo));
-    }
-    return null;
+    const before = Array.from({ length: LOOK_BACK }, (_, k) => all.find((x) => x.id === id - 1 - k) || null);
+    const kind = (m) => (!m ? null : m.name ? 'doc' : m.photo && (m.from || '') === (doc.from || '') && Math.abs((doc.date || 0) - (m.date || 0)) <= 15 * 60 ? 'photo' : null);
+    const pos = coverPhotoAt(before.map(kind));
+    return pos < 0 ? null : fs.readFileSync(path.join(dir, before[pos].photo));
   }
 
   async chatFileSource(key, messageId) {
