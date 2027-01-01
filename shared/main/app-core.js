@@ -21,6 +21,7 @@ const { SetupFile } = require('./schema');
 const { Updater } = require('./updater');
 const { formatBytes } = require('./format');
 const { ensureStartMenuShortcut } = require('./win-shortcut');
+const { Reconnector } = require('./reconnect');
 
 /** Argumento de desenvolvimento (--nome=valor). Ignorado no app instalado. */
 function devArg(name) {
@@ -60,7 +61,6 @@ class AppCore extends EventEmitter {
     this.quitting = false;
     this.notifications = new Set();
     this.passwordWaiter = null;
-    this.reconnectTimer = null;
     this.imageLoads = new Map(); // id da capa → download em andamento
     this.demoDir = devArg('demo') ? path.resolve(devArg('demo')) : null;
   }
@@ -95,6 +95,13 @@ class AppCore extends EventEmitter {
     };
     this.telegram = this.demoDir ? new FakeTelegramService({ dir: this.demoDir, ...telegramOpts }) : new TelegramService(telegramOpts);
     this.telegram.on('status', () => this.sendTelegramStatus());
+    // Sem conexão, tenta de novo sozinho; com a internet de volta, na hora (shared/main/reconnect.js)
+    this.link = new Reconnector({
+      telegram: this.telegram,
+      afterReady: async () => { if (this.settings.get('channelId')) await this.openChannel(this.settings.get('channelId')); },
+      settled: () => this.telegram.status.state === 'ready' && (!this.settings.get('channelId') || !!this.telegram.channel),
+      onFail: () => this.sendTelegramStatus(),
+    });
 
     this.stream = new StreamServer({
       resolveFile: async (id) => { await this.waitForChannel(); return this.telegram.fileSource(Number(id)); },
@@ -127,21 +134,13 @@ class AppCore extends EventEmitter {
   }
 
   /** Conecta, abre o canal salvo e avisa o app. Em caso de falha de rede, tenta de novo sozinho. */
-  async ensureConnected() {
-    clearTimeout(this.reconnectTimer);
-    try {
-      const st = await this.telegram.connect();
-      if (st.state === 'ready' && this.settings.get('channelId')) {
-        await this.openChannel(this.settings.get('channelId'));
-      }
-    } catch (err) {
-      this.sendTelegramStatus();
-      clearTimeout(this.reconnectTimer); // uma só espera por vez, mesmo com várias chamadas juntas
-      this.reconnectTimer = setTimeout(() => this.ensureConnected(), 20000);
-      return false;
-    }
-    return true;
-  }
+  ensureConnected() { return this.link.ensure(); }
+
+  /**
+   * A janela voltou para a frente ou (online) a internet acabou de voltar: sem conexão, ou sem o
+   * canal aberto, tenta agora em vez de esperar a próxima tentativa. Com tudo no lugar, nada muda.
+   */
+  wake(o) { return this.link.wake(o); }
 
   async openChannel(channelId) {
     try {
@@ -291,6 +290,7 @@ class AppCore extends EventEmitter {
     };
     this.win.on('resize', saveBounds);
     this.win.on('move', saveBounds);
+    this.win.on('focus', () => this.wake());
     this.win.on('enter-full-screen', () => this.send('win:fullscreen', true));
     this.win.on('leave-full-screen', () => this.send('win:fullscreen', false));
     nativeTheme.on('updated', () => {
@@ -452,6 +452,8 @@ class AppCore extends EventEmitter {
       return { ok: true, status: this.telegramStatus() };
     });
     this.handle('tg:connect', async () => { const ok = await this.ensureConnected(); return { ok, status: this.telegramStatus() }; });
+    // A tela avisa que a internet voltou (o evento "online" do navegador interno, pelo preload)
+    this.handle('app:resume', (o) => { this.wake({ online: !!o?.online }); return { ok: true }; });
 
     this.handle('tg:loginQr', async () => {
       const user = await this.telegram.loginWithQr({
@@ -550,6 +552,7 @@ class AppCore extends EventEmitter {
   }
 
   async shutdown() {
+    this.link?.stop();
     try { await this.stream.stop(); } catch { /* fechando */ }
     try { await this.telegram.disconnect(); } catch { /* fechando */ }
   }

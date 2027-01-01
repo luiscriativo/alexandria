@@ -70,3 +70,37 @@ test('já conectado e sem login: connect() não trata como falha de rede', async
   assert.equal((await t.connect()).state, 'logged-out');
   assert.equal(t.client, c);
 });
+
+test('a internet voltou com uma tentativa presa: ela é largada e a seguinte conecta na hora', async () => {
+  const t = service();
+  t.client = fakeClient({ online: false, hang: true });
+  const states = [];
+  t.on('status', (s) => states.push(s.state));
+  const stuck = t.connect();
+  stuck.catch(() => {});
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(t.abandonConnect(), true);
+  assert.equal(t.client, null, 'o cliente preso na rede antiga sai de cena');
+  assert.equal(t.connecting, null, 'e a próxima chamada começa do zero');
+  t.client = fakeClient({ online: true }); // no app, um cliente novo é criado aqui
+  const st = await t.connect();
+  assert.equal(st.state, 'ready');
+  await assert.rejects(stuck, { code: 'ENETUNREACH' });
+  assert.deepEqual(states, ['connecting', 'connecting', 'ready'], 'a tentativa largada não põe "erro" por cima da nova');
+  assert.equal(t.status.state, 'ready');
+  assert.equal(t.abandonConnect(), false, 'sem tentativa em andamento, não há o que largar');
+});
+
+test('a rede cai logo depois de abrir a conexão: desiste em vez de esperar para sempre', async () => {
+  const t = service();
+  t.loginCheckTimeoutMs = 40;
+  const c = fakeClient({ online: true });
+  c.checkAuthorization = () => new Promise(() => {});
+  t.client = c;
+  await assert.rejects(t.connect(), { code: 'ENETUNREACH' });
+  assert.equal(t.status.state, 'error');
+  assert.equal(t.client, null);
+  assert.equal(t.connecting, null);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(c.destroyed, 1);
+});

@@ -186,6 +186,61 @@ function seriesNeighbor(works, work, step = 1) {
   return i >= 0 ? s.works[i + step] || null : null;
 }
 
+/**
+ * Como uma série entra nos favoritos: "serie:tex". As obras entram com o próprio id, e os dois
+ * ficam na mesma lista (favorites[chave] = { updatedAt }). Um app mais antigo só não mostra as séries.
+ */
+const seriesFavKey = (nameOrKey) => `serie:${normalize(nameOrKey)}`;
+
+/** Onde a pessoa está numa série: 'unread' (nada começado), 'reading' ou 'finished' (tudo lido). */
+function seriesState(s, progress) {
+  let done = 0;
+  let touched = 0;
+  for (const w of s?.works || []) {
+    const st = readingState(progress?.[w.id]);
+    if (st === 'finished') done++;
+    if (st !== 'unread') touched++;
+  }
+  if (done && done === s.works.length) return 'finished';
+  return touched ? 'reading' : 'unread';
+}
+
+/**
+ * Filtra as séries (as de seriesList). f: { kind, category, publisher, decade, status }.
+ * O tipo é o da série; gênero, editora e década valem quando alguma edição dela combina com
+ * todos os escolhidos; status é o de seriesState (precisa de progress).
+ */
+function filterSeries(list, f = {}, progress = null) {
+  const inWorks = { category: f.category, publisher: f.publisher, decade: f.decade };
+  const byWorks = !!(f.category || f.publisher || f.decade);
+  return (list || []).filter((s) => {
+    if (f.kind && (f.kind === 'comic' ? !['comic', 'manga'].includes(s.kind) : s.kind !== f.kind)) return false;
+    if (byWorks && !filterWorks(s.works, inWorks).length) return false;
+    if (f.status && seriesState(s, progress) !== f.status) return false;
+    return true;
+  });
+}
+
+const SERIES_SORTS = {
+  name: null, // a ordem em que seriesList já entrega
+  recent: (a, b) => b.lastAdded - a.lastAdded,
+  count: (a, b) => b.count - a.count,
+  year: (a, b) => (a.years?.[0] ?? 9999) - (b.years?.[0] ?? 9999),
+};
+
+/** Ordena as séries: 'name' (A–Z), 'recent' (com edição mais nova primeiro), 'count' (mais edições) ou 'year'. */
+function sortSeries(list, mode = 'name') {
+  const by = SERIES_SORTS[mode];
+  return by ? [...(list || [])].sort(by) : [...(list || [])];
+}
+
+/** As facetas da página de séries: em quantas séries cada gênero, editora e década aparece. */
+const seriesFacets = (list) => ({
+  categories: facet(list, (s) => s.works.map((w) => w.category)),
+  publishers: facet(list, (s) => s.works.map((w) => w.publisher)),
+  decades: facet(list, (s) => s.works.map((w) => (w.year ? `${Math.floor(w.year / 10) * 10}` : ''))).sort((a, b) => Number(a.name) - Number(b.name)),
+});
+
 // ── Busca, facetas e filtros ─────────────────────────────────────────────
 
 function haystack(w) {
@@ -356,7 +411,7 @@ function weekActivity(progress, now = Date.now()) {
 module.exports = {
   normalize, sortKey, naturalCompare, KIND_LABEL, KIND_PLURAL, KIND_CODE, numberLabel, displayTitle, subtitleOf, isAvailable,
   catalogStats, catalogCodes, referencedMessageIds,
-  compareInSeries, seriesList, findSeries, seriesNeighbor,
+  compareInSeries, seriesList, findSeries, seriesNeighbor, seriesFavKey, seriesState, filterSeries, sortSeries, seriesFacets,
   cachedFor, searchWorks, facet, categories, tagsOf, publishers, people, languages, decades, filterWorks, SORTS, sortWorks,
   isFinishedReading, applyReadProgress, readingState, continueReading, nextUp, readingStats, weekActivity,
 };

@@ -29,6 +29,12 @@ select.facet { height: 36px; font-size: 11px; }
 
 /* Sem mouse: o que só aparecia ao passar o ponteiro some, e nada "levanta" ao toque */
 .cover-read { display: none; }
+/* O coração de favoritar fica sempre à vista no canto da capa: sem mouse não há como fazê-lo aparecer.
+   O desenho é menor que no desktop, mas a área de toque (::after) passa dos 40 px */
+.cover-fav, .cover-fav.solo { opacity: 1; transform: none; right: 6px; bottom: 9px; width: 32px; height: 32px; }
+.cover-fav::after { content: ""; position: absolute; inset: -5px; }
+.cover-fav .icon { width: 16px; height: 16px; }
+.stack .cover-fav { width: 32px; height: 32px; }
 .book:hover .cover, .book:focus-visible .cover { transform: none; }
 .v-shell.chrome-hidden { cursor: auto; }
 /* Os gestos de dois dedos são do leitor (aproximar a página), não do navegador */

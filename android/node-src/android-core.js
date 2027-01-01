@@ -38,10 +38,10 @@ const { Shelf } = require('./shared/shelf');
 const { FriendShelves } = require('./shared/friend-shelves');
 const { OfflineShelf } = require('./shared/offline');
 const { RequestsClient } = require('./shared/requests-client');
+const { Reconnector } = require('./shared/reconnect');
 
 const GB = 1024 ** 3;
 const DEVICE = 'Este aparelho';
-const RETRY_MS = 20000; // sem conexão com o Telegram: nova tentativa a cada 20 s
 const oneOf = (list, label) => (v) => { if (!list.includes(v)) throw new Error(`${label} inválido`); return v; };
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
@@ -83,8 +83,6 @@ class AndroidCore extends EventEmitter {
     this.clients = new Set(); // telas ouvindo os avisos
     this.imageLoads = new Map();
     this.passwordWaiter = null;
-    this.reconnectTimer = null;
-    this.retryMs = RETRY_MS;
     this.server = null;
     this.port = 0;
   }
@@ -102,7 +100,7 @@ class AndroidCore extends EventEmitter {
         comicMode: 'single', comicFit: 'page', comicDirection: 'auto', comicGap: true,
         pdfMode: 'scroll', pdfFit: 'width',
         bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
-        libraryView: 'grid', librarySort: 'recent', cacheLimitGb: 2, shelfChannelId: '',
+        libraryView: 'grid', librarySort: 'recent', seriesSort: 'name', cacheLimitGb: 2, shelfChannelId: '',
       },
       secretKeys: ['apiHash', 'session'],
       crypto: { encrypt: (t) => this.secrets.encrypt(t), decrypt: (s) => this.secrets.decrypt(s) },
@@ -120,6 +118,13 @@ class AndroidCore extends EventEmitter {
     };
     this.telegram = this.demoDir ? new FakeTelegramService({ dir: this.demoDir, ...telegramOpts }) : new TelegramService(telegramOpts);
     this.telegram.on('status', () => this.sendTelegramStatus());
+    // Sem conexão, tenta de novo sozinho; com a internet de volta, na hora (shared/main/reconnect.js)
+    this.link = new Reconnector({
+      telegram: this.telegram,
+      afterReady: async () => { if (this.settings.get('channelId')) await this.openChannel(this.settings.get('channelId')); },
+      settled: () => this.telegram.status.state === 'ready' && (!this.settings.get('channelId') || !!this.telegram.channel),
+      onFail: () => this.sendTelegramStatus(),
+    });
 
     this.stream = new StreamServer({
       resolveFile: async (id) => { await this.waitForChannel(); return this.telegram.fileSource(Number(id)); },
@@ -230,7 +235,7 @@ class AndroidCore extends EventEmitter {
   }
 
   async shutdown() {
-    clearTimeout(this.reconnectTimer);
+    this.link?.stop();
     this.updater?.stop();
     this.progress?.flush();
     this.progressSync?.stop();
@@ -258,28 +263,14 @@ class AndroidCore extends EventEmitter {
   // ── Telegram ─────────────────────────────────────────────────────────────
 
   /** Conecta, abre o canal salvo e avisa as telas. Em caso de falha de rede, tenta de novo sozinho. */
-  async ensureConnected() {
-    clearTimeout(this.reconnectTimer);
-    try {
-      const st = await this.telegram.connect();
-      if (st.state === 'ready' && this.settings.get('channelId')) await this.openChannel(this.settings.get('channelId'));
-    } catch {
-      this.sendTelegramStatus();
-      // Uma só espera por vez: várias chamadas juntas (voltar ao app, a rede voltar) não se somam
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = setTimeout(() => this.ensureConnected(), this.retryMs);
-      return false;
-    }
-    return true;
-  }
+  ensureConnected() { return this.link.ensure(); }
 
   /**
-   * O app voltou para a frente ou a internet voltou: sem conexão (ou sem o canal aberto), tenta
-   * agora em vez de esperar a próxima tentativa; com tudo no lugar, só confere o catálogo.
+   * O app voltou para a frente ou (online) a internet voltou: sem conexão (ou sem o canal aberto),
+   * tenta agora em vez de esperar a próxima tentativa; com tudo no lugar, só confere o catálogo.
    */
-  wake() {
-    if (this.telegram.status.state !== 'ready' || (this.settings.get('channelId') && !this.telegram.channel)) this.ensureConnected().catch(() => {});
-    else { this.catalog.refresh(); this.progressSync.check(); this.favoritesSync.check(); }
+  wake(o) {
+    if (this.link.wake(o)) { this.catalog.refresh(); this.progressSync.check(); this.favoritesSync.check(); }
   }
 
   async openChannel(channelId) {
@@ -496,6 +487,7 @@ class AndroidCore extends EventEmitter {
       bookWidth: (v) => { const n = Number(v); if (!(n >= 480 && n <= 1200)) throw new Error('Largura inválida'); return Math.round(n); },
       libraryView: oneOf(['grid', 'list'], 'Visualização'),
       librarySort: oneOf(['recent', 'title', 'year', 'series'], 'Ordem'),
+      seriesSort: oneOf(['name', 'recent', 'count', 'year'], 'Ordem'),
       cacheLimitGb: (v) => { const n = Number(v); if (![1, 2, 4, 8, 16, 32].includes(n)) throw new Error('Limite inválido'); setImmediate(() => this.cache.trim()); return n; },
     };
 
@@ -588,7 +580,7 @@ class AndroidCore extends EventEmitter {
     this.handle('cache:clear', () => { fs.rmSync(path.join(this.cacheDir, 'images'), { recursive: true, force: true, maxRetries: 3 }); return { ok: true }; });
     // O app voltou para a frente (o sistema pode ter derrubado a conexão enquanto estava guardado)
     // ou a internet voltou (android/web/api.js avisa nos dois casos)
-    this.handle('app:resume', () => { this.wake(); return { ok: true }; });
+    this.handle('app:resume', (o) => { this.wake({ online: !!o?.online }); return { ok: true }; });
 
     this.handle('catalog:get', () => {
       if (this.catalog.state.status === 'empty') this.catalog.loadCached();

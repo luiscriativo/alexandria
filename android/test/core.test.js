@@ -203,7 +203,7 @@ function unplug(core) {
 
 test('aberto sem internet: quando a rede volta, conecta e sincroniza sem fechar o app', async (t) => {
   let net;
-  const { rpc } = await startCore(t, { beforeStart: (core) => { net = unplug(core); core.retryMs = 60 * 1000; } });
+  const { rpc } = await startCore(t, { beforeStart: (core) => { net = unplug(core); core.link.steps = [60 * 1000]; } });
   const st = await until(async () => { const s = await rpc('tg:status'); return s.state === 'error' ? s : null; });
   assert.match(st.error, /Sem conexão com a internet/);
   assert.notEqual((await rpc('catalog:get')).status, 'ready');
@@ -219,7 +219,7 @@ test('aberto sem internet: quando a rede volta, conecta e sincroniza sem fechar 
 
 test('aberto sem internet: tenta de novo sozinho, numa cadeia só, até conectar', async (t) => {
   let net;
-  const { core, rpc } = await startCore(t, { beforeStart: (c) => { net = unplug(c); c.retryMs = 50; } });
+  const { core, rpc } = await startCore(t, { beforeStart: (c) => { net = unplug(c); c.link.steps = [50]; } });
   await until(() => net.attempts >= 3);
   // Vários avisos juntos (voltar ao app, a rede piscar) não multiplicam as tentativas
   await Promise.all([rpc('app:resume'), rpc('app:resume'), rpc('app:resume'), rpc('app:resume')]);

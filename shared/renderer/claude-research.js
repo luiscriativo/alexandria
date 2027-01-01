@@ -269,7 +269,7 @@ export async function coverDialog(host, w, { onChanged, onPending = () => {}, bu
 
 /**
  * A pesquisa com o Claude de uma tela: a faixa, a janela única e a janela da capa.
- * Devolve { panel, start, resume, openLast, busy, coverDialog, selectionNote, hidden }.
+ * Devolve { panel, picked, start, resume, openLast, busy, coverDialog, selectionNote, hidden }.
  */
 export function createResearch(host) {
   let cw = null;              // a janela aberta (ou recolhida) enquanto a pesquisa não foi revista
@@ -636,8 +636,12 @@ export function createResearch(host) {
    * A faixa "Pesquisar com o Claude": o que ele faz, quantas fichas já pesquisou e o botão.
    * Um botão só: com obras marcadas (checked: Set de ids) ele pesquisa as marcadas; sem nenhuma,
    * as próximas. Devolve null quando não há o que mostrar.
+   *
+   * pickOnly: a tela em que o Claude só pesquisa o que a pessoa marca (o leitor). Lá a faixa só
+   * aparece para o que não pode ficar escondido (instalar o Claude, uma pesquisa em andamento ou
+   * pronta para rever); os botões ficam na linha das obras marcadas (ver picked()).
    */
-  function panel({ works, checked = new Set() }) {
+  function panel({ works, checked = new Set(), pickOnly = false }) {
     paintAction = () => {};
     const c = host.claude();
     if (!c || c.hidden || !works.length) return null;
@@ -654,13 +658,12 @@ export function createResearch(host) {
         button('Abrir', { size: 'small', title: 'Voltar à janela da pesquisa', onClick: resume }),
         button('Parar', { size: 'small', iconName: 'x', onClick: () => host.stop() }));
     }
+    if (pickOnly) return null;
     const done = works.filter((w) => w.claudeReview).length;
     const left = works.length - done;
     const batch = c.batch || 10;
     const pct = (done / Math.max(1, works.length)) * 100;
     const max = c.batchMax || 50;
-    const last = c.last;
-    const waiting = (c.pendingIds || []).filter((id) => works.some((w) => w.id === id)).length;
     const action = h('span.claude-action');
     paintAction = () => {
       const n = checked.size;
@@ -674,8 +677,32 @@ export function createResearch(host) {
       h('div.review-meter', { title: `${Math.round(pct)}%` }, h('div', { style: { width: `${pct}%` } })),
       h('span.small.muted', left ? `${done} de ${works.length} já pesquisadas` : `as ${works.length} já pesquisadas`),
       h('span.spacer'),
-      last ? button(waiting ? `Última pesquisa · ${plural(waiting, 'capa para escolher', 'capas para escolher')}` : 'Última pesquisa', { size: 'small', kind: 'ghost', iconName: 'clock', title: `Ver o que o Claude mudou na última pesquisa${waiting ? ' e escolher as capas que ficaram guardadas' : ''} (${reportLine(last)})`, onClick: openLast }) : null,
+      lastButton(c, works),
       action);
+  }
+
+  /** "Última pesquisa": rever o que mudou e escolher as capas que ficaram guardadas. null se nunca houve uma. */
+  function lastButton(c, works) {
+    const last = c.last;
+    if (!last) return null;
+    const waiting = (c.pendingIds || []).filter((id) => works.some((w) => w.id === id)).length;
+    return button(waiting ? `Última pesquisa · ${plural(waiting, 'capa para escolher', 'capas para escolher')}` : 'Última pesquisa', { size: 'small', kind: 'ghost', iconName: 'clock', title: `Ver o que o Claude mudou na última pesquisa${waiting ? ' e escolher as capas que ficaram guardadas' : ''} (${reportLine(last)})`, onClick: openLast });
+  }
+
+  /**
+   * Os botões da linha das obras marcadas, na tela em que o Claude só pesquisa o que a pessoa
+   * marca: { search, last }. search é null sem nada marcado ou com uma pesquisa em andamento
+   * (uma por vez); last, se nunca houve pesquisa.
+   */
+  function picked({ works, checked }) {
+    const c = host.claude();
+    if (!c?.usable || c.hidden) return { search: null, last: null };
+    const n = checked.size;
+    const max = c.batchMax || 50;
+    return {
+      search: n && !cw?.hidden ? button(`Pesquisar ${n === 1 ? 'a obra marcada' : `as ${n} marcadas`} com o Claude`, { size: 'small', kind: 'primary', iconName: 'sparkles', disabled: n > max, title: n > max ? `O máximo por vez é ${max}: desmarque algumas` : 'O Claude pesquisa na internet a ficha e a capa das obras marcadas. Vale também para obras já pesquisadas: ele pesquisa de novo.', onClick: () => start([...checked]) }) : null,
+      last: lastButton(c, works),
+    };
   }
 
   /**
@@ -719,7 +746,7 @@ export function createResearch(host) {
   }
 
   return {
-    panel, start, resume, openLast, busy, selectionNote,
+    panel, picked, start, resume, openLast, busy, selectionNote,
     /** Redesenha só o botão da faixa (a marcação das obras mudou). */
     paintAction: () => paintAction(),
     /** A janela está recolhida (uma pesquisa roda ou espera a revisão)? */

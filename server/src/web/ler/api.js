@@ -55,7 +55,7 @@ const DEFAULTS = {
   comicMode: 'single', comicFit: TOUCH ? 'page' : 'height', comicDirection: 'auto', comicGap: true,
   pdfMode: 'scroll', pdfFit: 'width',
   bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
-  libraryView: 'grid', librarySort: 'recent',
+  libraryView: 'grid', librarySort: 'recent', seriesSort: 'name',
   downloadsDir: '', cacheLimitGb: 4, kindleEmail: '', fromEmail: '', smtpProvider: 'gmail', smtpHost: '', smtpPort: 465, smtpSecure: true,
   welcomeDone: true,
 };

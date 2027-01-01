@@ -17,6 +17,7 @@ const MESSAGE_TTL_MS = 30 * 60 * 1000; // referência de arquivo "fresca" por 30
 const COVER_SIZE = 'x'; // tamanho de foto do Telegram com até 800 px no lado maior
 const IMAGE_DOWNLOADS = 4; // capas baixando ao mesmo tempo, no máximo
 const CONNECT_TIMEOUT_MS = 40 * 1000; // abrir a conexão: passou disso, é falha de rede
+const LOGIN_CHECK_TIMEOUT_MS = 30 * 1000; // com a conexão aberta, saber se há login: passou disso, a rede caiu no meio
 
 let tg; // carregado sob demanda (a biblioteca é pesada)
 function lib() {
@@ -54,6 +55,8 @@ function inviteError(err) {
 }
 
 const abortError = () => Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
+/** A rede não responde: o mesmo erro ao abrir a conexão e ao esperar a primeira resposta. */
+const offline = () => Object.assign(new Error('ENETUNREACH: sem conexão com o Telegram'), { code: 'ENETUNREACH' });
 
 function fileNameOf(doc) {
   const a = doc?.attributes?.find((x) => x.className === 'DocumentAttributeFilename');
@@ -96,7 +99,10 @@ class TelegramService extends EventEmitter {
     this.floodUntil = 0;           // até quando o Telegram pediu pausa (pausas longas, acima de 30 s)
     this.imageSlots = { free: IMAGE_DOWNLOADS, waiting: [] };
     this.connecting = null;
+    this.connectRun = 0;     // a tentativa de conexão que vale (uma largada não mexe mais no estado)
+    this.abortOpen = null;   // larga a abertura de conexão em andamento (abandonConnect)
     this.connectTimeoutMs = CONNECT_TIMEOUT_MS;
+    this.loginCheckTimeoutMs = LOGIN_CHECK_TIMEOUT_MS;
     this.loginAbort = null;
     this.phoneLogin = null;
   }
@@ -114,11 +120,32 @@ class TelegramService extends EventEmitter {
   /** Conecta (ou reconecta) e descobre se já existe login. Pode ser chamado várias vezes. */
   connect() {
     if (this.connecting) return this.connecting;
-    this.connecting = this._connect().finally(() => { this.connecting = null; });
-    return this.connecting;
+    const p = this._connect().finally(() => { if (this.connecting === p) this.connecting = null; });
+    this.connecting = p;
+    return p;
+  }
+
+  /**
+   * A rede acabou de voltar: a tentativa que está abrindo a conexão ficou presa na rede que não
+   * existia e só desistiria ao fim do tempo limite (até 40 s com o app parado em "sem conexão").
+   * Ela é largada aqui, e o próximo connect() começa do zero, com um cliente novo. Devolve true
+   * se havia uma tentativa para largar.
+   */
+  abandonConnect() {
+    const abort = this.abortOpen;
+    if (!abort) return false;
+    this.abortOpen = null;
+    this.connecting = null;
+    this.connectRun++;
+    this.client = null;
+    this.channel = null;
+    this.messageCache.clear();
+    abort();
+    return true;
   }
 
   async _connect() {
+    const run = ++this.connectRun;
     const cfg = this.getConfig();
     if (!cfg.apiId || !cfg.apiHash) { this._set({ state: 'no-credentials', user: null, error: null }); return this.status; }
     if (this.client?.connected && this.status.state === 'ready') return this.status;
@@ -140,11 +167,14 @@ class TelegramService extends EventEmitter {
         });
       }
       await this._openConnection();
-      const authorized = await this.client.checkAuthorization();
+      // A rede pode cair logo depois de abrir: sem limite, estas perguntas esperariam para sempre
+      const client = this.client;
+      const authorized = await this._orOffline(client, client.checkAuthorization());
       if (!authorized) { this._set({ state: 'logged-out', user: null }); return this.status; }
-      await this._afterLogin();
+      await this._orOffline(client, this._afterLogin());
       return this.status;
     } catch (err) {
+      if (run !== this.connectRun) throw err; // tentativa largada: outra já está no lugar dela
       const msg = rawMessage(err);
       if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/.test(msg)) {
         this.saveSession('');
@@ -167,11 +197,14 @@ class TelegramService extends EventEmitter {
    */
   async _openConnection() {
     const client = this.client;
-    const offline = () => Object.assign(new Error('ENETUNREACH: sem conexão com o Telegram'), { code: 'ENETUNREACH' });
     const attempt = Promise.resolve().then(() => client.connect());
     let timer;
+    let abort;
+    const stopped = new Promise((_, reject) => { abort = () => reject(offline()); });
+    stopped.catch(() => {}); // largada depois de a corrida acabar: ninguém mais espera por ela
+    this.abortOpen = abort;
     try {
-      await Promise.race([attempt, new Promise((_, reject) => { timer = setTimeout(() => reject(offline()), this.connectTimeoutMs); })]);
+      await Promise.race([attempt, stopped, new Promise((_, reject) => { timer = setTimeout(() => reject(offline()), this.connectTimeoutMs); })]);
       if (!client.connected) throw offline();
     } catch (err) {
       if (this.client === client) { this.client = null; this.channel = null; this.messageCache.clear(); }
@@ -180,12 +213,34 @@ class TelegramService extends EventEmitter {
       throw err;
     } finally {
       clearTimeout(timer);
+      if (this.abortOpen === abort) this.abortOpen = null;
+    }
+  }
+
+  /** Espera uma resposta do Telegram logo depois de conectar; se ela não vem, é falha de rede e o cliente é descartado. */
+  async _orOffline(client, promise) {
+    let timer;
+    try {
+      return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(offline()), this.loginCheckTimeoutMs); })]);
+    } catch (err) {
+      if (err?.code === 'ENETUNREACH' && this.client === client) {
+        this.client = null;
+        this.channel = null;
+        this.messageCache.clear();
+        Promise.resolve(promise).catch(() => {}); // a resposta atrasada não vira erro solto
+        Promise.resolve().then(() => client.destroy()).catch(() => {});
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   async _afterLogin() {
-    const me = await this.client.getMe();
-    this.saveSession(this.client.session.save());
+    const client = this.client;
+    const me = await client.getMe();
+    if (this.client !== client) throw offline(); // a resposta chegou tarde: este cliente já foi descartado
+    this.saveSession(client.session.save());
     this._set({ state: 'ready', error: null, user: userFrom(me) });
   }
 

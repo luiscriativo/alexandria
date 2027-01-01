@@ -4,6 +4,10 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const invoke = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
+
+// A internet voltou (o Wi-Fi conectou, o cabo foi ligado): a parte principal reconecta ao Telegram
+// na hora, sem esperar a próxima tentativa nem pedir para fechar e abrir o app
+window.addEventListener('online', () => { invoke('app:resume', { online: true }); });
 const ALLOWED_EVENTS = new Set([
   'tg:status', 'tg:qr', 'tg:password-needed', 'tg:password-error', 'stream:stats', 'stream:error',
   'update', 'toast', 'theme', 'win:fullscreen', 'catalog:state', 'catalog:updated',

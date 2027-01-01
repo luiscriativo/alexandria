@@ -43,7 +43,7 @@ const core = new AppCore({
     comicMode: 'single', comicFit: 'height', comicDirection: 'auto', comicGap: true,
     pdfMode: 'scroll', pdfFit: 'width',
     bookFont: 'serif', bookSize: 19, bookTheme: 'paper', bookLayout: 'paginated', bookSpacing: 1.55, bookWidth: 720,
-    libraryView: 'grid', librarySort: 'recent',
+    libraryView: 'grid', librarySort: 'recent', seriesSort: 'name',
     downloadsDir: '', cacheLimitGb: 4,
     shelfChannelId: '', claudeModel: '', reviewBatch: review.BATCH_DEFAULT,
     kindleEmail: '', fromEmail: '', smtpProvider: 'gmail', smtpHost: kindle.PROVIDERS.gmail.host, smtpPort: kindle.PROVIDERS.gmail.port, smtpSecure: true,
@@ -65,6 +65,7 @@ const core = new AppCore({
     bookWidth: (v) => { const n = Number(v); if (!(n >= 480 && n <= 1200)) throw new Error('Largura inválida'); return Math.round(n); },
     libraryView: oneOf(['grid', 'list'], 'Visualização'),
     librarySort: oneOf(['recent', 'title', 'year', 'series'], 'Ordem'),
+    seriesSort: oneOf(['name', 'recent', 'count', 'year'], 'Ordem'),
     downloadsDir: (v) => String(v || ''),
     // Pesquisa com o Claude na estante pessoal: o modelo e quantas obras por vez
     claudeModel: oneOf(MODELS, 'Modelo'),

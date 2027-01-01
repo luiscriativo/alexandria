@@ -30,12 +30,18 @@
 .cover-progress > div { height: 100%; background: var(--signal); }
 .cover-read { position: absolute; right: 9px; bottom: 11px; z-index: 3; width: 38px; height: 38px; border-radius: 3px; border: 0; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); cursor: pointer; opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s var(--ease); }
 .cover-read .icon { width: 18px; height: 18px; }
+/* O coração de favoritar: aparece com o ponteiro, ao lado do botão de ler (ou no lugar dele, se a obra ainda não abre) */
+.cover-fav { position: absolute; right: 53px; bottom: 11px; z-index: 3; width: 38px; height: 38px; border-radius: 3px; border: 1px solid var(--border-strong); display: grid; place-items: center; background: var(--surface); color: var(--text); cursor: pointer; opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s var(--ease); }
+.cover-fav.solo { right: 9px; }
+.cover-fav .icon { width: 18px; height: 18px; }
+.cover-fav.on { color: var(--signal); }
+.cover-fav:hover { border-color: var(--text-3); }
 
 /* Obra em capa (fileiras e grades) */
 .book { display: flex; flex-direction: column; gap: 9px; min-width: 0; cursor: pointer; outline: none; }
 .book .cover { width: 100%; transition: transform .18s var(--ease); }
 .book:hover .cover, .book:focus-visible .cover { transform: translateY(-3px); }
-.book:hover .cover-read, .book:focus-visible .cover-read { opacity: 1; transform: none; }
+.book:hover .cover-read, .book:focus-visible .cover-read, .book:hover .cover-fav, .book:focus-visible .cover-fav, .series-card:hover .cover-fav, .cover-fav:focus-visible { opacity: 1; transform: none; }
 .book.pending .cover { opacity: .6; }
 .book-title { font-family: var(--font-mono); font-size: 11px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; line-height: 1.35; color: var(--text); }
 .book-sub { font-size: 12px; color: var(--text-3); margin-top: -5px; }
@@ -84,6 +90,8 @@
 .stack { position: relative; width: 84px; flex: none; aspect-ratio: 2 / 3; }
 .stack-item { position: absolute; inset: 0; transform: translate(calc(var(--i) * 6px), calc(var(--i) * -5px)) rotate(calc(var(--i) * 2deg)); }
 .stack-item .cover { box-shadow: 0 0 0 1px var(--border-strong); }
+.stack .cover-fav { right: -8px; bottom: -8px; width: 30px; height: 30px; z-index: 4; }
+.stack .cover-fav .icon { width: 15px; height: 15px; }
 .series-meta { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; padding-left: 8px; }
 .series-name { font-family: var(--font-serif); font-size: 20px; line-height: 1.15; }
 .series-meta .progress { margin-top: auto; height: 3px; border-radius: 0; }

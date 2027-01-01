@@ -128,3 +128,46 @@ test('atividade da semana conta os dias de leitura', () => {
   assert.equal(days[6].count, 2);
   assert.equal(days[5].count, 1);
 });
+
+test('séries: filtros de tipo, gênero, editora, década e situação, ordem e favoritos', () => {
+  const list = v.seriesList(works);
+  const names = (l) => l.map((s) => s.name);
+  // Tipo: HQs inclui os mangás, como no menu
+  assert.deepEqual(names(v.filterSeries(list, { kind: 'comic' })), ['Akira', 'Tex']);
+  assert.deepEqual(names(v.filterSeries(list, { kind: 'magazine' })), ['Almanaque do Riso']);
+  assert.deepEqual(names(v.filterSeries(list, { kind: 'book' })), []);
+  // Gênero, editora e década: vale a série em que alguma edição combina com todos os escolhidos
+  assert.deepEqual(names(v.filterSeries(list, { category: 'faroeste' })), ['Tex']);
+  assert.deepEqual(names(v.filterSeries(list, { publisher: 'editora vecchi', decade: '1980' })), ['Tex']);
+  assert.deepEqual(names(v.filterSeries(list, { decade: '1970' })), ['Almanaque do Riso', 'Tex']);
+  assert.deepEqual(names(v.filterSeries(list, { category: 'Faroeste', decade: '1990' })), []);
+  assert.deepEqual(names(v.filterSeries(list, {})), ['Akira', 'Almanaque do Riso', 'Tex']);
+
+  // Situação: nada começado, em andamento (algo lido ou começado) e tudo lido
+  const progress = { t1: { finished: true, fraction: 1 }, m1: { finished: true, fraction: 1 } };
+  const tex = list.find((s) => s.name === 'Tex');
+  assert.equal(v.seriesState(tex, progress), 'reading');
+  assert.equal(v.seriesState(tex, {}), 'unread');
+  assert.equal(v.seriesState(list.find((s) => s.name === 'Akira'), progress), 'finished');
+  assert.deepEqual(names(v.filterSeries(list, { status: 'reading' }, progress)), ['Tex']);
+  assert.deepEqual(names(v.filterSeries(list, { status: 'finished' }, progress)), ['Akira']);
+  assert.deepEqual(names(v.filterSeries(list, { status: 'unread' }, progress)), ['Almanaque do Riso']);
+  assert.deepEqual(names(v.filterSeries(list, { kind: 'comic', status: 'unread' }, progress)), []);
+
+  // As contagens dos filtros são por série (as três edições de Tex contam uma vez)
+  const fac = v.seriesFacets(list);
+  assert.deepEqual(fac.categories.map((c) => [c.name, c.count]), [['Faroeste', 1], ['Ficção científica', 1]]);
+  assert.deepEqual(fac.publishers.map((c) => [c.name, c.count]), [['Editora Vecchi', 1]]);
+  assert.deepEqual(fac.decades.map((c) => [c.name, c.count]), [['1970', 2], ['1980', 2]]);
+
+  // Ordem: nome (a de sempre), a que recebeu edição por último, a com mais edições, a mais antiga
+  assert.deepEqual(names(v.sortSeries(list)), ['Akira', 'Almanaque do Riso', 'Tex']);
+  assert.deepEqual(names(v.sortSeries(list, 'recent')), ['Almanaque do Riso', 'Akira', 'Tex']);
+  assert.deepEqual(names(v.sortSeries(list, 'count'))[0], 'Tex');
+  assert.deepEqual(names(v.sortSeries(list, 'year')), ['Tex', 'Almanaque do Riso', 'Akira']);
+  assert.deepEqual(names(list), ['Akira', 'Almanaque do Riso', 'Tex'], 'a lista recebida não é mexida');
+
+  // Favoritar uma série: a chave não muda com maiúsculas ou acentos e nunca se confunde com o id de uma obra
+  assert.equal(v.seriesFavKey('Turma da Mônica'), 'serie:turma da monica');
+  assert.equal(v.seriesFavKey(tex.key), v.seriesFavKey('TEX'));
+});

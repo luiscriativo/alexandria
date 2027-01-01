@@ -187,3 +187,19 @@ test('favoritou e tirou antes de haver canal: não cria um canal à toa', async 
   assert.equal((await a.sync.sync()).status, 'idle');
   assert.equal(fs.existsSync(path.join(acc, 'channel-3')), false);
 });
+
+test('série favorita: segue para o outro aparelho junto com as obras, e sai de lá também', async (t) => {
+  const acc = folder(t, 'conta');
+  const a = await device(t, acc, 'a');
+  const b = await device(t, acc, 'b');
+  a.store.set('serie:tex', true);
+  a.store.set('hq-1', true);
+  await a.sync.sync();
+  await b.sync.sync();
+  assert.deepEqual(b.ids(), ['hq-1', 'serie:tex']);
+  await sleep(5);
+  b.store.set('serie:tex', false);
+  await b.sync.sync();
+  await a.sync.sync();
+  assert.deepEqual(a.ids(), ['hq-1']);
+});

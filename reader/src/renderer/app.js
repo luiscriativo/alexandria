@@ -10,6 +10,7 @@ import { readerMark } from './shared/logos.js';
 import { REQUEST_KIND_LABEL } from './shared/requests.js';
 import {
   KIND_LABEL, KIND_PLURAL, normalize, numberLabel, displayTitle, subtitleOf, catalogStats, catalogCodes, seriesList, findSeries, seriesNeighbor,
+  seriesFavKey, filterSeries, sortSeries, seriesFacets,
   searchWorks, categories, tagsOf, publishers, people, languages, decades, filterWorks, sortWorks, readingState, continueReading, nextUp,
 } from './shared/catalog-view.js';
 import { openViewer, isViewerOpen, pdfFirstPage } from './viewer.js';
@@ -21,11 +22,12 @@ const S = {
   info: null, settings: null, tg: null,
   cat: { status: 'empty', catalog: null, warnings: [] },
   progress: {},
-  favorites: {},        // workId → { updatedAt } (quando entrou nos favoritos)
+  favorites: {},        // id da obra ou chave da série (seriesFavKey) → { updatedAt } (quando entrou nos favoritos)
   view: { name: 'home', params: {} },
   history: [],
   query: '',
   filters: { kind: '', category: '', publisher: '', person: '', decade: '', language: '', status: '', tags: [] },
+  seriesFilters: { kind: '', category: '', publisher: '', decade: '', status: '' }, // os filtros da página Séries
   cached: new Set(),
   dl: new Map(),        // id → item da fila de downloads
   dlSummary: { active: 0, errors: 0, overall: null },
@@ -195,14 +197,44 @@ async function toggleFinished(work) {
   renderContent({ keepTop: true });
 }
 
-/** Põe ou tira a obra dos favoritos (a chamada diz qual dos dois: um clique repetido não desfaz). */
-async function toggleFavorite(work) {
-  const on = !isFavorite(work);
-  const r = await api.favorites.set(work.id, on);
+/**
+ * Põe ou tira dos favoritos uma obra (pelo id) ou uma série (pela chave de seriesFavKey). A
+ * chamada diz qual dos dois: um clique repetido não desfaz.
+ */
+async function setFavorite(key, on, { series = false } = {}) {
+  const r = await api.favorites.set(key, on);
   if (!r || r.ok === false) { toast('error', r?.error || 'Não foi possível guardar nos favoritos.'); return; }
   S.favorites = r;
-  toast('success', on ? 'Está nos seus favoritos.' : 'Saiu dos favoritos.', on ? { action: { label: 'Ver favoritos', run: () => go('reading', { tab: 'favorites' }) } } : {});
-  renderContent({ keepTop: true });
+  toast('success', on ? (series ? 'A série está nos seus favoritos.' : 'Está nos seus favoritos.') : series ? 'A série saiu dos favoritos.' : 'Saiu dos favoritos.',
+    on ? { action: { label: 'Ver favoritos', run: () => go('reading', { tab: 'favorites' }) } } : {});
+  favoritesChanged();
+}
+const toggleFavorite = (work) => setFavorite(work.id, !isFavorite(work));
+const toggleFavoriteSeries = (s) => setFavorite(seriesFavKey(s.key), !isFavoriteSeries(s), { series: true });
+
+/**
+ * Os favoritos mudaram (aqui ou em outro aparelho): os corações das capas trocam no lugar, sem
+ * refazer a grade; só as telas que listam os favoritos ou têm o botão "Favoritar" são refeitas.
+ */
+function favoritesChanged() {
+  for (const b of document.querySelectorAll('.cover-fav[data-fav]')) fillFav(b);
+  if (['work', 'seriesDetail', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
+}
+
+function fillFav(b) {
+  const on = !!S.favorites[b.dataset.fav];
+  const series = !!b.dataset.favSeries;
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  b.title = on ? (series ? 'Tirar a série dos favoritos' : 'Tirar dos favoritos') : series ? 'Favoritar a série' : 'Favoritar';
+  b.replaceChildren(icon(on ? 'heart-fill' : 'heart'));
+}
+
+/** O coração sobre a capa (com mouse, aparece com o ponteiro, ao lado do botão de ler; no toque, fica à vista): favorita sem abrir a página. */
+function favButton(key, { series = false, solo = false } = {}) {
+  const b = h(`button.cover-fav${solo ? '.solo' : ''}`, { type: 'button', dataset: series ? { fav: key, favSeries: '1' } : { fav: key }, onclick: (e) => { e.stopPropagation(); setFavorite(key, !S.favorites[key], { series }); } });
+  fillFav(b);
+  return b;
 }
 
 async function refreshCached() {
@@ -213,7 +245,10 @@ async function refreshCached() {
 // ── Peças ────────────────────────────────────────────────────────────────
 
 function progressOf(work) { return S.progress[work.id] || null; }
+/** Há mouse (o coração sobre a capa aparece com o ponteiro; em tela de toque ele fica sempre à vista). */
+const hasHover = () => !onMobile() && (window.matchMedia?.('(hover: hover)').matches ?? true);
 const isFavorite = (work) => !!S.favorites[work.id];
+const isFavoriteSeries = (s) => !!S.favorites[seriesFavKey(s.key)];
 
 function statusBadge(work) {
   if (work.remote) return h('span.badge.info', { title: 'Está no canal do Telegram e não no HD do servidor' }, 'Só no Telegram');
@@ -252,6 +287,7 @@ function bookCard(w, { badge = true } = {}) {
     st === 'finished' ? h('span.cover-done', icon('check')) : null,
     st === 'reading' ? h('div.cover-progress', h('div', { style: { width: `${Math.round((p.fraction || 0) * 100)}%` } })) : null,
     hasOffline() && isOffline(w.id) ? h('span.cover-off', { title: 'Baixada: abre sem internet' }, icon('download')) : null,
+    favButton(w.id, { solo: !w.file }),
     w.file ? h('button.cover-read', { title: st === 'reading' ? 'Continuar lendo' : 'Ler', onclick: (e) => { e.stopPropagation(); read(w); } }, icon('book-open')) : null),
   h('div.book-title.clamp-2', displayTitle(w)),
   h('div.book-sub.ellipsis', w.file ? bookSub(w) : pendingText(w)));
@@ -390,6 +426,7 @@ function renderContent({ keepTop = false } = {}) {
   const v = S.cat.catalog || ['settings', 'diagnostics', 'downloads'].includes(S.view.name) ? (views[S.view.name] || homeView)() : catalogStateView();
   clear(content, v);
   if (S.view.name === 'library' && S.cat.catalog) renderLibraryResults();
+  if (S.view.name === 'series' && S.cat.catalog) renderSeriesResults();
   if (keepTop) content.scrollTop = top;
   refreshTop();
 }
@@ -476,11 +513,15 @@ function filteredWorks() {
   return sortWorks(searchWorks(filterWorks(works(), f, S.progress), S.query), S.settings.librarySort);
 }
 
-function facetSelect(label, key, options) {
-  const sel = h('select.input.facet', { 'aria-label': label, onchange: () => { S.filters[key] = sel.value; renderLibraryResults(); } },
+/** "Anos 70" para o século XX; fora dele o ano inteiro ("Anos 1860", "Anos 2010"), para não haver dois "Anos 60". */
+const decadeLabel = (d) => (Number(d) >= 1900 && Number(d) < 2000 ? `Anos ${String(d).slice(2)}` : `Anos ${d}`);
+
+/** Um filtro da barra. filters/onChange: onde a escolha fica e o que redesenhar (a biblioteca, se nada for dito). */
+function facetSelect(label, key, options, { filters = S.filters, onChange = renderLibraryResults } = {}) {
+  const sel = h('select.input.facet', { 'aria-label': label, onchange: () => { filters[key] = sel.value; sel.classList.toggle('on', !!sel.value); onChange(); } },
     h('option', { value: '' }, label),
-    options.map((o) => h('option', { value: o.value ?? o.name, selected: String(S.filters[key]) === String(o.value ?? o.name) }, `${o.label ?? o.name} (${o.count})`)));
-  if (S.filters[key]) sel.classList.add('on');
+    options.map((o) => h('option', { value: o.value ?? o.name, selected: String(filters[key]) === String(o.value ?? o.name) }, `${o.label ?? o.name} (${o.count})`)));
+  if (filters[key]) sel.classList.add('on');
   return sel;
 }
 
@@ -494,7 +535,7 @@ function libraryView() {
     facetSelect('Gênero', 'category', categories(scope)),
     facetSelect('Editora', 'publisher', publishers(scope)),
     facetSelect('Autor / artista', 'person', people(scope).slice(0, 300)),
-    facetSelect('Década', 'decade', decades(scope).map((d) => ({ ...d, label: `Anos ${d.name.slice(2)}${Number(d.name) < 2000 ? '' : ''}` }))),
+    facetSelect('Década', 'decade', decades(scope).map((d) => ({ ...d, label: decadeLabel(d.name) }))),
     languages(scope).length > 1 ? facetSelect('Idioma', 'language', languages(scope).map((l) => ({ ...l, value: l.name, label: langName(l.name) }))) : null,
     facetSelect('Situação', 'status', statusOpts));
   const tags = tagsOf(scope).slice(0, 30);
@@ -540,7 +581,7 @@ function renderLibraryResults() {
 function seriesCard(s) {
   const done = s.works.filter((w) => readingState(S.progress[w.id]) === 'finished').length;
   return h('article.series-card', { onclick: () => go('seriesDetail', { name: s.name }) },
-    h('div.stack', s.works.slice(0, 3).reverse().map((w, i, arr) => h('div.stack-item', { style: { '--i': arr.length - 1 - i } }, coverEl(w, imageUrl(w.cover))))),
+    h('div.stack', s.works.slice(0, 3).reverse().map((w, i, arr) => h('div.stack-item', { style: { '--i': arr.length - 1 - i } }, coverEl(w, imageUrl(w.cover)))), favButton(seriesFavKey(s.key), { series: true })),
     h('div.series-meta',
       h('div.series-name.clamp-2', s.name),
       h('div.label', `${plural(s.count, 'edição', 'edições')}${s.years ? ` · ${s.years[0]}${s.years[1] !== s.years[0] ? `–${s.years[1]}` : ''}` : ''}`),
@@ -549,14 +590,48 @@ function seriesCard(s) {
       h('div.label', `${done} de ${s.count} lidas`)));
 }
 
+/** A página Séries: a mesma barra de filtros da biblioteca (tipo, gênero, editora, década, situação) e a ordem. */
 function seriesView() {
-  const list = seriesList(works());
-  if (!list.length) return emptyState('layers', 'Nenhuma série ainda', 'Quando as obras têm o campo "série" (ex.: Tex, Turma da Mônica, Discworld), elas aparecem agrupadas aqui, em ordem de número.');
-  const q = normalize(S.query);
-  const shown = q ? list.filter((s) => normalize(`${s.name} ${s.publisher}`).includes(q)) : list;
+  const all = seriesList(works());
+  if (!all.length) return emptyState('layers', 'Nenhuma série ainda', 'Quando as obras têm o campo "série" (ex.: Tex, Turma da Mônica, Discworld), elas aparecem agrupadas aqui, em ordem de número.');
+  const to = { filters: S.seriesFilters, onChange: renderSeriesResults };
+  const kinds = ['comic', 'book', 'magazine'].map((value) => ({ value, label: KIND_PLURAL[value], count: filterSeries(all, { kind: value }).length })).filter((o) => o.count);
+  const fac = seriesFacets(all);
+  const statusOpts = [['reading', 'Lendo'], ['finished', 'Lidas'], ['unread', 'Não começadas']].map(([value, label]) => ({ value, label, count: filterSeries(all, { status: value }, S.progress).length }));
+  const facets = h('div.facets',
+    kinds.length > 1 ? facetSelect('Tipo', 'kind', kinds, to) : null,
+    facetSelect('Gênero', 'category', fac.categories, to),
+    facetSelect('Editora', 'publisher', fac.publishers, to),
+    facetSelect('Década', 'decade', fac.decades.map((d) => ({ ...d, label: decadeLabel(d.name) })), to),
+    facetSelect('Situação', 'status', statusOpts, to));
+  const sort = h('select.input.facet', { 'aria-label': 'Ordenar', onchange: async () => { await api.settings.set({ seriesSort: sort.value }); S.settings.seriesSort = sort.value; renderSeriesResults(); } },
+    [['name', 'Nome (A–Z)'], ['recent', 'Mais recentes'], ['count', 'Mais edições'], ['year', 'Ano de publicação']].map(([v, l]) => h('option', { value: v, selected: (S.settings.seriesSort || 'name') === v }, l)));
   return h('div.page',
-    h('div.page-head', h('h1', 'Séries'), h('span.count-label', plural(list.length, 'série', 'séries'))),
-    h('div.series-grid', shown.map(seriesCard)));
+    h('div.page-head', h('h1', 'Séries'), h('span.count-label', { id: 'series-count' })),
+    h('div.filterbar', facets, h('span.spacer'), sort),
+    h('div', { id: 'series-results' }));
+}
+
+function renderSeriesResults() {
+  const host = document.getElementById('series-results');
+  if (!host) return;
+  const all = seriesList(works());
+  const q = normalize(S.query);
+  const filtered = sortSeries(filterSeries(all, S.seriesFilters, S.progress), S.settings.seriesSort || 'name');
+  const list = q ? filtered.filter((s) => normalize(`${s.name} ${s.publisher}`).includes(q)) : filtered;
+  const count = document.getElementById('series-count');
+  if (count) count.textContent = plural(list.length, 'série', 'séries');
+  const active = Object.values(S.seriesFilters).filter(Boolean).length;
+  const clearAll = () => { S.query = ''; S.seriesFilters = { kind: '', category: '', publisher: '', decade: '', status: '' }; const i = root.querySelector('.top .search input'); if (i) i.value = ''; renderContent(); };
+  if (!list.length) {
+    clear(host, emptyState('search', 'Nenhuma série encontrada', q ? `Nenhuma série com "${S.query}"${active ? ' nesses filtros' : ''}.` : 'Nenhuma série com esses filtros.', button(q ? 'Limpar busca e filtros' : 'Limpar filtros', { onClick: clearAll })));
+    return;
+  }
+  const grid = h('div.series-grid');
+  lazyFill(grid, list, seriesCard, { batch: 36, scrollRoot: '.content' });
+  clear(host,
+    active || q ? h('div.row.small.muted', { style: { marginBottom: '10px' } }, icon('filter'), `${q ? `"${S.query}" · ` : ''}${active} filtro(s)`, button('Limpar', { kind: 'ghost', size: 'small', onClick: clearAll })) : null,
+    grid);
 }
 
 function seriesDetailView() {
@@ -578,6 +653,7 @@ function seriesDetailView() {
         info?.description ? h('div.hero-desc', info.description) : null,
         h('div.row.wrap', { style: { gap: '10px', marginTop: '12px' } },
           next ? button(readingState(S.progress[next.id]) === 'reading' ? `Continuar ${numberLabel(next) || displayTitle(next)}` : `Ler ${numberLabel(next) ? `o ${numberLabel(next)}` : displayTitle(next)}`, { kind: 'primary', iconName: 'book-open', onClick: () => read(next) }) : null,
+          button(isFavoriteSeries(s) ? 'Série nos favoritos' : 'Favoritar série', { iconName: isFavoriteSeries(s) ? 'heart-fill' : 'heart', title: isFavoriteSeries(s) ? 'Tirar a série dos favoritos' : 'Guardar a série em Minha estante › Favoritos', onClick: () => toggleFavoriteSeries(s) }),
           hasOffline() ? busyButton('Baixar a série', { iconName: 'download', busyLabel: 'Pondo na fila…', title: 'Guarda todas as edições neste aparelho para ler sem internet' }, () => addOffline(s.works)) : null,
           onMobile() ? null : busyButton('Baixar a série', { iconName: 'download' }, async () => {
             if (onServer()) { await download(s.works); return; }
@@ -757,6 +833,9 @@ function readingView() {
     finished: works().filter((w) => readingState(S.progress[w.id]) === 'finished').sort((a, b) => (S.progress[b.id].updatedAt || 0) - (S.progress[a.id].updatedAt || 0)),
     next: nextUp(shownCatalog(), S.progress, 100).map((x) => x.work),
   };
+  const favAt = (key) => S.favorites[key]?.updatedAt || 0;
+  const favSeries = seriesList(works()).filter(isFavoriteSeries).sort((a, b) => favAt(seriesFavKey(b.key)) - favAt(seriesFavKey(a.key)));
+  const count = (k) => lists[k].length + (k === 'favorites' ? favSeries.length : 0);
   const labels = { reading: 'Lendo agora', favorites: 'Favoritos', finished: 'Lidas', next: 'Próximas da série' };
   if (hasShelf()) { lists.mine = shelfWorks(); labels.mine = 'Minhas obras'; }
   if (hasFriends()) { lists.friends = friendWorks(); labels.friends = 'De amigos'; }
@@ -765,9 +844,16 @@ function readingView() {
   const list = lists[tab] || [];
   return h('div.page',
     h('div.page-head', h('h1', 'Minha estante'), h('span.spacer'),
-      h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${lists[k].length})`)))),
-    tab === 'mine' ? shelfPanel() : tab === 'friends' ? friendsPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : list.length ? bookGrid(list) : emptyState(tab === 'favorites' ? 'heart' : 'bookmark', { reading: 'Nenhuma leitura em andamento', favorites: 'Nenhum favorito ainda', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
-      { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', favorites: 'Abra a página de uma obra e use "Favoritar": ela fica guardada aqui.', finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
+      h('div.segmented', Object.keys(labels).map((k) => h(`button${tab === k ? '.active' : ''}`, { onclick: () => go('reading', { tab: k }, { push: false }) }, `${labels[k]} (${count(k)})`)))),
+    tab === 'mine' ? shelfPanel() : tab === 'friends' ? friendsPanel() : tab === 'device' ? offlinePanel() : tab === 'requests' ? requestsPanel() : tab === 'favorites' && favSeries.length ? favoritesPanel(list, favSeries) : list.length ? bookGrid(list) : emptyState(tab === 'favorites' ? 'heart' : 'bookmark', { reading: 'Nenhuma leitura em andamento', favorites: 'Nenhum favorito ainda', finished: 'Nada lido ainda', next: 'Nenhuma próxima por enquanto' }[tab],
+      { reading: 'Abra qualquer obra: o progresso é salvo sozinho, página por página.', favorites: `Abra uma obra ou uma série e use "Favoritar": ela fica guardada aqui.${hasHover() ? ' Ou passe o mouse sobre a capa e use o coração.' : ' Ou toque no coração da capa.'}`, finished: 'As obras terminadas aparecem aqui (ou use "Marcar como lida").', next: 'Termine uma obra de uma série e a seguinte aparece aqui.' }[tab]));
+}
+
+/** Favoritos com séries: as séries primeiro e as obras soltas depois, cada grupo com o seu título. */
+function favoritesPanel(list, series) {
+  const grid = h('div.series-grid', series.map(seriesCard));
+  if (!list.length) return grid;
+  return h('div.col', { style: { gap: '28px' } }, section(`Séries · ${series.length}`, grid), section(`Obras · ${list.length}`, bookGrid(list)));
 }
 
 // ── Pedidos: pedir a quem cuida do acervo uma obra que não está nele ──────
@@ -1638,11 +1724,16 @@ async function coverDialog(w0, o = {}) {
   return research.coverDialog(shelfWorks().find((x) => x.id === w0.id) || w0, o);
 }
 
-/** A faixa do Claude em Minhas obras. */
+/**
+ * A faixa do Claude em Minhas obras. Aqui o Claude só pesquisa as obras que a pessoa marca (quem
+ * já preencheu a ficha à mão não precisa dele), então a faixa só aparece para instalar o Claude
+ * e para uma pesquisa em andamento ou pronta para rever; o botão de pesquisar fica na linha das
+ * obras marcadas (mineBody).
+ */
 function claudePanel(works) {
   if (!hasClaude() || !works.length) return null;
   if (S.claude === undefined) { S.claude = null; loadClaude(); }
-  return research.panel({ works, checked: M.checked });
+  return research.panel({ works, checked: M.checked, pickOnly: true });
 }
 
 /**
@@ -1686,18 +1777,24 @@ function mineBody(works) {
     return sortWorks(works, 'recent').filter((w) => (M.filter === 'all' || (M.filter === 'done') === !!w.claudeReview)
       && (!q || normText([displayTitle(w), w.series, w.publisher, ...(w.authors || []), ...(w.artists || [])].join(' ')).includes(q)));
   };
+  // A linha das obras marcadas: sem nenhuma, só diz como pedir uma pesquisa; com alguma, vira a
+  // faixa do Claude, com o botão de pesquisar as marcadas
   const paintSel = () => {
-    if (!pick) { selHost.replaceChildren(); research.paintAction(); return; }
+    if (!pick) { selHost.replaceChildren(); return; }
     const n = M.checked.size;
     const list = visible();
     const free = list.filter((w) => !M.checked.has(w.id));
-    research.paintAction();
+    const { search, last } = research.picked({ works, checked: M.checked });
+    selHost.classList.toggle('on', n > 0);
     selHost.replaceChildren(...[
+      n ? icon('sparkles') : null,
       n ? h('span.small', n > max ? `${n} marcadas: o máximo por vez é ${max}` : plural(n, 'obra marcada', 'obras marcadas'),
         research.selectionNote())
-        : h('span.small.faint', 'Marque a caixinha nas capas para escolher quais obras o Claude pesquisa.'),
+        : h('span.small.faint', 'Para o Claude pesquisar a ficha e a capa de uma obra, marque a caixinha na capa dela.'),
       free.length ? button(n ? 'Marcar também as que estão à vista' : `Marcar ${list.length === 1 ? 'a que está' : `as ${Math.min(list.length, max)} que estão`} à vista`, { size: 'small', kind: 'ghost', iconName: 'check', onClick: () => { for (const w of list) { if (M.checked.size >= max) break; M.checked.add(w.id); } paint(); } }) : null,
-      n ? button('Desmarcar', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => { M.checked.clear(); paint(); } }) : null].filter(Boolean));
+      n ? button('Desmarcar', { size: 'small', kind: 'ghost', iconName: 'x', onClick: () => { M.checked.clear(); paint(); } }) : null,
+      h('span.spacer'),
+      last, search].filter(Boolean));
   };
   const paint = () => {
     const list = visible();
@@ -2232,11 +2329,11 @@ async function boot() {
     const fav = await api.favorites.syncState();
     if (fav?.status) S.favoritesSync = fav;
     api.on('favorites:sync', (st2) => { S.favoritesSync = st2; paintSync(); });
-    // Favoritou (ou tirou) em outro aparelho: só a página da obra e a Minha estante mostram isso
+    // Favoritou (ou tirou) em outro aparelho: os corações das capas e as telas que listam os favoritos
     api.on('favorites:changed', (all) => {
       S.favorites = all || {};
       if (S.welcomeStep || isViewerOpen()) return;
-      if (['work', 'reading'].includes(S.view.name)) renderContent({ keepTop: true });
+      favoritesChanged();
     });
   }
   if (api.requests) {

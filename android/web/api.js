@@ -57,7 +57,7 @@ let lastOnline = 0;
 function backOnline() {
   if (Date.now() - lastOnline < 1500) return;
   lastOnline = Date.now();
-  invoke('app:resume');
+  invoke('app:resume', { online: true });
 }
 window.addEventListener('online', backOnline);
 window.alexandriaOnline = backOnline;
