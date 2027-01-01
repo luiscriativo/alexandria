@@ -398,4 +398,4 @@ async function coverPage(source, ext, { signal, maxBytes = Infinity } = {}) {
   return probeImage(data) ? data : null;
 }
 
-module.exports = { probeRemote, samplePage, coverPage, peeker, rarWalk, PEEK };
+module.exports = { probeRemote, samplePage, coverPage, peeker, rarWalk, summarize, spread, PEEK };

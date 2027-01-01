@@ -13,7 +13,10 @@
 const fs = require('fs');
 const path = require('path');
 
+const { pageMetrics, grayOfRgba } = require('./shared/image-quality');
+
 const TIMEOUT_MS = 90 * 1000;
+const METRICS_MAX_PIXELS = 40 * 1000 * 1000; // acima disso a página não é medida pelos pixels (memória do servidor)
 const RANGE = 256 * 1024;
 
 let sharpLib = null;
@@ -92,6 +95,72 @@ class Imaging {
       for (let i = 0; i < 72; i++) gray[i] = r.data[i * ch];
       return gray;
     } catch { return null; }
+  }
+
+  /**
+   * As medidas de detalhe e de blocos de uma página (shared/image-quality.js), para comparar duas
+   * versões de uma HQ: { width, height, metrics } (metrics null se a página é grande demais para
+   * a memória), ou null se a imagem não abrir.
+   */
+  imageMetrics(input) {
+    return this._run(async () => {
+      try {
+        const img = sharp()(input, { failOn: 'none', limitInputPixels: 400e6 });
+        const meta = await img.metadata();
+        if (!meta.width || !meta.height) return null;
+        if (meta.width * meta.height > METRICS_MAX_PIXELS) return { width: meta.width, height: meta.height, metrics: null };
+        const { data, info } = await img.flatten({ background: '#ffffff' }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+        const gray = info.channels === 1 ? data : Uint8Array.from({ length: info.width * info.height }, (_, i) => data[i * info.channels]);
+        return { width: info.width, height: info.height, metrics: pageMetrics(gray, info.width, info.height) };
+      } catch { return null; }
+    });
+  }
+
+  /**
+   * Uma página de um PDF do disco: quantas páginas o arquivo tem, o tamanho em pixels das imagens
+   * desta página (0 se ela não tem imagem) e quantas letras de texto. index: a página (0 = a
+   * primeira; null = a do meio). withImage: desenha a página no tamanho das imagens dela, mede e
+   * devolve em JPEG. → { pages, index, w, h, text, image?: { buffer, width, height }, metrics? }
+   */
+  pdfPage(file, index = null, withImage = false) {
+    return this._withPdf(file, async (doc, lib) => {
+      const pages = doc.numPages;
+      const i = index == null ? Math.floor(pages / 2) : Math.max(0, Math.min(pages - 1, index));
+      const page = await doc.getPage(i + 1);
+      const vp1 = page.getViewport({ scale: 1 });
+      // As imagens pintadas na página (uma só, ou várias tiras): somam-se os pixels de todas
+      const ops = await page.getOperatorList();
+      const IMG = new Set([lib.OPS.paintImageXObject, lib.OPS.paintInlineImageXObject, lib.OPS.paintImageMaskXObject, lib.OPS.paintImageXObjectRepeat].filter((x) => x != null));
+      let pixels = 0;
+      for (let k = 0; k < ops.fnArray.length; k++) {
+        if (!IMG.has(ops.fnArray[k])) continue;
+        const a = ops.argsArray[k] || [];
+        const w = typeof a[1] === 'number' ? a[1] : a[0]?.width;
+        const h = typeof a[2] === 'number' ? a[2] : a[0]?.height;
+        if (w > 0 && h > 0) pixels += w * h;
+      }
+      const tc = await page.getTextContent().catch(() => ({ items: [] }));
+      const text = tc.items.reduce((n, it) => n + (it.str ? it.str.trim().length : 0), 0);
+      const ratio = vp1.height / vp1.width;
+      const h = pixels ? Math.round(Math.sqrt(pixels * ratio)) : 0;
+      const w = h ? Math.round(h / ratio) : 0;
+      const out = { pages, index: i, w, h, text };
+      if (withImage) {
+        // Sem imagem na página (PDF de texto): desenha num tamanho de leitura
+        const side = Math.min(4200, Math.max(w, h) || 1800);
+        const vp = page.getViewport({ scale: side / Math.max(vp1.width, vp1.height) });
+        const cc = doc.canvasFactory.create(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
+        try {
+          cc.context.fillStyle = '#fff';
+          cc.context.fillRect(0, 0, cc.canvas.width, cc.canvas.height);
+          await page.render({ canvas: cc.canvas, canvasContext: cc.context, viewport: vp, annotationMode: lib.AnnotationMode.DISABLE }).promise;
+          const { width, height } = cc.canvas;
+          out.metrics = w && width * height <= METRICS_MAX_PIXELS ? pageMetrics(grayOfRgba(cc.context.getImageData(0, 0, width, height).data, width, height), width, height) : null;
+          out.image = { buffer: cc.canvas.toBuffer('image/jpeg', 93), width, height };
+        } finally { doc.canvasFactory.destroy(cc); }
+      }
+      return out;
+    });
   }
 
   /** Grava o JPEG em `out`. Devolve { width, height } ou null. */

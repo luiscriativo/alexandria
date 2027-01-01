@@ -263,7 +263,9 @@ class StreamServer extends EventEmitter {
         if (ac.signal.aborted) break;
         this.totalBytes += part.length;
         this.bytesWindow.push([Date.now(), part.length]);
-        if (!res.write(part)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+        // Espera a resposta dar vazão (ou fechar). Quem não disparou é tirado: num arquivo grande, um
+        // "close" sobrava a cada espera e o Node avisava de vazamento (MaxListenersExceededWarning)
+        if (!res.write(part)) await new Promise((r) => { const done = () => { res.off('drain', done); res.off('close', done); r(); }; res.once('drain', done); res.once('close', done); });
       }
       if (!ac.signal.aborted) res.end();
     } catch (err) {

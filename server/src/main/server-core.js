@@ -500,6 +500,8 @@ class ServerCore extends EventEmitter {
       return path.join(this.store.dirOf(w), name);
     }
     if (kind === 'rascunho') return this.inbox.drafts.find((d) => d.id === id)?.cover?.file || null;
+    // "<rascunho>/antiga" ou "<rascunho>/nova": a página de amostra de uma das versões de uma repetida
+    if (kind === 'amostra') { const at = String(id).lastIndexOf('/'); return this.inbox.sampleFile(String(id).slice(0, at), String(id).slice(at + 1)); }
     // "lote/1.jpg": uma das capas para escolher
     if (kind === 'escolha') { const [set, name] = String(id).split('/'); return this.picks.file(set, name); }
     return null;

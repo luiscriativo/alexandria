@@ -54,6 +54,17 @@
 .dup-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--surface); min-width: 0; }
 .dup-cover { width: 120px; align-self: center; }
 .dup-size { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 20px; letter-spacing: -.01em; }
+/* A medida de cada versão, no cartão dela, e o mesmo trecho de uma página das duas, lado a lado */
+.dup-q { display: grid; gap: 6px; font-size: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.dup-q > div { display: grid; gap: 1px; min-width: 0; }
+.dup-q > div > span:first-child { font-size: 11px; }
+.dup-qnote .icon { width: 14px; height: 14px; flex: none; }
+.dup-crops { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dup-crop { width: 100%; aspect-ratio: 1; padding: 0; border: 1px solid var(--border-strong); border-radius: 2px; background-color: var(--surface); background-repeat: no-repeat; cursor: zoom-in; }
+.modal.dup-wide { width: min(1500px, calc(100vw - 48px)); }
+.dup-page { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 2px; background: var(--surface-2); }
+.dup-page img { display: block; max-width: 100%; max-height: 68vh; margin: 0 auto; cursor: zoom-in; }
+.dup-page.real img { max-width: none; max-height: none; cursor: zoom-out; }
 /* Repetidas dentro do acervo: um cartão por grupo, as obras lado a lado */
 .rep-groups { display: flex; flex-direction: column; gap: 12px; }
 .rep-head { gap: 8px; margin-bottom: 12px; }

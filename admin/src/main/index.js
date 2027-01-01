@@ -13,7 +13,7 @@ const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
 const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
 const { KINDS } = require('./shared/schema');
-const { MIME, FORMAT_LABEL } = require('./shared/formats');
+const { MIME, FORMAT_LABEL, COMIC_FORMATS } = require('./shared/formats');
 const zipRepair = require('./shared/zip-repair');
 const archive = require('./shared/archive');
 const { readJson, writeJsonAtomic } = require('./shared/store');
@@ -30,6 +30,7 @@ const duplicates = require('./duplicates');
 const { CoverPicks } = require('./shared/cover-picks');
 const { PendingCovers, keepFoundCovers, undoFields, undoneWork, COVERS_ASKED, COVERS_ASKED_ONE, COVERS_SHOWN, COVERS_KEEP_MS } = require('./shared/research-kit');
 const coverCompare = require('./shared/cover-compare');
+const fileQuality = require('./shared/file-quality');
 const { BookOpener } = require('./shared/books');
 const fileCheck = require('./shared/file-check');
 const { LibraryCheck } = require('./shared/library-check');
@@ -501,6 +502,7 @@ function sendState() {
   stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); dl?.changed(); }, 250);
   stateTimer.unref?.();
   compareCoversSoon();
+  measureVersionsSoon();
 }
 
 // ── Repetidas: as duas capas são a mesma imagem? ─────────────────────────
@@ -575,6 +577,129 @@ async function compareCovers() {
     comparing = false;
   }
   if (changed && session === s) sendState();
+}
+
+// ── Repetidas: qual das duas versões é a melhor? ─────────────────────────
+//
+// Para as repetidas que esperam escolha (mesmo formato, outro arquivo), o Admin mede as duas
+// versões (shared/file-quality.js) e diz qual é a melhor: numa HQ, a página com mais detalhe de
+// verdade e menos compressão; num livro de texto, o texto mais completo e mais bem montado. O
+// arquivo novo está no computador; o que já estava é lido do original, se ele ainda está aqui, ou
+// do canal, por trechos (a medida barata e uma página). CBR que só está no canal não dá para medir
+// sem baixar: a tela oferece baixar, medir e apagar. As medidas ficam guardadas pela impressão
+// digital do arquivo, e as páginas de amostra numa pasta com limite (QualityStore).
+
+let qualityStore = null;       // as medidas guardadas e as páginas de amostra (na pasta de dados do Admin)
+let measuring = false;
+let measureTimer = null;
+const qualities = () => (qualityStore = qualityStore || new fileQuality.QualityStore(userDir('comparar')));
+
+const qualityHooks = (signal) => ({
+  signal,
+  imageMetrics: (image) => imaging.imageMetrics(image),
+  pageGray: (image) => imaging.tinyGray(image),
+  pdfPage: async (source, index, withImage) => {
+    const pub = core.stream.registerSource(source);
+    try { return await imaging.pdfPage(pub.url, index, withImage, 0); } finally { pub.release(); }
+  },
+});
+
+const draftQualityKey = (d) => d.fingerprint || `p:${d.path}:${d.size}`;
+
+/** O arquivo que já estava: outro rascunho da lista, o original no computador ou a mensagem do canal. */
+function existingTarget(m) {
+  if (m.draftId) {
+    const o = session?.drafts.find((x) => x.id === m.draftId);
+    return o && !o.folder && !o.error && o.path ? { key: draftQualityKey(o), ext: o.format, file: o.path, source: null, messageId: null, size: o.size || 0 } : null;
+  }
+  const w = m.workId ? store.getWork(m.workId) : null;
+  if (!w) return null;
+  const ex = m.existing || {};
+  const main = m.slot === 'main';
+  const ref = main ? w.file : (w.alternates || []).find((a) => a.format === ex.format);
+  const src = main ? sources[w.id] : null;
+  const file = src?.path && !src.pack && fs.existsSync(src.path) ? src.path : null;
+  const key = ex.fingerprint || (ref?.messageId ? `m:${ref.messageId}` : null);
+  if (!key || (!file && !ref?.messageId)) return null;
+  const messageId = file ? null : ref.messageId;
+  return { key, ext: ex.format, file, messageId, source: messageId ? () => core.telegram.fileSource(messageId) : null, size: ref?.size || ex.size || 0 };
+}
+
+/** O que muda a comparação de um rascunho: os dois arquivos. */
+function versionKey(d, m) {
+  if (!m || m.type !== 'version' || m.action !== 'ask' || d.folder || d.error || !d.path) return null;
+  const t = existingTarget(m);
+  return t ? `${draftQualityKey(d)}|${t.key}` : null;
+}
+
+const versionQuality = (d, m, signal, oldFile = null) => fileQuality.compareVersions({
+  store: qualities(), hooks: qualityHooks(signal), fresh: { key: draftQualityKey(d), ext: d.format, file: d.path }, old: existingTarget(m), oldFile,
+});
+
+function measureVersionsSoon() {
+  if (measureTimer || measuring) return;
+  measureTimer = setTimeout(() => { measureTimer = null; measureVersions().catch((err) => logImport(`medir versões: ${rawMessage(err)}`)); }, 600);
+  measureTimer.unref?.();
+}
+
+async function measureVersions() {
+  const s = session;
+  if (!s || measuring || !imaging) return;
+  measuring = true;
+  try {
+    for (;;) {
+      if (session !== s) return;
+      const dups = findDups(s.drafts);
+      // Quem deixou de ser uma repetida à espera de escolha não guarda a comparação
+      for (const x of s.drafts) if (x.quality && x.quality.key !== versionKey(x, dups.get(x.id))) delete x.quality;
+      const d = s.drafts.find((x) => { const k = versionKey(x, dups.get(x.id)); return k && !x.quality; });
+      if (!d) return;
+      const key = versionKey(d, dups.get(d.id));
+      d.quality = { key, state: 'measuring' };
+      sendState();
+      let r;
+      try { r = await versionQuality(d, dups.get(d.id), s.ac.signal); } catch (err) { r = { state: 'failed', error: friendlyError(err) }; }
+      if (session !== s) return;
+      if (d.quality?.key === key) d.quality = { key, ...r };
+      sendState();
+    }
+  } finally { measuring = false; }
+}
+
+/**
+ * Baixa do canal o arquivo que já estava, mede no disco e apaga (para o CBR e o PDF pesado, que
+ * não deixam medir por trechos). O andamento aparece na comparação do rascunho.
+ */
+async function downloadAndMeasure(id) {
+  const s = requireSession();
+  const d = draftById(id);
+  const m = findDups(s.drafts).get(id);
+  const key = versionKey(d, m);
+  const t = key ? existingTarget(m) : null;
+  if (!t?.messageId) throw userError('Não há um arquivo do canal para baixar nesta comparação.', 'INVALID');
+  if (d.quality?.state === 'downloading') return publicState();
+  const temp = path.join(userDir('comparar'), 'baixando', `${crypto.randomBytes(6).toString('hex')}.${t.ext}`);
+  const before = d.quality;
+  d.quality = { key, state: 'downloading' };
+  sendState();
+  try {
+    fs.mkdirSync(path.dirname(temp), { recursive: true });
+    const res = await fetch(core.stream.fileUrl(t.messageId, MIME[t.ext]), { signal: s.ac.signal });
+    if (!res.ok || !res.body) throw userError('Não foi possível baixar o arquivo do canal.', 'DOWNLOAD');
+    const out = fs.createWriteStream(temp);
+    try {
+      for await (const chunk of res.body) if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+    } finally { await new Promise((r) => out.end(r)); }
+    const r = await versionQuality(d, m, s.ac.signal, temp);
+    if (session === s && d.quality?.key === key) d.quality = { key, ...r };
+  } catch (err) {
+    if (session === s && d.quality?.key === key) d.quality = before?.state === 'done' ? before : { key, state: 'failed', error: friendlyError(err) };
+    throw err;
+  } finally {
+    fs.rm(temp, { force: true }, () => {});
+    if (session === s) sendState();
+  }
+  return publicState();
 }
 
 function requireSession() {
@@ -903,9 +1028,11 @@ const libraryCheck = new LibraryCheck({
 //
 // A mesma tela de leitura do Alexandria, numa janela à parte. Abre o original do seu
 // computador; se ele não estiver mais aqui, o arquivo que está no canal (PDF: direto, por
-// trechos; os outros: baixados para uma pasta temporária). Nada é guardado: nem progresso de
-// leitura, nem o arquivo baixado, nem as páginas extraídas — a pasta `visualizar` é apagada
-// quando a última janela fecha e a cada abertura do app.
+// trechos; os outros: baixados para uma pasta temporária). Um arquivo das Fontes do Telegram
+// ('tgs') é baixado inteiro para a pasta temporária, sem entrar nos downloads nem na importação.
+// Nada é guardado: nem progresso de leitura, nem o arquivo baixado, nem as páginas extraídas — o
+// arquivo baixado é apagado quando a janela dele fecha, e a pasta `visualizar` inteira quando a
+// última janela fecha e a cada abertura do app.
 
 const previewDir = () => userDir('visualizar');
 const previews = new Map(); // "tipo:id:formato" → { win, key, temp, ac }
@@ -926,6 +1053,12 @@ function opener() {
 
 /** De onde vem o arquivo: { work (como a tela de leitura espera), title, local | messageId, size }. */
 function previewSource(kind, id, format) {
+  if (kind === 'tgs') {
+    const e = tgSources.entryInfo(id);
+    const title = e.name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim() || e.name;
+    const w = { id: `fonte-${crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 12)}`, title, kind: COMIC_FORMATS.has(e.ext) ? 'comic' : 'book', authors: [], format: e.ext, pages: 0, file: { messageId: 0, size: e.size, name: e.name } };
+    return { work: w, title, local: null, tgs: id, size: e.size };
+  }
   if (kind === 'draft') {
     const d = draftById(id);
     if (d.error) throw userError(`Este arquivo não pôde ser lido: ${d.error}`, 'BAD_FILE');
@@ -975,8 +1108,34 @@ async function openPreviewBook(kind, id, format) {
   const src = previewSource(kind, id, format);
   const key = crypto.createHash('sha1').update(previewId(kind, id, format)).digest('hex').slice(0, 16);
   const work = { ...src.work, previewKey: key, previewFile: src.local };
-  // Sem o original: o PDF abre direto do canal, por trechos; os outros são baixados para a pasta temporária
-  if (!src.local && work.format !== 'pdf') {
+  // Das Fontes do Telegram: baixa inteiro para a pasta temporária (some quando a janela fecha)
+  if (src.tgs) {
+    const temp = path.join(previewDir(), 'arquivos', `${key}.${work.format}`);
+    p.ac = new AbortController();
+    const t0 = Date.now();
+    let last = 0;
+    try {
+      await tgSources.fetchTo(src.tgs, temp, {
+        signal: p.ac.signal,
+        onProgress: (done, total) => {
+          const now = Date.now();
+          if (now - last < 300) return;
+          last = now;
+          const speed = done / Math.max(1, (now - t0) / 1000);
+          sendPreview('book:fetch', { workId: work.id, done, total, speed, eta: speed && total ? (total - done) / speed : 0 });
+        },
+      });
+    } catch (err) {
+      fs.rm(temp, { force: true }, () => {});
+      if (p.ac.signal.aborted) return { ok: false, canceled: true };
+      throw err;
+    }
+    sendPreview('book:fetch', { workId: work.id, done: src.size, total: src.size, finished: true });
+    // A janela fechou enquanto baixava: o arquivo não fica
+    if (!previews.has(previewId(kind, id, format))) { fs.rm(temp, { force: true }, () => {}); return { ok: false, canceled: true }; }
+    p.temp = temp;
+    work.previewFile = temp;
+  } else if (!src.local && work.format !== 'pdf') {
     if (src.size > 400 * 1024 * 1024) throw userError(`O original não está mais neste computador e o arquivo do canal tem ${formatBytes(src.size)}: grande demais para baixar só para conferir.`, 'TOO_BIG');
     const temp = path.join(previewDir(), 'arquivos', `${key}.${work.format}`);
     p.ac = new AbortController();
@@ -1003,7 +1162,7 @@ function closePreview(pid) {
   if (!previews.size) { try { previewOpener?.clearPages(); } catch { /* some na próxima abertura */ } fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); }
 }
 
-/** Abre (ou traz para a frente) a janela de visualização de uma obra do acervo ('work') ou da importação ('draft'). */
+/** Abre (ou traz para a frente) a janela de visualização de uma obra do acervo ('work'), da importação ('draft') ou de um arquivo das Fontes do Telegram ('tgs'). */
 function showPreview(kind, id, format) {
   const src = previewSource(kind, id, format); // erro aqui aparece como aviso na tela de onde veio o clique
   const pid = previewId(kind, id, format);
@@ -1581,6 +1740,7 @@ function registerIpc() {
     return { ok: true, state: publicState() };
   });
   handle('import:resolve', (id, resolution) => ({ ok: true, state: resolveDuplicate(id, resolution) }));
+  handle('import:measureExisting', async (id) => ({ ok: true, state: await downloadAndMeasure(id) }));
   // Várias escolhas de uma vez ("aceitar as sugestões"): a que não vale mais (a obra saiu da lista
   // ou deixou de ser repetida por causa de uma escolha anterior) é pulada, sem parar as outras
   handle('import:resolveMany', (pairs) => {
@@ -1767,6 +1927,7 @@ app.whenReady().then(async () => {
   picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true, keep: review.BATCH_MAX + 2, maxAge: COVERS_KEEP_MS });
   pendingCovers = new PendingCovers({ file: () => userDir('capas-pendentes.json'), picks, getWork: (id) => store.getWork(id), titleOf: displayTitle, ready: () => !!store.catalog, withFile: true }).open();
   fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); // sobras de uma visualização que não fechou direito
+  fs.rm(userDir('comparar', 'baixando'), { recursive: true, force: true, maxRetries: 3 }, () => {}); // idem, de um arquivo baixado só para medir
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
   // importação: sem isto, fechar o Admin deixava o processo vivo, sem janela, e o app não abria de novo
   core.win.once('closed', () => app.quit());
@@ -1809,6 +1970,7 @@ app.on('before-quit', () => {
   dl?.stop();
   requestsAdmin?.stop();
   tgSources?.shutdown();
+  qualityStore?.flush();
   clearImport();
   queue?.flush();
   store?.flush();

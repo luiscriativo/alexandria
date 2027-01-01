@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('api', {
     setCover: (id, source) => invoke('import:setCover', id, source),
     coverPicks: (id) => invoke('import:coverPicks', id),
     resolve: (id, resolution) => invoke('import:resolve', id, resolution),
+    measureExisting: (id) => invoke('import:measureExisting', id),
     resolveMany: (pairs) => invoke('import:resolveMany', pairs),
     commit: (ids) => invoke('import:commit', ids),
     reveal: (id) => invoke('import:reveal', id),

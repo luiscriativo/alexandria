@@ -761,14 +761,25 @@ async function openDetails(r) {
     actions: [
       { label: 'Fechar', value: null },
       { label: r.seen ? 'Voltar para a verificar' : 'Já verifiquei', iconName: r.seen ? 'undo' : 'eye-off', value: 'seen' },
+      { label: 'Visualizar', iconName: 'book-open', value: 'view' },
       busy ? null : { label: 'Identificar…', iconName: 'edit', value: 'identify' },
       busy ? null : { label: 'Baixar', kind: 'primary', iconName: 'download', value: 'download', autofocus: true },
     ].filter(Boolean),
   });
   if (gone || !v) return;
   if (v === 'sample') await viewSample(r);
+  else if (v === 'view') await viewFile(r);
   else if (v === 'compare') await compareVersions([r, ...others]);
   else if (v === 'seen') await markSeen(refsOf(r), !r.seen); else if (v === 'identify') await identify(r); else await download([{ ref: r.ref }]);
+}
+
+/**
+ * Visualizar: abre o arquivo na tela de leitura, numa janela à parte, sem baixar para a lista nem
+ * importar. O arquivo vai para uma pasta temporária e é apagado quando a janela fecha.
+ */
+async function viewFile(r) {
+  const res = await api.preview.show('tgs', r.ref);
+  if (res?.error) toast('error', res.error);
 }
 
 /** O cartão da grade: clicar na capa marca para baixar; clicar no título abre a ficha. */
@@ -824,6 +835,7 @@ function row(r) {
     busy ? h('div.row', { style: { gap: '6px', flex: 'none' } }, h('span.badge.signal', DL_STATE[busy.state]), seenButton(r))
       : h('div.row', { style: { gap: '6px', flex: 'none' } },
         seenButton(r),
+        button('', { size: 'small', kind: 'ghost', iconName: 'book-open', title: `Visualizar: abre o arquivo para ler (${formatBytes(r.size)}) e apaga do computador quando a janela fechar`, onClick: () => viewFile(r) }),
         button('Identificar…', { size: 'small', iconName: 'edit', title: 'Corrigir título, autor, série, número e tipo antes de baixar', onClick: () => identify(r) }),
         busyButton('Baixar', { size: 'small', kind: 'primary', iconName: 'download', busyLabel: '' }, () => download([{ ref: r.ref }]))));
 }

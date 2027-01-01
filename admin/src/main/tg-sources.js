@@ -43,8 +43,10 @@ const { isSupportedName, extOf } = require('./shared/formats');
 const { normalizeTitle } = require('./shared/requests');
 const { probeRemote, samplePage, coverPage, peeker, PEEK } = require('./shared/remote-probe');
 const { probeImage } = require('./shared/image-probe');
-const { judgePage, SOFT_SCALE } = require('./shared/image-quality');
+const { judgePage } = require('./shared/image-quality');
 const pageLook = require('./shared/cover-compare');
+// A nota de um arquivo pelas páginas medidas: a mesma conta da comparação na importação
+const { summarizeJudges } = require('./shared/file-quality');
 
 const DAY = 24 * 3600 * 1000;
 const KEEP_GONE_MS = 7 * DAY;
@@ -96,18 +98,6 @@ const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(re
 /** Texto para a busca: sem acento, em minúsculas, números sem zeros à esquerda e um espaço em cada ponta. */
 const hay = (text) => ` ${normalizeTitle(text).split(' ').map((w) => (/^\d+$/.test(w) ? String(Number(w)) : w)).join(' ')} `;
 const safeName = (name) => String(name || 'arquivo').replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'arquivo';
-
-/**
- * O que as páginas medidas de um arquivo dizem dele. Uma página de texto grande ou quase vazia
- * mostra menos detalhe do que o arquivo tem: vale a página que mostrou mais (ela prova que o
- * detalhe existe). Os degraus de compressão contam se aparecerem em qualquer página.
- */
-function summarizeJudges(pages) {
-  const known = Object.entries(pages).filter(([, j]) => j && !j.unknown);
-  if (!known.length) return { scale: 1, soft: false, blocky: false, unknown: true, index: Number(Object.keys(pages)[0]) || 0 };
-  const [index, top] = known.reduce((a, b) => (b[1].scale > a[1].scale ? b : a));
-  return { scale: top.scale, soft: top.scale <= SOFT_SCALE, blocky: known.some(([, j]) => j.blocky), unknown: false, index: Number(index) };
-}
 
 class TelegramSources extends EventEmitter {
   /**
@@ -1184,6 +1174,40 @@ class TelegramSources extends EventEmitter {
     }
     d.ac = null;
     this._changed();
+  }
+
+  /** Um arquivo da fonte, para abrir sem importar: { name, ext, size, source }. */
+  entryInfo(ref) {
+    const x = this._entry(ref);
+    if (!x || x.s.state !== 'ok') throw userError('Este arquivo não está mais na fonte.', 'NOT_FOUND');
+    if (x.s.protected) throw userError(`"${x.s.title}" tem o conteúdo protegido: o Telegram não deixa abrir os arquivos dela.`, 'PROTECTED');
+    return { name: x.e.n, ext: extOf(x.e.n), size: x.e.s || 0, source: x.s.title };
+  }
+
+  /**
+   * Baixa o arquivo da fonte para `file`, só para visualizar: não entra na lista de downloads nem
+   * na importação, e quem chama apaga o arquivo quando a janela fecha. onProgress(feito, total).
+   */
+  async fetchTo(ref, file, { signal, onProgress } = {}) {
+    const x = this._entry(ref);
+    if (!x || x.s.state !== 'ok') throw userError('Este arquivo não está mais na fonte.', 'NOT_FOUND');
+    const src = await this.telegram.chatFileSource(x.s.key, x.e.id);
+    const total = src.size || x.e.s || 0;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const fd = fs.openSync(file, 'w');
+    let done = 0;
+    try {
+      while (done < total) {
+        if (signal?.aborted) throw Object.assign(new Error('USER_CANCELED'), { name: 'AbortError' });
+        const buf = await src.fetchChunk(done, CHUNK);
+        if (!buf.length) break;
+        fs.writeSync(fd, buf);
+        done += buf.length;
+        onProgress?.(done, total);
+      }
+    } finally { fs.closeSync(fd); }
+    if (total && done !== total) throw userError('O arquivo chegou incompleto. Tente de novo.', 'INCOMPLETE');
+    return { size: done };
   }
 
   /**

@@ -409,6 +409,8 @@ class WebServer {
     // /media/capa/<obra> é o endereço que as telas do leitor montam (sempre a miniatura)
     try {
       if (what === 'capa' || (kind === 'capa' && !what)) file = this.core.mediaFile(kind, decodeURIComponent(rawId || ''), { mini: url.searchParams.get('p') === '1' });
+      // /media/rascunho/<id>/amostra-antiga|nova: a página de amostra de uma das versões de uma repetida
+      else if (kind === 'rascunho' && /^amostra-(antiga|nova)$/.test(what || '')) file = this.core.mediaFile('amostra', `${decodeURIComponent(rawId || '')}/${what.slice(8)}`);
       // /media/escolha/<lote>/<n>.jpg: uma das capas para escolher
       else if (kind === 'escolha' && rawId && what) file = this.core.mediaFile('escolha', `${rawId}/${what}`);
     } catch { file = null; }
@@ -417,7 +419,8 @@ class WebServer {
     if (!stat || !stat.isFile()) { res.writeHead(404, this._headers()); res.end(); return; }
     const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
     // A capa pode ser trocada: o navegador guarda, mas confere se mudou antes de reusar
-    const headers = this._headers({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', ETag: etag });
+    const type = { '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' }[path.extname(file).toLowerCase()] || 'image/jpeg';
+    const headers = this._headers({ 'Content-Type': type, 'Cache-Control': 'private, no-cache', ETag: etag });
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); res.end(); return; }
     res.writeHead(200, { ...headers, 'Content-Length': stat.size });
     if (req.method === 'HEAD') { res.end(); return; }

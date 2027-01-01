@@ -11,6 +11,7 @@ import { research, researchWorkButton, reviewStrip, pickImageFile, imageChoice, 
 import { coverDialog } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
 import { repeatedView } from './shared/repeated-view.js';
+import { measured, verdictOf, qualityPick, qualityReason, qualityShort, qualityLines, qualityNote, pairView } from './shared/version-quality.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
 
 const FORMAT_NAME = { pdf: 'PDF', epub: 'EPUB', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', cbz: 'CBZ', cbr: 'CBR', cb7: 'CB7', cbt: 'CBT' };
@@ -575,16 +576,19 @@ function mainPanel(d, extras) {
 }
 
 /** Um lado da comparação. */
-function versionCard({ label, w, cover, format, size, pages, name, other, note }) {
+function versionCard({ label, w, cover, format, size, pages, name, other, note, q }) {
   const diff = other != null && size && other && size !== other ? (size > other ? `${formatBytes(size - other)} maior` : `${formatBytes(other - size)} menor`) : size === other ? 'mesmo tamanho' : '';
   return h('div.dup-card',
     h('div.label', label),
     h('div.dup-cover', coverEl(w, cover, { lazy: false, label: false })),
-    h('div.dup-size', formatBytes(size), diff ? h(`span.badge.${size > other ? 'ok' : 'outline'}`, diff) : null),
+    // O tamanho não é destacado: arquivo maior não quer dizer melhor (quem diz é a medida, logo abaixo)
+    h('div.dup-size', formatBytes(size), diff ? h('span.badge.outline', diff) : null),
     h('div.kv-lines',
       h('div.row', icon('info'), [fmtName(format), pages ? `${pages} páginas` : ''].filter(Boolean).join(' · ')),
       h('div.row', icon('file'), h('span.ellipsis.grow', { title: name }, name || '—')),
-      note ? h('div.row.faint', icon('clock'), note) : null));
+      note ? h('div.row.faint', icon('clock'), note) : null),
+    // O que a medida achou deste arquivo
+    qualityLines(q));
 }
 
 const isVersionAsk = (d) => !!d && d.duplicateOf?.type === 'version' && d.duplicateOf.action === 'ask' && !d.duplicateOf.channel;
@@ -597,16 +601,22 @@ async function chooseVersion(d) {
   const inCatalog = !!m.workId;
   const oldWork = inCatalog ? workById(m.workId) : null;
   const oldDraft = inCatalog ? null : draftById(m.draftId);
-  // Em destaque, o maior (costuma ser o scan melhor)
-  const keepOld = (ex.size || 0) > (d.size || 0);
+  // Em destaque, o que a medida das duas versões (ou, sem ela, o tamanho) sugere
+  const keepOld = suggestionOf(d) !== 'replace';
+  const first = inCatalog ? 'do acervo' : 'primeiro';
+  const reason = qualityReason(d, first);
   const v = await modal({
     title: 'Obra repetida: qual arquivo fica?', iconName: 'copy', wide: true,
     body: h('div.col', { style: { gap: '14px' } },
-      h('p.muted', `"${m.title}" já está ${where(m)} em ${fmtName(ex.format)}, mas os arquivos são diferentes. Escolha qual fica — o maior costuma ser o scan de melhor qualidade.`),
+      h('p.muted', `"${m.title}" já está ${where(m)} em ${fmtName(ex.format)}, mas os arquivos são diferentes. Escolha qual fica${reason ? '.' : ' — sem a medida das duas, o maior costuma ser o scan de melhor qualidade.'}`),
       h('div.dup-compare',
-        versionCard({ label: inCatalog ? 'No acervo' : 'Na lista', w: oldWork || (oldDraft ? asWork(oldDraft) : w), cover: inCatalog ? coverUrl(oldWork) : draftCoverUrl(oldDraft), format: ex.format, size: ex.size, pages: ex.pages, name: ex.name, other: d.size, note: oldWork?.addedAt ? `Guardada em ${new Date(oldWork.addedAt).toLocaleDateString('pt-BR')}` : null }),
+        versionCard({ label: inCatalog ? 'No acervo' : 'Na lista', w: oldWork || (oldDraft ? asWork(oldDraft) : w), cover: inCatalog ? coverUrl(oldWork) : draftCoverUrl(oldDraft), format: ex.format, size: ex.size, pages: ex.pages, name: ex.name, other: d.size, q: measured(d)?.old, note: oldWork?.addedAt ? `Guardada em ${new Date(oldWork.addedAt).toLocaleDateString('pt-BR')}` : null }),
         h('div.dup-vs', 'ou'),
-        versionCard({ label: 'Novo arquivo', w, cover: draftCoverUrl(d), format: d.format, size: d.size, pages: d.pages, name: d.name, other: ex.size, note: null })),
+        versionCard({ label: 'Novo arquivo', w, cover: draftCoverUrl(d), format: d.format, size: d.size, pages: d.pages, name: d.name, other: ex.size, q: measured(d)?.fresh, note: null })),
+      // O mesmo trecho de uma página das duas versões, o veredito da medida e o que ela não conseguiu dizer
+      pairView(d, inCatalog ? 'No acervo' : 'Na lista', (x) => x.url),
+      reason ? h(`div.banner.${verdictOf(d)?.caution ? 'warn' : 'info'}`, icon(verdictOf(d)?.caution ? 'alert' : 'info'), h('div.grow', h('div.title', reason[0]), h('div.text', reason[1]))) : null,
+      coversDiffer(d) ? null : qualityNote(d, first),
       h('p.small.faint', 'O arquivo que não ficar vai para a lixeira da biblioteca, onde fica 30 dias antes de ser apagado.')),
     actions: [
       { label: 'Manter as duas', value: 'new', kind: 'ghost' },
@@ -667,10 +677,10 @@ const existingBroken = (d) => d.existingCheck?.ok === false;
 const existingJunk = (d) => !!d.existingCheck?.junk;
 /**
  * A sugestão: capas bem diferentes → manter as duas (provavelmente são obras ou edições
- * diferentes); o do acervo não abre, ou tem lixo no final → fica o novo; senão, fica o arquivo maior, que costuma
- * ser o scan melhor.
+ * diferentes); o do acervo não abre, ou tem lixo no final → fica o novo; depois, o que a medida das
+ * duas versões achou melhor (qualityPick); sem medida, fica o arquivo maior, que costuma ser o scan melhor.
  */
-const suggestionOf = (d) => (coversDiffer(d) ? 'new' : existingBroken(d) || existingJunk(d) ? 'replace' : (d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace');
+const suggestionOf = (d) => (coversDiffer(d) ? 'new' : existingBroken(d) || existingJunk(d) ? 'replace' : qualityPick(d) || ((d.duplicateOf.existing?.size || 0) > (d.size || 0) ? 'keep' : 'replace'));
 const suggestionText = (d) => (coversDiffer(d) ? 'capas diferentes · sugestão: manter as duas'
   : existingBroken(d) ? 'o do acervo não abre · sugestão: fica o novo'
   : existingJunk(d) ? 'o do acervo tem o final estragado · sugestão: fica o novo'
@@ -701,8 +711,8 @@ function askRow(d) {
   // O botão diz o que acontece (antes era "Aceitar", com a resposta numa etiqueta à parte)
   const verb = sug === 'keep' ? `Ficar com o ${first}` : sug === 'replace' ? 'Ficar com o novo' : 'Manter as duas';
   const verbTitle = sug === 'keep' ? 'Fica o arquivo que já estava; o novo vai para a lixeira da biblioteca (30 dias)' : sug === 'replace' ? 'Fica o novo; o que já estava vai para a lixeira da biblioteca (30 dias)' : 'Ficam as duas: o novo entra como obra separada';
-  const why = coversDiffer(d) ? 'capas diferentes' : existingBroken(d) ? `o ${first} não abre` : existingJunk(d) ? `o ${first} tem o final estragado` : '';
-  const whyTitle = coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : existingBroken(d) ? d.existingCheck.reason : existingJunk(d) ? 'O arquivo do acervo abre no leitor, mas sobrou lixo depois do fim dele (por isso o tamanho maior). O novo é o mesmo livro, já consertado.' : '';
+  const why = coversDiffer(d) ? 'capas diferentes' : existingBroken(d) ? `o ${first} não abre` : existingJunk(d) ? `o ${first} tem o final estragado` : qualityShort(d, first);
+  const whyTitle = coversDiffer(d) ? 'As duas capas são bem diferentes: provavelmente são obras ou edições diferentes' : existingBroken(d) ? d.existingCheck.reason : existingJunk(d) ? 'O arquivo do acervo abre no leitor, mas sobrou lixo depois do fim dele (por isso o tamanho maior). O novo é o mesmo livro, já consertado.' : (qualityReason(d, first) || [])[1] || '';
   const on = C.impChecked.has(d.id);
   const check = h(`button.ck${on ? '.on' : ''}`, { type: 'button', title: 'Marcar', 'aria-pressed': on ? 'true' : 'false', onclick: (e) => { e.stopPropagation(); if (on) C.impChecked.delete(d.id); else C.impChecked.add(d.id); host.repaint({ keepPanel: true, keepScroll: true }); } }, on ? icon('check') : null);
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };

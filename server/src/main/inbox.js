@@ -30,6 +30,7 @@ const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
 const coverCompare = require('./shared/cover-compare');
 const fileCheck = require('./shared/file-check');
+const fileQuality = require('./shared/file-quality');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { friendlyError, userError, isCancel } = require('./shared/errors');
 const { relTo, isInside, safeSegment, existingName } = require('./library-paths');
@@ -69,6 +70,9 @@ class Inbox extends EventEmitter {
     this.scannedAt = null;
     this.complete = new Set(); // arquivos recebidos pelo navegador: já chegaram inteiros, não precisam esperar
     this.channelWorks = () => []; // obras que só existem no canal do Telegram (o servidor liga isto)
+    this.qualityStore = null;     // as medidas das versões repetidas e as páginas de amostra (shared/file-quality.js)
+    this.measuring = false;
+    this.measureTimer = null;
   }
 
   /** As obras do acervo no formato que a comparação de repetidas espera. */
@@ -102,6 +106,7 @@ class Inbox extends EventEmitter {
     const m = dups?.get(d.id);
     return {
       ...d, edited: [...(this.edited.get(d.id) || [])],
+      quality: this._publicQuality(d),
       rel: relTo(this.dir, d.path),
       duplicateOf: m ? {
         type: m.type, action: m.action, title: m.title, channel: !!m.channel, workId: m.workId || null, draftId: m.draftId || null, promote: !!m.promote, slot: m.slot || null,
@@ -124,7 +129,103 @@ class Inbox extends EventEmitter {
     };
   }
 
-  _emitState() { this.emit('state', this.publicState()); this._compareSoon(); }
+  _emitState() { this.emit('state', this.publicState()); this._compareSoon(); this._measureSoon(); }
+
+  // ── Repetidas: qual das duas versões é a melhor? ─────────────────────────
+  //
+  // Para as repetidas que esperam escolha (mesmo formato, outro arquivo), o servidor mede as duas
+  // versões (shared/file-quality.js) e diz qual é a melhor: numa HQ, a página com mais detalhe de
+  // verdade e menos compressão; num livro de texto, o texto mais completo e mais bem montado. Os
+  // dois arquivos estão no HD, então a medida é sempre do arquivo inteiro. O resultado fica no
+  // rascunho (quality) e a tela usa para a sugestão; as medidas ficam guardadas pela impressão
+  // digital do arquivo e as páginas de amostra numa pasta com limite.
+
+  _qualities() { return (this.qualityStore = this.qualityStore || new fileQuality.QualityStore(path.join(this.configDir, 'comparar'))); }
+
+  _qualityHooks() {
+    return {
+      imageMetrics: (image) => this.imaging.imageMetrics(image),
+      pageGray: (image) => this.imaging.tinyGray(image),
+      pdfPage: this.imaging.pdfPage ? (source, index, withImage) => this.imaging.pdfPage(source.file, index, withImage) : null,
+    };
+  }
+
+  /** O arquivo que já estava: outro rascunho da lista ou o arquivo da obra no HD. */
+  _existingTarget(m) {
+    if (m.draftId) {
+      const o = this.drafts.find((x) => x.id === m.draftId);
+      return o && !o.folder && !o.error && o.path ? { key: o.fingerprint || o.key, ext: o.format, file: o.path } : null;
+    }
+    const w = m.workId ? this.store.getWork(m.workId) : null;
+    if (!w?.local) return null;
+    const format = m.existing?.format || w.format;
+    const alt = m.slot && m.slot !== 'main' ? (w.local.alternates || []).find((a) => a.format === format) : null;
+    const rel = alt ? alt.file : w.local.file;
+    if (!rel) return null;
+    const file = path.join(this.store.dirOf(w), rel);
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    return { key: (alt ? alt.fingerprint : w.fingerprint) || `f:${file}|${st.size}|${Math.round(st.mtimeMs)}`, ext: format, file };
+  }
+
+  /** O que muda a comparação de um rascunho: os dois arquivos. */
+  _versionKey(d, m) {
+    if (!m || m.type !== 'version' || m.action !== 'ask' || m.channel || d.folder || d.error || !d.path) return null;
+    const t = this._existingTarget(m);
+    return t ? `${d.fingerprint || d.key}|${t.key}` : null;
+  }
+
+  _measureSoon() {
+    if (this.measureTimer || this.measuring) return;
+    this.measureTimer = setTimeout(() => { this.measureTimer = null; this.measureVersions().catch((err) => this.log(`medir versões: ${friendlyError(err)}`)); }, 600);
+    this.measureTimer.unref?.();
+  }
+
+  /** Mede as versões das repetidas que ainda não foram medidas, uma por vez. */
+  async measureVersions() {
+    if (this.measuring || !this.imaging?.imageMetrics || this.library.current().state !== 'ok') return;
+    this.measuring = true;
+    try {
+      // Uma medida que ficou pela metade (o servidor parou no meio) recomeça
+      for (const x of this.drafts) if (x.quality?.state === 'measuring') delete x.quality;
+      for (;;) {
+        const dups = this._dups();
+        let dropped = false;
+        // Quem deixou de ser uma repetida à espera de escolha não guarda a comparação
+        for (const x of this.drafts) if (x.quality && x.quality.key !== this._versionKey(x, dups.get(x.id))) { delete x.quality; dropped = true; }
+        const d = this.drafts.find((x) => !x.quality && this._versionKey(x, dups.get(x.id)));
+        if (!d) { if (dropped) { this._scheduleSave(); this.emit('state', this.publicState()); } return; }
+        const m = dups.get(d.id);
+        const key = this._versionKey(d, m);
+        d.quality = { key, state: 'measuring' };
+        this.emit('state', this.publicState());
+        let r;
+        try {
+          r = await fileQuality.compareVersions({ store: this._qualities(), hooks: this._qualityHooks(), fresh: { key: d.fingerprint || d.key, ext: d.format, file: d.path }, old: this._existingTarget(m) });
+        } catch (err) { r = { state: 'failed', error: friendlyError(err) }; }
+        if (this.drafts.includes(d) && d.quality?.key === key) d.quality = { key, ...r };
+        this._scheduleSave();
+        this.emit('state', this.publicState());
+      }
+    } finally { this.measuring = false; }
+  }
+
+  /** A comparação como a tela recebe: as páginas de amostra viram endereços (/media/rascunho/<id>/amostra-…). */
+  _publicQuality(d) {
+    const q = d.quality;
+    if (!q) return null;
+    if (!q.pair) return q;
+    const side = (name, s) => ({ index: s.index, width: s.width, height: s.height, url: `/media/rascunho/${encodeURIComponent(d.id)}/amostra-${name}?v=${encodeURIComponent(path.basename(s.file || ''))}` });
+    return { ...q, pair: { old: side('antiga', q.pair.old), fresh: side('nova', q.pair.fresh), matched: q.pair.matched } };
+  }
+
+  /** O arquivo de uma página de amostra da comparação de um rascunho (side: 'antiga' | 'nova'), ou null. */
+  sampleFile(id, side) {
+    const pair = this.drafts.find((d) => d.id === id)?.quality?.pair;
+    const file = pair ? (side === 'antiga' ? pair.old : side === 'nova' ? pair.fresh : null)?.file : null;
+    // Só o que está na pasta das páginas de amostra
+    return file && isInside(file, this._qualities().samplesDir) ? file : null;
+  }
 
   // ── Repetidas: as duas capas são a mesma imagem? ─────────────────────────
   //

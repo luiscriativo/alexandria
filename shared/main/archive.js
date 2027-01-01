@@ -196,6 +196,40 @@ async function readEntry(file, name, format) {
   }
 }
 
+/**
+ * Lê vários arquivos de dentro de uma vez só. → Map(nome → Buffer), só com os que existem.
+ * No RAR é uma passada só pelo arquivo (ler um a um recomeça do início a cada vez, e num RAR
+ * "sólido" isso é descompactar tudo de novo).
+ */
+async function readEntries(file, names, format) {
+  const out = new Map();
+  const want = [...new Set(names)];
+  if (!want.length) return out;
+  const type = archiveType(file, format);
+  if (type === 'zip') {
+    const { zip, entries } = await zipEntries(file);
+    try {
+      for (const name of want) { const e = entries.find((x) => x.fileName === name); if (e) out.set(name, await zipRead(zip, e)); }
+    } finally { zip.close(); }
+    return out;
+  }
+  if (type === 'rar') {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-'));
+    try {
+      const slot = new Map(want.map((n, i) => [n, `${i}.bin`]));
+      const ex = await rarExtractor(file, tmp, (name) => slot.get(name) || 'outro.bin');
+      const { files } = ex.extract({ files: (h) => slot.has(h.name) });
+      for (const f of files) { /* a extração acontece ao percorrer a lista */ void f; }
+      for (const [name, bin] of slot) { const p = path.join(tmp, bin); if (fs.existsSync(p)) out.set(name, fs.readFileSync(p)); }
+    } finally {
+      fs.rm(tmp, { recursive: true, force: true, maxRetries: 3 }, () => {});
+    }
+    return out;
+  }
+  for (const name of want) { const data = await readEntry(file, name, format); if (data) out.set(name, data); }
+  return out;
+}
+
 const pageFileName = (index, name) => `${String(index + 1).padStart(4, '0')}.${extOf(name) === 'jfif' ? 'jpg' : extOf(name) || 'jpg'}`;
 
 /**
@@ -261,4 +295,4 @@ function archiveError(err) {
   return null;
 }
 
-module.exports = { isJunk, sortPages, archiveType, listEntries, listPages, readEntry, extractPages, pageFileName, archiveError, dropRarTraps };
+module.exports = { isJunk, sortPages, archiveType, listEntries, listPages, readEntry, readEntries, extractPages, pageFileName, archiveError, dropRarTraps };
