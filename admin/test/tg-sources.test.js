@@ -558,3 +558,79 @@ test('Visualizar um .rar, .zip ou .7z da fonte: é uma HQ compactada (não um li
   }
   s.src.shutdown();
 });
+
+test('verificados: a lista vem do último marcado para trás, a hora fica guardada, e os marcados antes disso ficam no fim', async () => {
+  const s = await setup({ docs: 12 });
+  await s.src.refresh();
+  const ref = (n) => s.src.search({ q: `tex ${n}`, seen: 'all' }).results[0].ref;
+  // Marcados em momentos diferentes (e dois de uma vez, no fim)
+  s.src.markSeen([ref(3)]);
+  s.tick(60 * 1000);
+  s.src.markSeen([ref(9)]);
+  s.tick(60 * 1000);
+  s.src.markSeen([ref(1), ref(5)]);
+  const order = (src, sort) => src.search({ seen: 'only', sort }).results.map((r) => r.id);
+  assert.deepEqual(order(s.src, 'seen'), [5, 1, 9, 3], 'o último marcado primeiro; os dois marcados juntos, do mais novo para o mais antigo');
+  assert.deepEqual(order(s.src, 'date'), [9, 5, 3, 1], 'as outras ordens continuam valendo');
+  const nine = s.src.search({ seen: 'only', sort: 'seen' }).results.find((r) => r.id === 9);
+  assert.equal(nine.seenAt, Date.UTC(2026, 11, 20) + 60 * 1000);
+  // Desmarcar e marcar de novo: volta para o começo da fila
+  s.tick(60 * 1000);
+  s.src.markSeen([ref(3)], false);
+  s.src.markSeen([ref(3)]);
+  assert.deepEqual(order(s.src, 'seen'), [3, 5, 1, 9]);
+  s.src.flushSeen();
+  s.src.shutdown();
+
+  // No disco: [mensagem, hora]. Um arquivo de antes (só os números) continua valendo, no fim da ordem
+  const file = path.join(s.root, 'tg-fontes', 'verificados', 'c100.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(saved.every((x) => Array.isArray(x) && x.length === 2 && x[1] > 0), JSON.stringify(saved));
+  fs.writeFileSync(file, JSON.stringify([...saved.filter((x) => x[0] !== 1), 1, 7, 11]));
+  const again = new TelegramSources({ dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0 });
+  assert.deepEqual(order(again, 'seen'), [3, 5, 9, 11, 7, 1], 'os com hora primeiro; os de antes, do mais novo para o mais antigo');
+  assert.equal(again.state().seen, 6);
+  again.markSeenQuery({ q: 'tex 12' }, true);
+  assert.equal(order(again, 'seen')[0], 12, 'marcar pela busca também guarda a hora');
+  again.shutdown();
+});
+
+test('capas: marcar como verificado desiste da capa que ainda esperava na fila; e dá para saber por que uma capa não veio', async () => {
+  const s = await setup({ docs: 3 });
+  const img = (n) => Buffer.alloc(900, n);
+  s.write('c200', [
+    { id: 10, photo: 'a.jpg', date: 1000, from: 'ana', file: 'a.jpg', body: img(1) }, { id: 11, name: 'Livro A.epub', date: 1010, from: 'ana' },
+    { id: 12, photo: 'b.jpg', date: 2000, from: 'ana', file: 'b.jpg', body: img(2) }, { id: 13, name: 'Livro B.epub', date: 2010, from: 'ana' },
+    { id: 14, photo: 'c.jpg', date: 3000, from: 'ana', file: 'c.jpg', body: img(3) }, { id: 15, name: 'Livro C.epub', date: 3010, from: 'ana' },
+    { id: 16, photo: 'd.jpg', date: 4000, from: 'ana', file: 'd.jpg', body: img(4) }, { id: 17, name: 'Livro D.epub', date: 4010, from: 'ana' },
+    { id: 30, name: 'Livro sem capa.txt.epub', date: 90000, from: 'zeca' },
+  ]);
+  await s.src.refresh();
+  const ref = (name) => s.src.search({ limit: 500 }).results.find((r) => r.name.startsWith(name)).ref;
+  // O Telegram de mentira segura as respostas até o teste soltar: duas capas em andamento, duas na fila
+  const asked = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const real = s.tg.chatCover.bind(s.tg);
+  s.tg.chatCover = async (key, id) => { asked.push(id); await gate; return real(key, id); };
+  const [a, b, c, d] = ['Livro A', 'Livro B', 'Livro C', 'Livro D'].map(ref);
+  const waits = [a, b, c, d].map((r) => s.src.cover(r));
+  await until(() => asked.length === 2);
+  assert.deepEqual(asked, [11, 13]);
+
+  assert.equal(s.src.markSeen([c, d]).changed, 2);
+  assert.deepEqual([await waits[2], await waits[3]], [null, null], 'as duas que esperavam na fila foram desistidas na hora');
+  assert.deepEqual([s.src.coverMissing(c), s.src.coverMissing(d)], ['later', 'later'], 'não foram buscadas: não é "sem capa"');
+  release();
+  assert.ok(fs.existsSync(await waits[0]) && fs.existsSync(await waits[1]));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(asked, [11, 13], 'nenhum pedido foi feito ao Telegram pelas capas desistidas');
+
+  // Indo aos verificados, a capa é pedida de novo e vem
+  assert.ok(fs.existsSync(await s.src.cover(c)));
+  // Quem não tem capa nem na fonte nem dentro do arquivo fica anotado como "sem capa"
+  const none = ref('Livro sem capa');
+  assert.equal(await s.src.cover(none), null);
+  assert.equal(s.src.coverMissing(none), 'none');
+  s.src.shutdown();
+});

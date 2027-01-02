@@ -4,7 +4,7 @@
 import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmDialog, modal, countdown } from './shared/ui.js';
 import { formatBytes, plural } from './shared/format.js';
 import { relativeTime, coverEl, kvTable } from './shared/widgets.js';
-import { S, api, go, fileUrl } from './state.js';
+import { S, api, go, fileUrl, FORMAT_NAME } from './state.js';
 
 const TARGETS = [['desktop', 'Desktop', 'Entra na importação deste Admin e vai para o canal'], ['zima', 'Zima', 'É copiado para a biblioteca do Zima (o HD de lá)'], ['both', 'Os dois', 'Importa aqui e também copia para o Zima']];
 const FORMATS = [['', 'Todos'], ['cbz', 'CBZ'], ['cbr', 'CBR'], ['pdf', 'PDF'], ['epub', 'EPUB'], ['mobi', 'MOBI'], ['other', 'Outros']];
@@ -38,18 +38,48 @@ const cleanName = (name) => String(name).replace(/\.[a-z0-9]{2,5}$/i, '').replac
 /** A peça de capa do Acervo: a imagem ou, enquanto ela não vem, o título no lugar. */
 const coverOf = (r, url) => coverEl({ kind: kindOf(r), title: cleanName(r.name) }, url || null);
 
+// O que está acontecendo com a capa de cada arquivo que ainda não tem uma na tela:
+//   'wait'  foi pedida e ainda não veio;  'none'  nem a fonte nem o arquivo têm capa;
+//   'later' não foi buscada agora (pausa do Telegram, rede, saiu da fila): é pedida de novo quando
+//           o arquivo aparecer na tela outra vez.
+const coverState = new Map();
+const COVER_NOTE = {
+  wait: ['buscando a capa…', 'A capa foi pedida ao Telegram e ainda não chegou. Poucas são buscadas de cada vez.'],
+  paused: ['capa em pausa', 'O Telegram pediu uma pausa: as capas voltam sozinhas quando ela passar.'],
+  none: ['sem capa', 'Nem a fonte nem o arquivo têm uma capa para mostrar.'],
+  later: ['capa não veio', 'A capa não foi buscada agora (pausa do Telegram ou falha de rede). Ela é pedida de novo quando este arquivo aparecer na tela outra vez.'],
+};
+// "Sem capa" é o que ficou guardado como resposta (covers com ''): vale em qualquer busca, não só na que perguntou
+const coverNoteOf = (ref) => { const s = covers.get(ref) === '' ? 'none' : coverState.get(ref); return s ? COVER_NOTE[s === 'wait' && T.st?.probePause > Date.now() ? 'paused' : s] : null; };
+
+/** Escreve (ou tira) o aviso da capa no cartão ou na linha que está na tela. Só o texto muda: nada pisca. */
+function paintCoverNote(ref) {
+  const note = coverNoteOf(ref);
+  for (const el of document.querySelectorAll(`.page [data-note="${CSS.escape(ref)}"]`)) {
+    el.textContent = note ? note[0] : '';
+    el.title = note ? note[1] : '';
+    el.hidden = !note;
+  }
+  for (const el of document.querySelectorAll(`.page .tgs-cover[data-cover="${CSS.escape(ref)}"]`)) el.title = note ? note[1] : '';
+}
+
 /** A capa de um resultado (pedida ao Telegram uma vez; depois sai do disco). → endereço ou '' */
 async function loadCover(ref) {
   if (covers.has(ref)) return covers.get(ref);
+  coverState.set(ref, 'wait');
+  paintCoverNote(ref);
   const r = await api.tgs.cover(ref);
-  if (!r?.ok) return '';
-  covers.set(ref, r.file ? fileUrl(r.file) : '');
-  return covers.get(ref);
+  if (r?.ok && r.file) { covers.set(ref, fileUrl(r.file)); coverState.delete(ref); }
+  // "Não tem" fica guardado; "não veio agora" não: é pedida de novo quando o arquivo voltar à tela
+  else if (r?.ok && r.state === 'none') { covers.set(ref, ''); coverState.set(ref, 'none'); }
+  else coverState.set(ref, 'later');
+  paintCoverNote(ref);
+  return covers.get(ref) || '';
 }
 
 /** A capa pequena de uma linha da lista: a que já veio ou, até ela chegar, um ícone do tipo. */
 function coverBox(r) {
-  const box = h('div.tgs-cover', { dataset: { cover: r.ref } }, icon(COMIC.includes(r.ext) ? 'comic' : r.ext === 'pdf' ? 'file-text' : 'book'));
+  const box = h('div.tgs-cover', { dataset: { cover: r.ref }, title: coverNoteOf(r.ref)?.[1] || '' }, icon(COMIC.includes(r.ext) ? 'comic' : r.ext === 'pdf' ? 'file-text' : 'book'));
   box._put = (url) => { if (url) clear(box, h('img', { src: url, alt: '' })); };
   box._put(covers.get(r.ref));
   return box;
@@ -73,7 +103,19 @@ function watchCovers(listEl) {
       loadCover(box.dataset.cover).then((url) => { if (url && box.isConnected) box._put(url); });
     }
   }, { root: document.querySelector('.a-scroll'), rootMargin: '300px' });
+  // O que não veio da última vez (pausa, rede) é pedido de novo agora que está na tela outra vez
+  for (const [ref, s] of coverState) if (s === 'later') coverState.delete(ref);
   listEl.querySelectorAll('[data-cover]').forEach((b) => { if (!covers.has(b.dataset.cover)) coverWatch.observe(b); });
+}
+
+/**
+ * Troca entre "A verificar", "Verificados" e "Todos". Ao entrar nos verificados a lista vem do
+ * último marcado para trás; ao sair, volta a ordem que estava antes.
+ */
+function setSeenView(k) {
+  if (k === 'only' && T.seen !== 'only') { T.sortBefore = T.sort; T.sort = 'seen'; }
+  if (k !== 'only' && T.sort === 'seen') T.sort = T.sortBefore && T.sortBefore !== 'seen' ? T.sortBefore : 'date';
+  T.seen = k;
 }
 
 export function setTgsRepaint(fn) { repaintImpl = fn; }
@@ -93,7 +135,7 @@ export function onTgsState(st) {
   if (shape(before) !== shape(st)) { search({ keep: true }); return; }
   // Só o andamento mudou: troca a faixa de leitura e a dos downloads, sem mexer na lista
   document.querySelector('.tgs-sync')?.replaceWith(syncStrip());
-  if (before?.probePause !== st.probePause) document.querySelector('.tgs-pause')?.replaceWith(pauseStrip());
+  if (before?.probePause !== st.probePause) { document.querySelector('.tgs-pause')?.replaceWith(pauseStrip()); for (const [ref, s] of coverState) if (s === 'wait') paintCoverNote(ref); }
   document.querySelector('.tgs-downloads')?.replaceWith(downloadsStrip());
   // Um download mudou de estado (entrou na fila, terminou, falhou): o cartão dele mostra o de agora
   const states = (x) => new Map((x?.downloads || []).map((d) => [d.ref, d.state]));
@@ -123,7 +165,7 @@ async function search({ keep = false, more = false } = {}) {
   if (!T.st || T.st.folderId == null) { repaintImpl({ keepTop: keep }); return; }
   const seq = ++T.seq;
   T.loading = true;
-  if (!keep && !more) { api.tgs.coversDrop(); asked.clear(); repaintImpl({}); }
+  if (!keep && !more) { api.tgs.coversDrop(); asked.clear(); askedOwn.clear(); coverState.clear(); repaintImpl({}); }
   const offset = more ? T.results.length : 0;
   const r = await api.tgs.search({ q: T.q, format: T.format, source: T.source, sort: T.sort, hideOwned: T.hideOwned, seen: T.seen, offset, limit: more || !keep ? PAGE : Math.max(PAGE, T.results.length) });
   if (seq !== T.seq) return;
@@ -484,6 +526,74 @@ function watchQuality(listEl) {
   listEl.querySelectorAll('[data-q]').forEach((el) => qualityWatch.observe(el));
 }
 
+// ── Já no acervo: vale a troca? ──────────────────────────────────────────
+
+const owned = new Map();     // ref → a comparação com o arquivo do acervo (api.tgs.owned)
+const askedOwn = new Set();  // refs já pedidos nesta busca
+let ownedWatch = null;
+
+const sentence = (text) => `${String(text).replace(/[.\s]+$/, '')}.`;
+
+/** O que dizer da comparação: { kind: 'ok' | 'faint', text, detail, tip }. */
+function ownText(o) {
+  const a = o.mine;
+  const b = o.theirs;
+  const both = (f) => (f(a) && f(b) ? `${f(a)} · acervo ${f(b)}` : '');
+  const detail = o.reason === 'pages' ? both(pagesText) : both(pxText);
+  const fmt = (FORMAT_NAME[o.owned.format] || o.owned.format || '').toUpperCase();
+  const tip = [`No acervo: "${o.owned.title}"${fmt ? ` (${fmt}${o.owned.size ? `, ${formatBytes(o.owned.size)}` : ''})` : ''}.`,
+    a ? `Este arquivo: ${sentence(qualityTip(a))}` : '', b ? `O do acervo: ${sentence(qualityTip(b))}` : '',
+    'A comparação é pelas páginas (tamanho em pixels e compressão) e pela quantidade delas. O tamanho em MB não conta.'].filter(Boolean).join('\n');
+  if (o.verdict === 'same-file') return { kind: 'faint', text: 'É o mesmo arquivo do acervo', detail: '', tip: `Mesmo formato e mesmo tamanho, byte a byte, de "${o.owned.title}".` };
+  if (o.verdict === 'better') return { kind: 'ok', text: 'Melhor que o do acervo', detail, tip: `${o.reason === 'pages' ? 'A página é equivalente, e este arquivo tem mais páginas.' : 'A página deste arquivo é maior ou menos comprimida.'}\n${tip}` };
+  if (o.verdict === 'worse') return { kind: 'faint', text: 'Pior que o do acervo', detail, tip: `${o.reason === 'pages' ? 'A página é equivalente, e o do acervo tem mais páginas.' : 'A página do acervo é maior ou menos comprimida.'}\n${tip}` };
+  if (o.verdict === 'same') return { kind: 'faint', text: 'Igual ao do acervo', detail, tip: `Página equivalente e a mesma quantidade de páginas.\n${tip}` };
+  // Sem medida dos dois: ficam à vista os dados do arquivo do acervo, para comparar com os deste (que estão logo acima)
+  const facts = [fmt, o.owned.size ? formatBytes(o.owned.size) : '', o.owned.pages ? `${o.owned.pages.toLocaleString('pt-BR')} pág.` : ''].filter(Boolean).join(' · ');
+  return { kind: 'faint', text: 'Sem medida para comparar', detail: facts ? `acervo: ${facts}` : '', tip: `Não deu para comparar pelas páginas: ${sentence(o.reason)}\n${tip}` };
+}
+
+/** Preenche a linha "vale a troca?" de um cartão ou de uma linha. */
+function fillOwn(el, r) {
+  const o = owned.get(r.ref);
+  if (!o) { el.title = ''; clear(el, askedOwn.has(r.ref) && !owned.has(r.ref) ? h('span.faint', 'comparando com o acervo…') : null); return; }
+  const t = ownText(o);
+  el.title = t.tip;
+  clear(el, t.kind === 'ok' ? h('span.badge.ok', icon('arrow-up'), t.text) : h('span.faint', t.text), t.detail ? h('span.mono', t.detail) : null);
+}
+
+const ownLine = (r) => { const el = h('div.tgs-q.tgs-own', { dataset: { own: r.ref } }); fillOwn(el, r); return el; };
+
+/** Compara com o acervo cada arquivo "No acervo" quando ele entra na tela (uma vez por busca). */
+function watchOwned(listEl) {
+  ownedWatch?.disconnect();
+  ownedWatch = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const el = e.target;
+      ownedWatch.unobserve(el);
+      const ref = el.dataset.own;
+      const r = T.results.find((x) => x.ref === ref);
+      if (!r || owned.has(ref) || askedOwn.has(ref)) continue;
+      askedOwn.add(ref);
+      fillOwn(el, r); // "comparando…"
+      api.tgs.owned(ref).then((res) => {
+        const o = res?.ok ? res.owned : null;
+        // Faltou uma das medidas agora (pausa do Telegram, rede, saiu da fila): o aviso aparece, e a
+        // comparação é pedida de novo quando o arquivo voltar à tela
+        const final = !!o && !(o.verdict === 'unknown' && (!o.mine || !o.theirs));
+        if (final) owned.set(ref, o); else askedOwn.delete(ref);
+        const live = document.querySelector(`.page [data-own="${CSS.escape(ref)}"]`);
+        const now = T.results.find((x) => x.ref === ref);
+        if (!live || !now) return;
+        if (final) fillOwn(live, now);
+        else if (o) { const t = ownText(o); live.title = t.tip; clear(live, h('span.faint', t.text)); } else { live.title = ''; clear(live); }
+      });
+    }
+  }, { root: document.querySelector('.a-scroll'), rootMargin: '200px' });
+  listEl.querySelectorAll('[data-own]').forEach((el) => { if (!owned.has(el.dataset.own)) ownedWatch.observe(el); });
+}
+
 /** A página inteira de uma amostra: cabe na janela; um clique mostra no tamanho real. */
 async function pageViewer(r, s) {
   // Pode abrir por cima da comparação: o Esc fecha só esta janela
@@ -806,13 +916,24 @@ function tile(r) {
     coverTile(r),
     h('span.cover-badge', (r.ext || '?').toUpperCase()),
     busy ? null : h(`span.ck.tile-ck${on ? '.on' : ''}`, { 'aria-hidden': 'true' }, on ? icon('check') : null),
+    coverNote(r),
     h('button.tgs-seen-btn', { type: 'button', title: r.seen ? 'Voltar para "A verificar"' : 'Já verifiquei: não vou baixar agora (some da tela)', 'aria-label': r.seen ? 'Voltar para a verificar' : 'Já verifiquei', onclick: (e) => { e.stopPropagation(); markSeen(refsOf(r), !r.seen); } }, icon(r.seen ? 'undo' : 'eye-off')),
     h('div.dl-status', statusBadge(r, busy))),
   h('button.book-title.clamp-2.dl-title', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: (e) => { e.stopPropagation(); openDetails(r); } }, cleanName(r.name)),
   sourceLine(r),
-  h('div.dl-meta', h('span.mono', formatBytes(r.size)), r.date ? h('span', relativeTime(r.date)) : null),
-  T.q ? qualityLine(r) : null);
+  h('div.dl-meta', h('span.mono', formatBytes(r.size)), whenOf(r)),
+  T.q ? qualityLine(r) : null,
+  r.owned ? ownLine(r) : null);
 }
+
+/** O aviso da capa de um cartão (o texto entra quando a capa é pedida; com a capa na tela, some). */
+function coverNote(r) {
+  const note = covers.get(r.ref) ? null : coverNoteOf(r.ref);
+  return h('span.tgs-cover-note', { dataset: { note: r.ref }, title: note ? note[1] : '', hidden: !note }, note ? note[0] : '');
+}
+
+/** Quando: a data do arquivo na fonte ou, na lista dos verificados, há quanto tempo foi marcado. */
+const whenOf = (r) => (T.seen === 'only' && r.seenAt ? h('span', { title: 'Quando você marcou como verificado' }, `verificado ${relativeTime(r.seenAt)}`) : r.date ? h('span', relativeTime(r.date)) : null);
 
 /** De onde o arquivo vem; com cópias iguais em outras fontes, diz em quantas está. */
 function sourceLine(r) {
@@ -831,8 +952,9 @@ function row(r) {
     h('div.grow.col', { style: { gap: '3px', minWidth: 0 } },
       h('div.row', { style: { gap: '8px' } }, h('button.tgs-name.ellipsis', { type: 'button', title: `${r.name}\nClique para ver antes de baixar`, onclick: () => openDetails(r) }, r.name),
         busy ? null : statusBadge(r, null)),
-      h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.copies?.length ? `${r.copies.length + 1} cópias iguais · ${r.source}` : r.source, formatBytes(r.size), r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · ')),
-      T.q ? qualityLine(r) : null),
+      h('div.small.faint.ellipsis', { title: r.caption || '' }, [r.copies?.length ? `${r.copies.length + 1} cópias iguais · ${r.source}` : r.source, formatBytes(r.size), T.seen === 'only' && r.seenAt ? `verificado ${relativeTime(r.seenAt)}` : r.date ? relativeTime(r.date) : '', r.caption ? r.caption.replace(/\s+/g, ' ').slice(0, 140) : ''].filter(Boolean).join(' · ')),
+      T.q ? qualityLine(r) : null,
+      r.owned ? ownLine(r) : null),
     busy ? h('div.row', { style: { gap: '6px', flex: 'none' } }, h('span.badge.signal', DL_STATE[busy.state]), seenButton(r))
       : h('div.row', { style: { gap: '6px', flex: 'none' } },
         seenButton(r),
@@ -877,7 +999,9 @@ export function tgSourcesView() {
   const live = liveSources();
   const srcSelect = h('select.input', { 'aria-label': 'Fonte', style: { width: 'auto', maxWidth: '260px' }, onchange: (e) => { T.source = e.target.value; search(); } },
     h('option', { value: '' }, `Todas as fontes (${live.length})`), live.map((s) => h('option', { value: s.key, selected: T.source === s.key }, `${s.title} (${s.count})`)));
-  const sortSelect = h('select.input', { 'aria-label': 'Ordem', style: { width: 'auto' }, onchange: (e) => { T.sort = e.target.value; search(); } }, SORTS.map(([v, label]) => h('option', { value: v, selected: T.sort === v }, label)));
+  // Nos verificados há uma ordem a mais: do último que você marcou para trás
+  const sorts = T.seen === 'only' ? [['seen', 'Verificados por último'], ...SORTS] : SORTS;
+  const sortSelect = h('select.input', { 'aria-label': 'Ordem', style: { width: 'auto' }, onchange: (e) => { T.sort = e.target.value; search(); } }, sorts.map(([v, label]) => h('option', { value: v, selected: T.sort === v }, label)));
   const hide = h('label.row.small.dl-hide', { title: 'Esconde o que já está no acervo' },
     h('input.check', { type: 'checkbox', checked: T.hideOwned, onchange: (e) => { T.hideOwned = e.target.checked; search(); } }), 'Ocultar os que já tenho');
   const targetSeg = h('div.segmented', { title: 'Para onde vai o que você baixar' }, TARGETS.map(([k, label, tip]) => h(`button${target() === k ? '.active' : ''}`, { type: 'button', title: tip, disabled: k !== 'desktop' && !zimaReady(), onclick: async () => { const r = await api.settings.set({ dlTarget: k }); if (!r?.error) { S.settings = r.settings; repaintImpl({ keepTop: true }); } } }, label)));
@@ -898,7 +1022,7 @@ export function tgSourcesView() {
       srcSelect, sortSelect, modeSeg, hide, h('span.spacer'), h('span.count-label', 'baixar para'), targetSeg),
     h('div.row', { style: { gap: '10px', flexWrap: 'wrap' } },
       h('div.segmented', { title: 'O que você já verificou fica escondido até você pedir' }, [['hide', 'A verificar'], ['only', `Verificados (${(st.seen || 0).toLocaleString('pt-BR')})`], ['all', 'Todos']].map(([k, label]) =>
-        h(`button${T.seen === k ? '.active' : ''}`, { type: 'button', onclick: () => { T.seen = k; T.checked.clear(); search(); } }, label))),
+        h(`button${T.seen === k ? '.active' : ''}`, { type: 'button', onclick: () => { setSeenView(k); T.checked.clear(); search(); } }, label))),
       // Marcar tudo de uma vez só vale com uma busca ou um filtro: sem eles seria o acervo inteiro das fontes
       T.seen !== 'all' && T.total > 0 && (T.q || T.format || T.source)
         ? button(T.seen === 'only' ? `Voltar ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca para a verificar` : `Já verifiquei ${T.total === 1 ? 'o' : `os ${T.total.toLocaleString('pt-BR')}`} desta busca`, { size: 'small', kind: 'ghost', iconName: T.seen === 'only' ? 'undo' : 'eye-off', title: 'Vale para tudo o que a busca e os filtros de agora mostram, não só para a página que está na tela', onClick: markSeenAll })
@@ -909,7 +1033,7 @@ export function tgSourcesView() {
       !live.length ? h('div.empty-line', icon('send'), sources.length ? 'Nenhuma fonte ligada e no ar. Veja em Fontes.' : 'A pasta não tem canais nem grupos. Ponha as fontes nela pelo Telegram e atualize.')
         : T.loading && !list.length ? h('div.empty-line', icon('loader'), 'Procurando…')
           : !list.length ? h('div.empty-line', icon('search'), T.q || T.format || T.source || T.hideOwned ? 'Nada encontrado com essa busca e esses filtros.' : st.syncing ? 'As fontes ainda estão sendo lidas. Os arquivos aparecem aqui conforme entram no índice.' : 'Nenhum arquivo de HQ, livro ou revista nas fontes.')
-            : (() => { const el = T.mode === 'grid' ? h('div.book-grid.tiles.dl-grid', list.map(tile)) : h('div.dl-list', list.map(row)); setTimeout(() => { if (el.isConnected) { watchCovers(el); watchQuality(el); } }, 0); return el; })()),
+            : (() => { const el = T.mode === 'grid' ? h('div.book-grid.tiles.dl-grid', list.map(tile)) : h('div.dl-list', list.map(row)); setTimeout(() => { if (el.isConnected) { watchCovers(el); watchQuality(el); watchOwned(el); } }, 0); return el; })()),
     list.length < T.total ? h('div.row', { style: { justifyContent: 'center' } }, busyButton(`Mostrar mais (${(T.total - list.length).toLocaleString('pt-BR')} restantes)`, { busyLabel: 'Carregando…' }, () => search({ more: true }))) : null);
   return {
     actions,

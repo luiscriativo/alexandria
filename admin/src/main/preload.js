@@ -147,6 +147,7 @@ contextBridge.exposeInMainWorld('api', {
     forget: (key) => invoke('tgs:forget', key),
     search: (opts) => invoke('tgs:search', opts),
     cover: (ref) => invoke('tgs:cover', ref),
+    owned: (ref) => invoke('tgs:owned', ref),
     coversDrop: () => invoke('tgs:coversDrop'),
     quality: (ref) => invoke('tgs:quality', ref),
     sample: (ref, index) => invoke('tgs:sample', ref, index),

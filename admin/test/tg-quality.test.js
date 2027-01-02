@@ -463,3 +463,75 @@ test('ao abrir, as páginas de amostra guardadas no disco entram na nota de cada
   assert.deepEqual(Object.keys(q.pxPages).sort(), ['20', '3']);
   assert.deepEqual([q.px.scale, q.px.index], [1, 20]);
 });
+
+// ── Já no acervo: vale a troca? ──────────────────────────────────────────
+
+test('comparar com o acervo: a nota é pela página (tamanho e compressão) e, se empata, pela quantidade de páginas exata', () => {
+  const { compareOwned } = require('../src/main/tg-sources');
+  const q = (h, extra = {}) => ({ kind: 'pages', pages: 40, exact: true, w: Math.round(h * 0.65), h, type: 'jpeg', q: 88, ...extra });
+  assert.deepEqual(compareOwned(q(3056), q(1537)), { verdict: 'better', reason: 'page' });
+  assert.deepEqual(compareOwned(q(1537), q(3056)), { verdict: 'worse', reason: 'page' });
+  assert.deepEqual(compareOwned(q(2000), q(2100)), { verdict: 'same', reason: '' }, 'diferença pequena não é "melhor"');
+  assert.deepEqual(compareOwned(q(2000, { q: 45 }), q(2000)), { verdict: 'worse', reason: 'page' }, 'a mesma página, bem mais comprimida');
+  assert.deepEqual(compareOwned(q(2000, { pages: 48 }), q(2000)), { verdict: 'better', reason: 'pages' });
+  assert.deepEqual(compareOwned(q(2000, { pages: 41 }), q(2000)), { verdict: 'same', reason: '' }, 'uma página a mais não conta');
+  assert.deepEqual(compareOwned(q(2000, { pages: 60, exact: false }), q(2000)), { verdict: 'same', reason: '' }, 'contagem estimada (CBR) não decide');
+  const packed = compareOwned(q(2000), { kind: 'unknown', note: 'packed' });
+  assert.equal(packed.verdict, 'unknown');
+  assert.match(packed.reason, /CBR do acervo estão compactadas/);
+  assert.match(compareOwned({ kind: 'unknown', note: 'packed' }, q(2000)).reason, /deste CBR estão compactadas/);
+  assert.match(compareOwned(null, q(2000)).reason, /deste arquivo não veio agora/);
+  assert.match(compareOwned({ kind: 'text', pages: 300 }, q(2000)).reason, /livro de texto/);
+});
+
+test('já no acervo: o arquivo da fonte é medido contra o arquivo da obra (no canal do acervo), uma vez, e a resposta fica guardada', async (t) => {
+  const s = await setup(t);
+  s.src.shutdown();
+  const good = F.zipOf(pages(40));
+  const small = F.zipOf(pages(40).map((p, i) => ({ name: p.name, data: F.fakeJpeg(1000, 1537, { quality: 45, bytes: 90000 + i }) })));
+  // O acervo tem: w1 com a versão boa (CBZ), w2 com a versão leve, w3 com um CBR de páginas compactadas
+  const acervo = { 901: good, 902: small, 903: F.rar4Of(pages(12), { method: 0x33 }) };
+  const works = { w1: { messageId: 901, format: 'cbz', size: good.length, pages: 40 }, w2: { messageId: 902, format: 'cbz', size: small.length, pages: 40 }, w3: { messageId: 903, format: 'cbr', size: acervo[903].length, pages: 12 } };
+  const opened = [];
+  s.tg.fileSource = async (id) => { opened.push(id); return F.sourceOf(acervo[id]); };
+  const src = new TelegramSources({
+    dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0,
+    ownedOf: (name) => (/\(leve\)/.test(name) ? { id: 'w1', title: 'A Cidade Submersa' } : /^A\.Cidade/.test(name) ? { id: 'w2', title: 'A Cidade Submersa (leve)' } : /Outra Obra/.test(name) ? { id: 'w3', title: 'Outra Obra nº 7' } : /cortado/.test(name) ? { id: 'w9', title: 'Sem arquivo' } : null),
+    ownedBySize: (name, size) => (size === good.length && /^A Cidade Submersa - Marina Lobo\.cbz$/.test(name) ? { id: 'w1', title: 'A Cidade Submersa', bySize: true } : null),
+    ownedFile: (id) => works[id] || null,
+  });
+  t.after(() => src.shutdown());
+  const r = src.search({}).results;
+
+  const worse = await src.ownedQuality(by(r, /\(leve\)/).ref);
+  assert.deepEqual([worse.verdict, worse.reason, worse.mine.h, worse.theirs.h], ['worse', 'page', 1537, 3056]);
+  assert.deepEqual(worse.owned, { id: 'w1', title: 'A Cidade Submersa', bySize: false, format: 'cbz', size: good.length, pages: 40 });
+  const better = await src.ownedQuality(by(r, /^A\.Cidade/).ref);
+  assert.deepEqual([better.verdict, better.reason, better.mine.h, better.theirs.h], ['better', 'page', 3056, 1537]);
+  // O arquivo de w2 é, byte a byte, o "(leve)" que acabou de ser medido na fonte: a medida é a mesma, nem se abre
+  assert.deepEqual(opened, [901], 'o arquivo do acervo foi aberto uma vez; o que é igual a um já medido não é aberto');
+
+  // De novo: nada é aberto outra vez (as medidas ficam guardadas pelo formato e tamanho)
+  assert.equal((await src.ownedQuality(by(r, /\(leve\)/).ref)).verdict, 'worse');
+  assert.deepEqual(opened, [901]);
+
+  // O mesmo arquivo, byte a byte: nem se mede. Vale quando foi reconhecido só pelo tamanho…
+  const same = await src.ownedQuality(r.find((x) => x.name === 'A Cidade Submersa - Marina Lobo.cbz').ref);
+  assert.deepEqual([same.verdict, same.mine, same.theirs], ['same-file', null, null]);
+  // …e quando foi reconhecido pelo nome e o tamanho e o formato batem com o arquivo do acervo
+  const byName = new TelegramSources({ dir: s.root, telegram: s.tg, getFolderId: () => 7, pauseMs: 0, ownedOf: (name) => (/Marina Lobo\.cbz$/.test(name) ? { id: 'w1', title: 'A Cidade Submersa' } : null), ownedFile: (id) => works[id] || null });
+  t.after(() => byName.shutdown());
+  const again = await byName.ownedQuality(r.find((x) => x.name === 'A Cidade Submersa - Marina Lobo.cbz').ref);
+  assert.deepEqual([again.verdict, again.owned.bySize, again.mine, again.theirs], ['same-file', false, null, null]);
+  assert.deepEqual(opened, [901], 'nada foi aberto para isso');
+  // CBR de páginas compactadas no acervo: não dá para comparar sem baixar, e o motivo diz de qual dos dois
+  const unknown = await src.ownedQuality(by(r, /Outra Obra/).ref);
+  assert.equal(unknown.verdict, 'unknown');
+  assert.match(unknown.reason, /CBR do acervo estão compactadas/);
+  // Obra do acervo ainda sem arquivo no canal: sem medida do acervo
+  const nofile = await src.ownedQuality(by(r, /cortado/).ref);
+  assert.deepEqual([nofile.verdict, nofile.theirs], ['unknown', null]);
+  // O que não parece nenhuma obra do acervo não tem comparação
+  assert.equal(await src.ownedQuality(by(r, /\.pdf$/).ref), null);
+  assert.deepEqual(opened, [901, 903]);
+});

@@ -162,6 +162,8 @@ function setupTgSources() {
     getFolderId: () => core.settings.get('tgSourceFolder'),
     ownedOf,
     ownedBySize,
+    // O arquivo principal da obra do acervo, para comparar com o arquivo da fonte que parece ser ela
+    ownedFile: (id) => { const w = store?.getWork(id); return w?.file?.messageId ? { messageId: w.file.messageId, format: w.format, size: w.file.size || 0, pages: w.pages || 0 } : null; },
     ownedReset: () => { idx = null; },
     // Medir a qualidade sem baixar: o PDF é lido por trechos pelo PDF.js e a página de amostra é
     // decodificada na janela escondida (imaging.js), que só existe depois que o app abre
@@ -208,7 +210,9 @@ function setupTgSources() {
   core.handle('tgs:setEnabled', (key, on) => tgSources.setEnabled(key, on));
   core.handle('tgs:forget', (key) => tgSources.forget(key));
   core.handle('tgs:search', (opts) => tgSources.find(opts || {}));
-  core.handle('tgs:cover', async (ref) => ({ ok: true, file: await tgSources.cover(String(ref)) }));
+  // state: 'ok' (veio), 'none' (a fonte e o arquivo não têm capa) ou 'later' (não foi buscada agora: pausa, rede, saiu da fila)
+  core.handle('tgs:cover', async (ref) => { const file = await tgSources.cover(String(ref)); return { ok: true, file, state: file ? 'ok' : tgSources.coverMissing(String(ref)) }; });
+  core.handle('tgs:owned', async (ref) => ({ ok: true, owned: await tgSources.ownedQuality(String(ref)) }));
   core.handle('tgs:coversDrop', () => { tgSources.dropCoverQueue(); tgSources.dropQualityQueue(); return { ok: true }; });
   core.handle('tgs:quality', async (ref) => ({ ok: true, quality: await tgSources.quality(String(ref)) }));
   core.handle('tgs:sample', (ref, index) => tgSources.sample(String(ref), index == null ? null : Number(index)));

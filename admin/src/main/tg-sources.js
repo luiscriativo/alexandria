@@ -26,6 +26,12 @@
 //    o Admin só faz isso, que é barato e não depende do costume de cada fonte. Baixar uma página
 //    para medir pelos pixels se ela foi ampliada ou regravada (shared/image-quality.js) só acontece
 //    quando a pessoa pede (comparar versões, ver uma página); a página fica guardada (com limite).
+//  - Já no acervo: o arquivo da fonte que parece uma obra do acervo é comparado com o arquivo dela
+//    (as duas medidas baratas, a da fonte e a do canal do acervo), para dizer se vale a troca:
+//    melhor, igual, pior ou sem medida. Só para o que aparece na tela.
+//  - Verificados: o que a pessoa marca como "já verifiquei" some da tela (e o que ainda esperava
+//    na fila de capas e de medidas é desistido); a hora de cada marcação fica guardada, para a
+//    lista dos verificados vir do último marcado para trás.
 //  - Freio: quando o Telegram pede uma pausa, as capas e as medidas em segundo plano param até ela
 //    passar, e a tela avisa. Os downloads que a pessoa pediu não entram nisso.
 //  - Baixar: o arquivo vem para uma pasta de trabalho e é entregue a quem chamou (a importação
@@ -99,6 +105,43 @@ const sleep = (ms, signal) => new Promise((resolve) => { const t = setTimeout(re
 const hay = (text) => ` ${normalizeTitle(text).split(' ').map((w) => (/^\d+$/.test(w) ? String(Number(w)) : w)).join(' ')} `;
 const safeName = (name) => String(name || 'arquivo').replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'arquivo';
 
+/** Uma nota para comparar duas medidas baratas: a altura da página, descontada a compressão. 0 = sem medida. */
+function pageScore(q) {
+  if (!q || q.kind !== 'pages' || !q.h) return 0;
+  const k = q.lossless ? 1 : q.q == null ? 0.95 : q.q >= 85 ? 1 : q.q >= 70 ? 0.93 : q.q >= 55 ? 0.82 : 0.65;
+  return q.h * k;
+}
+
+/**
+ * O arquivo da fonte (mine) contra o arquivo da obra que já está no acervo (theirs), pelas medidas
+ * baratas dos dois. → { verdict, reason }
+ *   'better'  a página é maior ou menos comprimida (mais de 12% na nota), ou é igual e o arquivo é
+ *             mais completo (contagens exatas, 5% e 3 páginas a mais);
+ *   'worse'   o contrário;
+ *   'same'    mesma página e mesma quantidade;
+ *   'unknown' falta a medida de um dos dois (reason diz de qual e por quê).
+ * Tamanho em MB não entra na conta: arquivo maior não é página melhor.
+ */
+function compareOwned(mine, theirs) {
+  const why = (q, who) => (!q ? `a medida ${who} não veio agora`
+    : q.kind === 'text' ? `${who === 'deste arquivo' ? 'este arquivo' : 'o do acervo'} é livro de texto, sem página em imagem`
+      : q.note === 'packed' ? `as páginas ${who === 'deste arquivo' ? 'deste CBR' : 'do CBR do acervo'} estão compactadas: só dá para medir baixando`
+        : q.note === 'broken' ? `${who === 'deste arquivo' ? 'este arquivo' : 'o do acervo'} não abre (cortado ou corrompido)`
+          : q.note === 'costly' ? `o PDF ${who} é pesado de ler sem baixar`
+            : `não deu para ler ${who === 'deste arquivo' ? 'este arquivo' : 'o do acervo'} por dentro sem baixar`);
+  const a = pageScore(mine);
+  const b = pageScore(theirs);
+  if (!a) return { verdict: 'unknown', reason: why(mine, 'deste arquivo') };
+  if (!b) return { verdict: 'unknown', reason: why(theirs, 'do acervo') };
+  if (a >= b * 1.12) return { verdict: 'better', reason: 'page' };
+  if (b >= a * 1.12) return { verdict: 'worse', reason: 'page' };
+  if (mine.exact && theirs.exact && mine.pages && theirs.pages) {
+    if (mine.pages >= theirs.pages * 1.05 && mine.pages - theirs.pages >= 3) return { verdict: 'better', reason: 'pages' };
+    if (theirs.pages >= mine.pages * 1.05 && theirs.pages - mine.pages >= 3) return { verdict: 'worse', reason: 'pages' };
+  }
+  return { verdict: 'same', reason: '' };
+}
+
 class TelegramSources extends EventEmitter {
   /**
    * @param {object} o
@@ -107,6 +150,7 @@ class TelegramSources extends EventEmitter {
    * @param {() => number|null} o.getFolderId   a pasta escolhida (null = nenhuma)
    * @param {(name: string) => object|null} [o.ownedOf]  a obra do acervo que este arquivo parece ser
    * @param {(name: string, size: number) => object|null} [o.ownedBySize]  a obra do acervo que tem um arquivo deste formato e deste tamanho exato
+   * @param {(workId: string) => object|null} [o.ownedFile]  o arquivo principal de uma obra do acervo: { messageId, format, size, pages }
    * @param {() => void} [o.ownedReset]         o acervo mudou: quem responde ownedOf refaz o que guardava
    * @param {(x: object) => Promise<void>} [o.onDownloaded]  { file, target, meta, entry }: entrega o arquivo baixado
    * @param {() => Set<string>} [o.inUse]       caminhos (em minúsculas) que a importação e a fila ainda usam
@@ -115,7 +159,7 @@ class TelegramSources extends EventEmitter {
    * @param {(image: Buffer) => Promise<Buffer|null>} [o.shrinkImage]  reduz a página que vai virar capa (a mesma janela); sem ele, a página fica guardada como veio
    * @param {(image: Buffer) => Promise<Uint8Array|null>} [o.pageGray]  a página em 9 × 8 tons de cinza (imaging.tinyGray), para reconhecer a mesma página em outra versão
    */
-  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pdfPage = null, imageMetrics = null, shrinkImage = null, pageGray = null, brakeMinMs = BRAKE_MIN_MS, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
+  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedFile = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pdfPage = null, imageMetrics = null, shrinkImage = null, pageGray = null, brakeMinMs = BRAKE_MIN_MS, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
     super();
     this.dir = path.join(dir, 'tg-fontes');
     this.indexDir = path.join(this.dir, 'indice');
@@ -123,6 +167,8 @@ class TelegramSources extends EventEmitter {
     this.coversDir = path.join(this.dir, 'capas');
     this.seenDir = path.join(this.dir, 'verificados');
     this.seen = new Map();      // chave da fonte → Set dos números das mensagens verificadas
+    this.seenAt = new Map();    // chave da fonte → Map(número da mensagem → quando foi marcada)
+    this.ownedFile = ownedFile;
     this.seenDirty = new Set();
     this.seenTimer = null;
     this.coverWaiters = new Map(); // ref → promessa da capa em andamento
@@ -239,6 +285,37 @@ class TelegramSources extends EventEmitter {
     const p = new Promise((resolve) => { this.coverQueue.push({ ref, key: x.s.key, id: x.e.id, name: x.e.n, file, resolve }); this._coverPump(); });
     this.coverWaiters.set(ref, p);
     return p;
+  }
+
+  /**
+   * Por que a capa não veio: 'none' = nem a fonte nem o arquivo têm capa (está anotado, não se
+   * pergunta de novo); 'later' = não foi buscada agora (pausa do Telegram, rede, saiu da fila) e
+   * é pedida de novo quando o arquivo aparecer na tela outra vez.
+   */
+  coverMissing(ref) {
+    const x = this._entry(ref);
+    if (!x) return 'none';
+    return fs.existsSync(`${path.join(this._coverDir(x.s.key), `${x.e.id}.jpg`)}${NO_COVER}`) ? 'none' : 'later';
+  }
+
+  /** Estes arquivos saíram da tela (foram marcados como verificados): o que ainda esperava na fila de capas e de medidas é desistido. */
+  dropQueued(refs) {
+    const gone = new Set((refs || []).map(String));
+    if (!gone.size) return;
+    for (const queue of [this.coverQueue, this.coverInside]) {
+      for (let i = queue.length - 1; i >= 0; i--) {
+        if (!gone.has(queue[i].ref)) continue;
+        const [job] = queue.splice(i, 1);
+        this.coverWaiters.delete(job.ref);
+        job.resolve(null);
+      }
+    }
+    for (let i = this.qualityQueue.length - 1; i >= 0; i--) {
+      if (!gone.has(this.qualityQueue[i].ref)) continue;
+      const [job] = this.qualityQueue.splice(i, 1);
+      this.qualityWaiters.delete(job.key);
+      job.resolve(null);
+    }
   }
 
   /** A tela mudou de página: o que ainda estava esperando na fila de capas não é mais pedido. */
@@ -408,13 +485,42 @@ class TelegramSources extends EventEmitter {
   quality(ref) {
     const x = this._entry(ref);
     if (!x || x.s.state !== 'ok' || x.s.protected) return Promise.resolve(null);
-    const key = this._qualityKey(ref, x.e);
-    const have = this._qualityData().get(key);
+    return this._measure({ ref, key: this._qualityKey(ref, x.e), ext: extOf(x.e.n), skey: x.s.key, id: x.e.id, open: () => this.telegram.chatFileSource(x.s.key, x.e.id) });
+  }
+
+  /** A medida guardada com esta chave ou, na primeira vez, o pedido na fila (poucos de cada vez). job.open() abre o arquivo. */
+  _measure(job) {
+    const have = this._qualityData().get(job.key);
     if (have) return Promise.resolve(have);
-    if (this.qualityWaiters.has(key)) return this.qualityWaiters.get(key);
-    const p = new Promise((resolve) => { this.qualityQueue.push({ ref, key, ext: extOf(x.e.n), skey: x.s.key, id: x.e.id, resolve }); this._qualityPump(); });
-    this.qualityWaiters.set(key, p);
+    if (this.qualityWaiters.has(job.key)) return this.qualityWaiters.get(job.key);
+    const p = new Promise((resolve) => { this.qualityQueue.push({ ...job, resolve }); this._qualityPump(); });
+    this.qualityWaiters.set(job.key, p);
     return p;
+  }
+
+  /**
+   * O arquivo da fonte que parece uma obra do acervo, comparado com o arquivo dela. →
+   *   { owned: { id, title, bySize, format, size, pages }, mine, theirs, verdict, reason } ou null
+   * (não parece nenhuma obra). mine e theirs são as medidas baratas (a deste arquivo, na fonte, e
+   * a do arquivo do acervo, no canal); verdict: ver compareOwned.
+   */
+  async ownedQuality(ref) {
+    const x = this._entry(ref);
+    if (!x || x.s.state !== 'ok' || x.s.protected) return null;
+    const o = this.ownedOf(x.e.n, x.e.s);
+    if (!o) return null;
+    const f = this.ownedFile(o.id) || null;
+    const owned = { id: o.id, title: o.title, bySize: !!o.bySize, format: f?.format || '', size: f?.size || 0, pages: f?.pages || 0 };
+    // O mesmo formato e o mesmo tamanho, byte a byte: é o mesmo arquivo, não há o que medir (é o
+    // caso de quase tudo o que foi baixado destas mesmas fontes: nenhum pedido é feito ao Telegram)
+    const ext = extOf(x.e.n);
+    const sameBytes = !!f && f.size > 0 && f.size === x.e.s && (EXT_FORMAT[ext] || ext) === f.format;
+    if (o.bySize || sameBytes) return { owned, mine: null, theirs: null, verdict: 'same-file', reason: '' };
+    const [mine, theirs] = await Promise.all([
+      this.quality(ref),
+      f?.messageId && f.format && f.size ? this._measure({ ref: `acervo:${o.id}`, key: `${f.format}:${f.size}`, ext: f.format, open: () => this.telegram.fileSource(f.messageId) }) : Promise.resolve(null),
+    ]);
+    return { owned, mine, theirs, ...compareOwned(mine, theirs) };
   }
 
   /** A tela mudou de busca: o que ainda esperava na fila de medição não é mais pedido. */
@@ -431,12 +537,12 @@ class TelegramSources extends EventEmitter {
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), QUALITY_TIMEOUT_MS);
         try {
-          const src = await this._call(() => this.telegram.chatFileSource(job.skey, job.id), ac.signal);
+          const src = await this._call(() => job.open(), ac.signal);
           const m = await this._call(() => probeRemote(src, job.ext, { signal: ac.signal, pdf: this.pdfPage ? (source) => this._pdfMeasure(source, PDF_PROBE_PAGE, false, { budget: PDF_BUDGET }) : null }), ac.signal);
           out = { ...m, at: this.now() };
         } catch (err) {
           // Apagado na fonte: sai do índice. Arquivo cortado ou PDF caro de ler: fica anotado. Rede ou pausa: tenta de novo quando aparecer outra vez
-          if (err?.code === 'NOT_FOUND') { this._dropEntry(job.skey, job.id); this._changed(); }
+          if (err?.code === 'NOT_FOUND') { if (job.skey) { this._dropEntry(job.skey, job.id); this._changed(); } }
           else if (err?.code === 'PDF_COSTLY') out = { kind: 'unknown', note: 'costly', at: this.now() };
           else if (BROKEN.test(rawMessage(err))) out = { kind: 'unknown', note: 'broken', at: this.now() };
         } finally { clearTimeout(timer); }
@@ -843,10 +949,29 @@ class TelegramSources extends EventEmitter {
 
   _seenFile(key) { return path.join(this.seenDir, `${String(key).replace(/[^a-z0-9]/gi, '')}.json`); }
 
+  /**
+   * Os verificados de uma fonte. No disco, uma lista: cada item é [número da mensagem, quando foi
+   * marcada], ou só o número (marcado antes de a hora ser guardada: fica no fim da ordem).
+   */
   _seen(key) {
-    if (!this.seen.has(key)) { const list = readJson(this._seenFile(key), []); this.seen.set(key, new Set(Array.isArray(list) ? list.map(Number) : [])); }
+    if (!this.seen.has(key)) {
+      const list = readJson(this._seenFile(key), []);
+      const set = new Set();
+      const at = new Map();
+      for (const item of Array.isArray(list) ? list : []) {
+        const id = Number(Array.isArray(item) ? item[0] : item);
+        if (!Number.isFinite(id)) continue;
+        set.add(id);
+        if (Array.isArray(item) && Number(item[1]) > 0) at.set(id, Number(item[1]));
+      }
+      this.seen.set(key, set);
+      this.seenAt.set(key, at);
+    }
     return this.seen.get(key);
   }
+
+  /** Quando cada verificado de uma fonte foi marcado: Map(número da mensagem → hora). */
+  _seenTimes(key) { this._seen(key); return this.seenAt.get(key); }
 
   _saveSeenSoon(key) {
     this.seenDirty.add(key);
@@ -859,8 +984,9 @@ class TelegramSources extends EventEmitter {
     for (const key of this.seenDirty) {
       const set = this.seen.get(key);
       if (!set || !set.size) { fs.rmSync(this._seenFile(key), { force: true }); continue; }
+      const at = this.seenAt.get(key) || new Map();
       fs.mkdirSync(this.seenDir, { recursive: true });
-      writeJsonAtomic(this._seenFile(key), [...set]);
+      writeJsonAtomic(this._seenFile(key), [...set].map((id) => (at.has(id) ? [id, at.get(id)] : id)));
     }
     this.seenDirty.clear();
   }
@@ -871,12 +997,21 @@ class TelegramSources extends EventEmitter {
   markSeen(refs, on = true) {
     let changed = 0;
     const moved = new Set();
+    const t = this.now();
     for (const ref of refs || []) {
       const x = this._entry(ref);
       if (!x) continue;
       const set = this._seen(x.s.key);
-      if (on ? !set.has(x.e.id) : set.has(x.e.id)) { if (on) set.add(x.e.id); else set.delete(x.e.id); changed++; moved.add(x.e); this._saveSeenSoon(x.s.key); }
+      const at = this._seenTimes(x.s.key);
+      if (on ? !set.has(x.e.id) : set.has(x.e.id)) {
+        if (on) { set.add(x.e.id); at.set(x.e.id, t); } else { set.delete(x.e.id); at.delete(x.e.id); }
+        changed++;
+        moved.add(x.e);
+        this._saveSeenSoon(x.s.key);
+      }
     }
+    // Saíram da tela: a capa e a medida que ainda esperavam na fila não são mais buscadas
+    if (on) this.dropQueued(refs);
     // A busca guardada continua valendo: os que mudaram só saem dela (em vez de percorrer o índice
     // inteiro de novo a cada clique). Se eles passam a caber na lista, aí sim ela é refeita.
     if (changed && this.last && this.last.seen !== 'all') {
@@ -889,10 +1024,12 @@ class TelegramSources extends EventEmitter {
   /** Marca (ou desmarca) de uma vez tudo o que a busca e os filtros atuais mostram. → quantos mudaram */
   markSeenQuery(opts = {}, on = true) {
     let changed = 0;
+    const t = this.now();
     for (const { s: src, e } of this._match({ ...opts, seen: on ? 'hide' : 'only' })) {
       if (opts.hideOwned && this.ownedOf(e.n, e.s)) continue;
       const set = this._seen(src.key);
-      if (on) set.add(e.id); else set.delete(e.id);
+      const at = this._seenTimes(src.key);
+      if (on) { set.add(e.id); at.set(e.id, t); } else { set.delete(e.id); at.delete(e.id); }
       changed++;
       this._saveSeenSoon(src.key);
     }
@@ -940,7 +1077,7 @@ class TelegramSources extends EventEmitter {
     const shape = ({ s, e, ext, same }) => {
       const ref = `${s.key}:${e.id}`;
       return {
-        ref, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n, e.s), seen: this._seen(s.key).has(e.id),
+        ref, key: s.key, id: e.id, name: e.n, ext, size: e.s || 0, caption: e.c || '', date: e.d || 0, source: s.title, owned: this.ownedOf(e.n, e.s), seen: this._seen(s.key).has(e.id), seenAt: this._seenTimes(s.key).get(e.id) || 0,
         copies: (same || []).map((c) => ({ ref: `${c.s.key}:${c.e.id}`, source: c.s.title })),
         quality: measured ? measured.get(this._qualityKey(ref, e)) || null : null,
       };
@@ -977,7 +1114,9 @@ class TelegramSources extends EventEmitter {
     const key = this._listKey(o);
     if (this.last?.key === key) return this.last.list;
     let list = this._match(o);
-    const cmp = { date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[o.sort] || null;
+    // seen: do último marcado como verificado para trás (os de antes de a hora ser guardada, no fim, do mais novo para o mais antigo)
+    const seenAt = (x) => this._seenTimes(x.s.key).get(x.e.id) || 0;
+    const cmp = { seen: (a, b) => seenAt(b) - seenAt(a) || (b.e.d || 0) - (a.e.d || 0), date: (a, b) => (b.e.d || 0) - (a.e.d || 0), size: (a, b) => (b.e.s || 0) - (a.e.s || 0), name: (a, b) => a.e.n.localeCompare(b.e.n, 'pt-BR', { numeric: true }) }[o.sort] || null;
     if (cmp) list.sort(cmp);
     // Esconder o que já está no acervo: a conta só pode ser feita olhando cada um
     if (o.hideOwned) list = list.filter((x) => !this.ownedOf(x.e.n, x.e.s));
@@ -1239,4 +1378,4 @@ class TelegramSources extends EventEmitter {
   sweep() { this._sweepFiles(); }
 }
 
-module.exports = { TelegramSources, KEEP_GONE_MS };
+module.exports = { TelegramSources, KEEP_GONE_MS, compareOwned };
