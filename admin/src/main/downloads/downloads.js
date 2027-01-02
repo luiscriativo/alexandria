@@ -501,6 +501,8 @@ class Downloads extends EventEmitter {
    *   goal         ainda não chegou na sua meta
    *   ok           pode excluir
    *   gone         já não está no Transmission
+   * shared: { name, count } quando outro torrent usa os mesmos arquivos (o mesmo livro baixado de
+   * dois sites). Nesse caso sai só o torrent; os arquivos saem com o último que os usa.
    */
   async removeCheck(id) {
     const r = this.get(id);
@@ -514,9 +516,13 @@ class Downloads extends EventEmitter {
     if (!(t.labels || []).includes(LABEL)) return blocked('Este torrent não tem a etiqueta "alexandria" no Transmission (ele já estava lá antes, ou a etiqueta foi tirada). Por segurança, exclua por lá.');
     // Os mesmos arquivos em outro torrent (o mesmo livro baixado de dois sites, por exemplo)
     const mine = joinRemote(t.dir, t.name);
-    const shared = all.find((x) => x.hash !== t.hash && pathsOverlap(joinRemote(x.dir, x.name), mine));
     if (!t.name || !t.dir) return blocked('O Transmission não informou onde estão os arquivos. Tente de novo em instantes.');
-    if (shared) return blocked(`Outro torrent usa os mesmos arquivos ("${shared.name}"). Excluir este apagaria os arquivos do outro. Resolva direto no Transmission.`);
+    const flat = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const others = all.filter((x) => x.hash !== t.hash && x.name && x.dir && pathsOverlap(joinRemote(x.dir, x.name), mine));
+    // O outro usa só uma parte desta pasta: tirar este torrent deixaria o resto sem dono no servidor
+    const part = others.find((x) => flat(joinRemote(x.dir, x.name)).startsWith(`${flat(mine)}/`));
+    if (part) return blocked(`Outro torrent ("${part.name}") usa só uma parte dos arquivos deste. Exclua o outro primeiro; depois este sai com tudo.`);
+    const shared = others.length ? { name: others[0].name, count: others.length } : null;
     const up = this.uploadState(r);
     if (up.state === 'importing') return blocked('A importação ainda está com arquivos deste download (lendo, ou esperando uma escolha sua na tela Importar). Resolva lá primeiro.');
     if (up.state === 'pending') return blocked('O que veio deste download ainda está subindo para o canal, e o envio lê os arquivos do servidor. Quando terminar, você consegue excluir.');
@@ -527,7 +533,7 @@ class Downloads extends EventEmitter {
     const zimaOk = !wantsZima(r) || r.zima?.state === 'done';
     if (r.zima?.state === 'copying') return blocked('Este download está sendo copiado para o Zima agora. Espere a cópia terminar.');
     const saved = desk !== 'yes' ? desk : zimaOk ? 'yes' : 'zima';
-    const out = { saved, item: this.publicItem(r), seed: this.publicItem(r).seed, torrent: { name: t.name, dir: t.dir, size: t.size || r.size, percent: t.percent } };
+    const out = { saved, shared, item: this.publicItem(r), seed: this.publicItem(r).seed, torrent: { name: t.name, dir: t.dir, size: t.size || r.size, percent: t.percent } };
     if (!t.done) return { ...out, level: 'downloading' };
     if (saved !== 'yes') return { ...out, level: 'notSaved' };
     if (out.seed.gone) return { ...out, level: 'ok' }; // o site apagou o torrent: não há mais o que semear
@@ -537,18 +543,25 @@ class Downloads extends EventEmitter {
 
   /**
    * Exclui o torrent e os arquivos dele do servidor. confirmed: o nível do aviso que você viu; se a
-   * situação ficou mais séria desde então, não exclui e devolve { changed, check }.
+   * situação ficou mais séria desde então, não exclui e devolve { changed, check }. Quando outro
+   * torrent usa os mesmos arquivos, sai só o torrent ({ kept: nome do outro }).
    */
   async remove(id, confirmed) {
     if (this.removing?.has(id)) throw Object.assign(new Error('Este download já está sendo excluído.'), { friendly: true });
     (this.removing ||= new Set()).add(id);
+    // Um de cada vez: dois torrents dos mesmos arquivos excluídos juntos veriam um ao outro e
+    // nenhum apagaria os arquivos
+    const turn = this.removeTurn || Promise.resolve();
+    let release;
+    this.removeTurn = new Promise((ok) => { release = ok; });
+    await turn;
     try {
       const check = await this.removeCheck(id);
       const r = this.get(id);
       if (check.level === 'gone') { this._cleared(r); return { gone: true }; }
       if (check.level === 'blocked') return { changed: true, check };
       if (!(REMOVE_LEVELS.indexOf(check.level) <= REMOVE_LEVELS.indexOf(confirmed))) return { changed: true, check };
-      await this.tr.remove(r.hash);
+      await this.tr.remove(r.hash, { keepFiles: !!check.shared });
       // Só diz que excluiu depois de o Transmission confirmar que o torrent não está mais lá
       const left = await this.tr.torrents([r.hash]).catch(() => null);
       if (left === null || left.some((x) => x.hash === r.hash)) {
@@ -558,8 +571,10 @@ class Downloads extends EventEmitter {
       this._cleared(r);
       this.freeAt = 0; // o espaço livre mudou
       this.schedule(0);
+      // Os arquivos ficaram para o outro torrent: nada foi liberado, e não há o que conferir no disco
+      if (check.shared) return { removed: true, kept: check.shared.name, localPath: '', size: 0 };
       return { removed: true, localPath: r.localPath || '', size: r.size || 0 };
-    } finally { this.removing.delete(id); }
+    } finally { this.removing.delete(id); release(); }
   }
 
   _cleared(r) {

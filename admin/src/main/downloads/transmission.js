@@ -140,10 +140,13 @@ class Transmission {
 
   async start(hashes) { await this.rpc('torrent-start', { ids: hashes }); }
 
-  /** Tira o torrent e apaga os arquivos dele do servidor. Quem chama confere antes (Downloads.remove). */
-  async remove(hash) {
+  /**
+   * Tira o torrent e apaga os arquivos dele do servidor. keepFiles: sai só o torrent (outro torrent
+   * usa os mesmos arquivos). Quem chama confere antes (Downloads.remove).
+   */
+  async remove(hash, { keepFiles = false } = {}) {
     if (!/^[0-9a-f]{40,64}$/i.test(String(hash || ''))) throw new TransmissionError('Torrent sem identificação: nada foi excluído.'); // nunca um pedido sem alvo
-    await this.rpc('torrent-remove', { ids: [hash], 'delete-local-data': true }, { timeout: 60000 });
+    await this.rpc('torrent-remove', { ids: [hash], 'delete-local-data': !keepFiles }, { timeout: 60000 });
   }
 }
 

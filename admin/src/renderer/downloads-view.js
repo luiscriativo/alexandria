@@ -203,7 +203,9 @@ function askRemove(check) {
   const d = check.seed || r.seed || {};
   const site = d.siteName || 'site';
   const size = formatBytes(check.torrent?.size || r.size);
-  const gone = h('div.small.muted', 'Some do servidor: ', h('b', { style: { color: 'var(--text)' } }, check.torrent?.name || r.name), `, ${size}. Não dá para desfazer.`);
+  // Os mesmos arquivos em outro torrent (o mesmo livro baixado de dois sites): sai só este torrent
+  const sharedNote = check.shared ? note('info', 'info', 'Os arquivos ficam no servidor por enquanto', `${check.shared.count > 1 ? `Outros ${check.shared.count} torrents usam` : 'Outro torrent usa'} os mesmos arquivos. Sai só este torrent; os arquivos saem quando você excluir o último que usa.`) : null;
+  const gone = check.shared ? sharedNote : h('div.small.muted', 'Some do servidor: ', h('b', { style: { color: 'var(--text)' } }, check.torrent?.name || r.name), `, ${size}. Não dá para desfazer.`);
   const kept = check.saved === 'yes' ? h('div.row.small', icon('check'), wantsDesktop(r) && wantsZima(r) ? 'Continua no acervo daqui e já foi copiado para o Zima.' : wantsZima(r) ? 'Já foi copiado para o Zima.' : 'O livro continua no acervo.') : null;
   const ratio = d.free === false && check.level !== 'downloading' ? h('div.small.muted', `Este não é Free: o download contou no seu ratio e você devolveu ${formatBytes(d.uploaded)} de ${size}.`) : null;
   const unknown = d.others == null && check.level !== 'downloading' && !d.gone ? h('div.small.muted', 'Não deu para saber quantas pessoas estão enviando este torrent agora.') : null;
@@ -250,7 +252,7 @@ function askRemove(check) {
       title = 'Excluir do servidor?';
       body = [d.gone ? note('ok', 'check-circle', 'O site apagou este torrent', 'Ele não semeia mais: só ocupa espaço no servidor.')
         : note('ok', 'check-circle', d.goalDays ? 'Meta cumprida' : 'Sem meta para este site', [`Semeou ${span(d.sec)}.`, d.others ? `${d.others === 1 ? 'Mais 1 pessoa continua' : `Mais ${d.others.toLocaleString('pt-BR')} pessoas continuam`} enviando.` : ''].filter(Boolean).join(' ')), unknown, ratio, gone, kept];
-      actions = [anywayLabel(`Excluir e liberar ${size}`), cancel];
+      actions = [anywayLabel(check.shared ? 'Excluir este torrent' : `Excluir e liberar ${size}`), cancel];
   }
   return modal({ title, iconName, body: h('div.col.remove-body', { style: { gap: '14px' } }, body), actions: actions.filter(Boolean), onOpen: (box) => box.classList.add('remove-modal') });
 }
@@ -276,11 +278,18 @@ async function removeFlow(id) {
       if (r?.error) { toast('error', r.error); return; }
       if (r.changed) { check = r.check; set('check'); continue; }
       if (r.gone) toast('info', 'Esse torrent já não estava no Transmission. Saiu da lista.');
+      else if (r.kept) toast('success', `Torrent excluído: ${nameOf(check.item)}. Os arquivos continuam no servidor para o outro torrent que usa os mesmos; saem quando você excluir esse também.`, { timeout: 12000 });
       else if (r.leftover) toast('warn', `O torrent foi excluído, mas o arquivo ainda está no servidor (a exclusão pode não ter terminado): ${r.localPath}`, { timeout: 15000 });
       else toast('success', `Excluído do servidor: ${nameOf(check.item)} (${formatBytes(check.torrent?.size || r.size)} liberados).`);
       return;
     }
   } finally { set(null); }
+}
+
+/** Quanto sai do servidor: dois torrents dos mesmos arquivos (o mesmo livro de dois sites) contam uma vez. */
+function freedBytes(list) {
+  const paths = new Set();
+  return list.reduce((n, r) => { const k = r.remotePath || r.localPath || r.id; if (paths.has(k)) return n; paths.add(k); return n + (r.size || 0); }, 0);
 }
 
 /**
@@ -289,7 +298,7 @@ async function removeFlow(id) {
  * fora do acervo) fica, e o aviso diz quantos ficaram.
  */
 async function removeReady(list) {
-  const bytes = list.reduce((n, r) => n + (r.size || 0), 0);
+  const bytes = freedBytes(list);
   const names = list.slice(0, 5).map((r) => nameOf(r));
   const ok = await modal({
     title: `Excluir ${plural(list.length, 'download', 'downloads')} do servidor?`, iconName: 'trash',
@@ -352,7 +361,7 @@ export function downloadsView() {
 
   /** A resposta primeiro, em uma frase. */
   const lead = (items, groups) => {
-    const bytes = groups.ready.reduce((n, r) => n + (r.size || 0), 0);
+    const bytes = freedBytes(groups.ready);
     const parts = [];
     if (groups.you.length) parts.push(`${plural(groups.you.length, 'download espera', 'downloads esperam')} você.`);
     if (groups.ready.length) parts.push(`${plural(groups.ready.length, 'já pode ser excluído e libera', 'já podem ser excluídos e liberam')} ${formatBytes(bytes)} no servidor.`);

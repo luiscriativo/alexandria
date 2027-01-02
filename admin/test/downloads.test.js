@@ -297,6 +297,43 @@ test('excluir: bloqueia enquanto importa ou envia, avisa da meta e de quem semei
   } finally { await s.close(); }
 });
 
+test('excluir quando outro torrent usa os mesmos arquivos: sai só o torrent e o arquivo fica para o outro', async () => {
+  const s = await setup();
+  try {
+    const { item } = await s.downloads.grab(await s.first());
+    await sleep(250);
+    await s.downloads.poll();
+    Object.assign(s.up, { state: 'done', works: 1 });
+    s.downloads.importing(item.id);
+    s.downloads.imported(item.id);
+    const mine = [...s.fake.state.torrents.values()][0];
+    mine.seeders = 5;
+    s.fake.state.seedBoost = 8 * 86400;
+    assert.deepEqual(await s.downloads.removeCheck(item.id).then((c) => [c.level, c.shared]), ['ok', null]);
+
+    // O mesmo livro baixado de outro site: outro torrent, os mesmos arquivos
+    const twin = { ...mine, id: 901, hashString: 'a'.repeat(40), labels: [] };
+    s.fake.state.torrents.set(twin.id, twin);
+    const check = await s.downloads.removeCheck(item.id);
+    assert.deepEqual([check.level, check.shared], ['ok', { name: mine.name, count: 1 }], 'não bloqueia mais: avisa que os arquivos ficam');
+
+    // Um torrent que usa só uma parte da pasta deste: tirar este deixaria o resto sem dono
+    const inner = { ...mine, id: 902, hashString: 'b'.repeat(40), name: `${mine.name}/capitulo.pdf` };
+    s.fake.state.torrents.set(inner.id, inner);
+    const part = await s.downloads.removeCheck(item.id);
+    assert.equal(part.level, 'blocked');
+    assert.match(part.reason, /só uma parte/);
+    s.fake.state.torrents.delete(inner.id);
+
+    const local = item.localPath;
+    const r = await s.downloads.remove(item.id, 'ok');
+    assert.deepEqual([r.removed, r.kept, r.size, r.localPath], [true, mine.name, 0, '']);
+    assert.equal(item.state, 'cleared');
+    assert.ok(fs.existsSync(local), 'o arquivo ficou para o outro torrent');
+    assert.deepEqual([...s.fake.state.torrents.keys()], [901], 'só o torrent do Admin saiu');
+  } finally { await s.close(); }
+});
+
 test('servidor sem espaço ou fora do ar: não manda baixar e diz por quê', async () => {
   const s = await setup();
   try {
