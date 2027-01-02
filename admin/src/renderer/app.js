@@ -14,6 +14,7 @@ import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearch
 import { downloadsView, dlCounts } from './downloads-view.js';
 import { requestsView, requestsCount, setRequestsRepaint, onRequestsSummary } from './requests-view.js';
 import { tgSourcesView, tgsCount, setTgsRepaint, onTgsState } from './tg-sources-view.js';
+import { convertDialog, watchConvert } from './convert-view.js';
 import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
 import { modelSelect } from './shared/review-report.js';
@@ -506,6 +507,7 @@ function libraryView() {
     checked.length ? h('div.toolbar-row.selection',
       h('span', h('b', `${checked.length} marcada(s)`), research.selectionNote()),
       button('Editar em lote', { size: 'small', iconName: 'edit', onClick: () => bulkWorks(checked) }),
+      button('Converter ou juntar', { size: 'small', iconName: 'file-zip', title: 'Muda o formato do arquivo das obras marcadas, ou junta as marcadas num arquivo só', onClick: () => convertDialog({ works: checked }) }),
       checked.some((id) => !workById(id)?.file) ? busyButton('Reenviar os sem arquivo', { size: 'small', iconName: 'refresh' }, () => retry(checked)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks(checked) }),
       h('span.spacer'),
@@ -747,6 +749,7 @@ function workInspector() {
     h('div.row.wrap', { style: { gap: '6px' } },
       !w.file && !(job && isActiveJob(job)) ? busyButton('Reenviar', { size: 'small', iconName: 'refresh' }, () => retry([w.id])) : null,
       busyButton('Visualizar', { size: 'small', iconName: 'book-open', title: 'Abre o arquivo na tela de leitura, só para conferir se está tudo certo. Nada é guardado (nem a página em que você parou).' }, () => preview('work', w.id)),
+      w.file ? button('Converter', { size: 'small', iconName: 'file-zip', title: 'Muda o formato do arquivo desta obra (para CBZ, CB7, CBT ou PDF)', onClick: () => convertDialog({ works: [w.id] }) }) : null,
       busyButton('Trocar arquivo', { size: 'small', iconName: 'file-in' }, async () => { const r = await api.work.replaceFile(w.id); if (r?.error) toast('error', r.error); else if (r?.ok) toast('success', 'O novo arquivo entrou na fila de envio.'); }),
       S.settings.claudeOn ? busyButton('Pesquisar com o Claude', { size: 'small', iconName: 'sparkles', busyLabel: 'Abrindo…', title: 'O Claude pesquisa esta obra na internet, preenche a ficha e procura a capa. No fim você revê o que mudou e escolhe a capa.' }, () => researchWork(w)) : null,
       button('Apagar', { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeWorks([w.id]) })),
@@ -1071,6 +1074,7 @@ async function boot() {
   api.on('dl:status', (st) => { const before = S.dlStatus; S.dlStatus = st; if (S.view.name === 'downloads') { if (JSON.stringify(before?.configured) !== JSON.stringify(st.configured)) renderContent(); else current?.refreshDownloads?.(); } });
   api.on('dl:show', () => go('downloads'));
   api.on('requests:show', () => go('requests'));
+  watchConvert();
   api.on('tgs:state', (st) => { const n = tgsCount(); onTgsState(st); if (n !== tgsCount()) refreshRail(); });
   api.on('requests:summary', (s) => { onRequestsSummary(s); refreshRail(); });
   api.requests.list({}).then((st) => { if (st?.ok) { Object.assign(S.requests, { enabled: st.enabled, summary: st.summary }); refreshRail(); } });

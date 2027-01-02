@@ -81,7 +81,7 @@ class BookOpener extends EventEmitter {
     }
     if (!listing.pages.length) {
       this.cache.inUse.delete(file);
-      throw Object.assign(new Error('Nenhuma página (imagem) foi encontrada dentro deste arquivo.'), { friendly: true });
+      throw Object.assign(new Error(archive.noPagesText(listing)), { friendly: true });
     }
     const ac = new AbortController();
     this.open_.set(key, { ac, file });
@@ -120,7 +120,12 @@ class BookOpener extends EventEmitter {
     const zip = await openRemoteZip(source, { signal: ac.signal });
     const all = zip.entries;
     const pages = archive.sortPages(all.filter((e) => isImageName(e.name) && !archive.isJunk(e.name) && e.size !== 0).map((e) => e.name));
-    if (!pages.length) { zip.close(); throw Object.assign(new Error('Nenhuma página (imagem) foi encontrada dentro deste arquivo.'), { friendly: true }); }
+    if (!pages.length) {
+      zip.close();
+      // Páginas em compactados de dentro (capítulos): não dá para buscar página a página; abre baixando inteiro
+      if (all.some((e) => archive.isInnerArchive(e.name))) throw new Error('NESTED_ARCHIVE');
+      throw Object.assign(new Error('Nenhuma página (imagem) foi encontrada dentro deste arquivo.'), { friendly: true });
+    }
     const dir = path.join(this.pagesDir, key);
     fs.mkdirSync(dir, { recursive: true });
     const target = (i) => path.join(dir, archive.pageFileName(i, pages[i]));

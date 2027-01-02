@@ -93,12 +93,19 @@ function parseFileName(fileName, { book = false } = {}) {
     out.title = fixCase(rest.join(' - '));
     return out;
   }
+  // Capítulo (mangás): "Cap. 12", "Capítulo 12", "Ch 12", "c012", também colado num traço
+  // ("Vol.01-Cap.03"); "cap 101 ao 110" fica com o primeiro. O que vem depois é o título do capítulo.
+  const cm = /(?:^|[\s\-–])(?:cap(?:[ií]tulo)?\.?|ch(?:apter)?\.?|c(?=\d))\s*0*(\d{1,5}[a-z]?)\b(?:\s*(?:ao?|até|-|–)\s*\d{1,5}\b)?/i.exec(s);
   // Número: "nº 10", "n10", "#10", "No. 10", "Edição 10", "Ed 10" ou o último número solto
-  const nm = /(?:^|\s)(?:n[º°o]?\.?|#|no\.|num\.?|número|numero|edição|edicao|ed\.?)\s*0*(\d{1,5}[a-z]?)\b/i.exec(s) || /(?:^|\s)0*(\d{1,4}[a-z]?)(?=\s*(?:-\s|$))/i.exec(s);
+  const nm = cm || /(?:^|\s)(?:n[º°o]?\.?|#|no\.|num\.?|número|numero|edição|edicao|ed\.?)\s*0*(\d{1,5}[a-z]?)\b/i.exec(s) || /(?:^|\s)0*(\d{1,4}[a-z]?)(?=\s*(?:-\s|$))/i.exec(s);
   let rest = s;
   if (nm) {
     out.number = nm[1].toUpperCase();
-    rest = `${s.slice(0, nm.index)} ${s.slice(nm.index + nm[0].length)}`.trim();
+    if (cm) {
+      const before = s.slice(0, nm.index).replace(/[-–\s]+$/, '');
+      const after = s.slice(nm.index + nm[0].length).replace(/^[-–:\s]+/, '');
+      rest = before && after ? `${before} - ${after}` : `${before} ${after}`.trim();
+    } else rest = `${s.slice(0, nm.index)} ${s.slice(nm.index + nm[0].length)}`.trim();
   }
   const [series, ...title] = rest.split(/\s+-\s+|\s*:\s+/);
   if (out.number || out.volume) {

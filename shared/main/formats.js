@@ -50,8 +50,6 @@ function sniff(head, hintExt = '') {
   const b = Buffer.isBuffer(head) ? head : Buffer.from(head || []);
   const ascii = (from, len) => b.subarray(from, from + len).toString('latin1');
   if (ascii(0, 5) === '%PDF-') return 'pdf';
-  // %PDF pode vir depois de lixo no começo (até 1 KB, como os leitores de PDF aceitam)
-  if (b.indexOf('%PDF-', 0, 'latin1') > 0 && b.indexOf('%PDF-', 0, 'latin1') < 1024) return 'pdf';
   if (b[0] === 0x50 && b[1] === 0x4b && (b[2] === 0x03 || b[2] === 0x05 || b[2] === 0x07)) {
     // EPUB: o primeiro item do ZIP é "mimetype" com o texto application/epub+zip
     if (ascii(30, 8) === 'mimetype' && ascii(38, 20).includes('application/epub+zip')) return 'epub';
@@ -61,6 +59,10 @@ function sniff(head, hintExt = '') {
   if (ascii(0, 4) === 'Rar!') return 'cbr';
   if (b[0] === 0x37 && b[1] === 0x7a && b[2] === 0xbc && b[3] === 0xaf && b[4] === 0x27 && b[5] === 0x1c) return 'cb7';
   if (ascii(257, 5) === 'ustar') return 'cbt';
+  // %PDF pode vir depois de lixo no começo (até 1 KB, como os leitores de PDF aceitam). Só depois
+  // de descartar os compactados: um .zip ou .rar com um PDF guardado dentro também tem "%PDF" no
+  // primeiro KB, e era tomado por PDF
+  if (b.indexOf('%PDF-', 0, 'latin1') > 0 && b.indexOf('%PDF-', 0, 'latin1') < 1024) return 'pdf';
   if (ascii(60, 8) === 'BOOKMOBI' || ascii(60, 8) === 'TEXtREAd') return hintExt === 'azw3' || hintExt === 'azw' || hintExt === 'kf8' ? 'azw3' : 'mobi';
   const text = ascii(0, 400).replace(/^﻿|^ï»¿/, '');
   if (/<FictionBook\b/i.test(text) || (/^\s*<\?xml/.test(text) && hintExt === 'fb2')) return 'fb2';

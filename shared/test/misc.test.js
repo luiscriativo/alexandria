@@ -152,3 +152,43 @@ test('capa de um arquivo numa conversa: a foto logo antes, ou a da mesma posiç�
   assert.equal(coverPhotoAt([null, null, null, 'photo']), -1);
   assert.equal(coverPhotoAt([]), -1);
 });
+
+test('arquivo compactado sem páginas: a mensagem diz se é um embrulho, um pacote ou outra coisa', async () => {
+  const fsx = require('fs');
+  const pathx = require('path');
+  const { tmpDir } = require('../../scripts/test-tmp');
+  const { zipOf } = require('../../scripts/quality-fixtures');
+  const archive = require('../main/archive');
+  const dir = tmpDir('alexandria-embrulho-');
+  const listing = async (name, entries) => { const f = pathx.join(dir, name); fsx.writeFileSync(f, zipOf(entries.map((n) => ({ name: n, data: Buffer.from('%PDF-1.4 x') })))); return archive.listPages(f, 'cbz'); };
+
+  const wrap = await listing('a.zip', ['Dom Casmurro.pdf', '__MACOSX/._Dom Casmurro.pdf']);
+  assert.equal(wrap.pages.length, 0);
+  assert.match(archive.noPagesText(wrap), /embrulho.*"Dom Casmurro\.pdf"/);
+
+  const pack = await listing('b.zip', ['Pack/Livro 1.epub', 'Pack/Livro 2.epub', 'Pack/Livro 3.pdf', 'Pack/leia.txt']);
+  assert.match(archive.noPagesText(pack), /pacote com 3 obras dentro \(EPUB e PDF\)/);
+
+  const audio = await listing('c.zip', ['faixa 1.mp3', 'faixa 2.mp3']);
+  assert.match(archive.noPagesText(audio), /outro tipo \(MP3\)/);
+
+  // Com páginas, a lista do resto nem é montada
+  const comic = await listing('d.zip', ['01.jpg', '02.jpg', 'Livro.pdf']);
+  assert.equal(comic.pages.length, 2);
+  assert.deepEqual(comic.others, []);
+});
+
+test('nome de arquivo de mangá: capítulo é o número, volume é o volume, e o que vem depois do capítulo é o título', () => {
+  const md = require('../main/metadata');
+  const p = (n) => { const r = md.parseFileName(n, { book: false }); return [r.series, r.number, r.volume, r.title]; };
+  assert.deepEqual(p('Ping Vol.01-Cap.01.rar'), ['Ping', '1', 1, '']);
+  assert.deepEqual(p('One Piece - Capítulo 1050.cbz'), ['One Piece', '1050', null, '']);
+  assert.deepEqual(p('Berserk v03 c012.cbz'), ['Berserk', '12', 3, '']);
+  assert.deepEqual(p('Days of Hana cap 101 ao 110.rar'), ['Days of Hana', '101', null, '']);
+  assert.deepEqual(p('The_Horror_World_of_Junji_Vol_12_Cap_6_Amor_roteirizado.rar'), ['The Horror World of Junji', '6', 12, 'Amor roteirizado']);
+  // O que já funcionava continua igual
+  assert.deepEqual(p('Escape 2 - A Fuga.cbz'), ['Escape', '2', null, 'A Fuga']);
+  assert.deepEqual(p('Tex 012 (1975).cbr'), ['Tex', '12', null, '']);
+  assert.deepEqual(p('Capitão América e o Falcão #06 (Arte HQs).cbz'), ['Capitão América e o Falcão', '6', null, '']);
+  assert.deepEqual(p('Scott Pilgrim contra o mundo.cbz'), ['', '', null, 'Scott Pilgrim contra o mundo']);
+});

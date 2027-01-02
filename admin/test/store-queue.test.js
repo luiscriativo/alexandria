@@ -253,3 +253,23 @@ test('fila: conta Premium aceita até 4 GB e o erro passa a falar desse limite',
   assert.match(job.error, /limite de 4 GB/);
   assert.doesNotMatch(job.error, /com o Telegram Premium/);
 });
+
+test('fila: arquivo principal trocado por outro formato (obra convertida) → a obra muda de formato só quando o novo chega, e o antigo sai do canal', async () => {
+  const { ch, store, q, comic, file } = await setup();
+  q.setPaused(false);
+  q.add([{ file, name: 'Tex.cbz', mimeType: 'application/vnd.comicbook+zip', workId: comic.id, label: 'Tex' }]);
+  await until(() => q.list()[0].stage === 'done');
+  const old = store.getWork(comic.id).file.messageId;
+  assert.equal(store.getWork(comic.id).format, 'cbz');
+
+  q.add([{ file, name: 'Tex.pdf', mimeType: 'application/pdf', workId: comic.id, label: 'Tex · troca para PDF', slot: 'main', replace: true, format: 'pdf', pages: 31, fingerprint: 'fp-novo', sourceName: 'Tex.pdf' }]);
+  assert.deepEqual([store.getWork(comic.id).format, store.getWork(comic.id).file.messageId], ['cbz', old], 'enquanto o novo não chega, a obra continua com o arquivo de antes');
+  await until(() => q.list()[1].stage === 'done');
+  const w = store.getWork(comic.id);
+  assert.deepEqual([w.format, w.pages, w.fingerprint, w.sourceName, w.file.name], ['pdf', 31, 'fp-novo', 'Tex.pdf', 'Tex.pdf']);
+  assert.notEqual(w.file.messageId, old);
+  assert.deepEqual(ch.deleted, [old], 'o arquivo antigo sai do canal');
+  // Um formato que o catálogo não conhece não é gravado na obra
+  assert.equal(store.attachFile(comic.id, { messageId: 999, size: 1, mimeType: 'x', name: 'x' }, { format: 'doc' }), true);
+  assert.equal(store.getWork(comic.id).format, 'pdf');
+});

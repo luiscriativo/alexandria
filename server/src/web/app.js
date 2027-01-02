@@ -9,6 +9,7 @@ import { meter, kvTable } from './shared/widgets.js';
 import { formatBytes, plural } from './shared/format.js';
 import { C, setCatalogHost, wireCatalogEvents, loadCatalog, loadImport, importCount, hasPanel, libraryView, workInspector, importView, draftInspector, workById, coverUrl, putWork } from './catalog-views.js';
 import { K, setClaudeHost, wireClaudeEvents, loadClaude, jobBar, claudeCard } from './claude-views.js';
+import { watchConvert } from './convert-view.js';
 import { T, setTelegramHost, wireTelegramEvents, loadChannel, telegramCard } from './telegram-views.js';
 
 const root = document.getElementById('app');
@@ -587,6 +588,7 @@ api.on('library:status', (st) => {
   }
 });
 api.on('toast', ({ kind, message }) => toast(kind, message));
+watchConvert();
 api.on('server:connection', ({ online }) => {
   if (!S.entered) return;
   S.online = online;

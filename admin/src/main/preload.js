@@ -18,6 +18,7 @@ const ALLOWED_EVENTS = new Set([
   'dl:item', 'dl:removed', 'dl:status', 'dl:reset', 'dl:show', 'dl:zima', // Buscar livros e Downloads
   'requests:summary', 'requests:show', // Pedidos de quem lê
   'tgs:state', // Fontes do Telegram
+  'convert:state', // Converter e juntar
 ]);
 
 contextBridge.exposeInMainWorld('api', {
@@ -125,6 +126,15 @@ contextBridge.exposeInMainWorld('api', {
     retryAll: () => invoke('queue:retryAll'),
     remove: (id) => invoke('queue:remove', id),
     clearFinished: () => invoke('queue:clearFinished'),
+  },
+  // Converter e juntar obras do acervo
+  convert: {
+    pickFolder: () => invoke('convert:pickFolder'),
+    run: (spec) => invoke('convert:run', spec),
+    state: () => invoke('convert:state'),
+    cancel: () => invoke('convert:cancel'),
+    dismiss: () => invoke('convert:dismiss'),
+    reveal: (file) => invoke('convert:reveal', file),
   },
   // Fontes do Telegram: arquivos de outros canais e grupos da conta
   tgs: {

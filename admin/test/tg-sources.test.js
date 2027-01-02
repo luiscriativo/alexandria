@@ -520,3 +520,41 @@ test('a regra de escolher a capa mudou: as capas guardadas pela regra antiga sae
   assert.ok(fs.existsSync(await next.cover(ref)), 'e voltam quando o arquivo aparece de novo');
   next.shutdown();
 });
+
+test('Visualizar um .rar, .zip ou .7z da fonte: é uma HQ compactada (não um livro) e o formato de verdade sai do conteúdo', async () => {
+  const { rar4Of, rar5Of, zipOf, fakeJpeg } = require('../../scripts/quality-fixtures');
+  const { detectFormat } = require('../src/main/shared/formats');
+  const archive = require('../src/main/shared/archive');
+  const page = (n) => fakeJpeg(800, 1200, { bytes: 1500 + n });
+  // Um volume de mangá como circula nos canais: "Volume 01.rar", com as páginas em pastas de capítulo
+  const volume = [
+    { name: 'Volume 01/Capitulo 10/01.jpg', data: page(3) },
+    { name: 'Volume 01/Capitulo 2/02.jpg', data: page(2) },
+    { name: 'Volume 01/Capitulo 2/01.jpg', data: page(1) },
+    { name: 'Volume 01/creditos.txt', data: Buffer.from('scan') },
+  ];
+  const s = await setup({ docs: 3 });
+  s.write('c200', [
+    { id: 20, name: 'Volume 01.rar', date: 2000, file: 'v1.rar', body: rar4Of(volume) },
+    { id: 21, name: 'Volume 02.rar', date: 2001, file: 'v2.rar', body: rar5Of(volume) },
+    { id: 22, name: 'Volume 03.zip', date: 2002, file: 'v3.zip', body: zipOf(volume) },
+    { id: 23, name: 'Volume 04.7z', date: 2003 },
+    { id: 24, name: 'Volume 05.cbr', date: 2004, file: 'v5.cbr', body: zipOf(volume) }, // a extensão mente: é um ZIP
+    { id: 25, name: 'Livro.azw', date: 2005 },
+  ]);
+  await s.src.refresh();
+  const info = (id) => s.src.entryInfo(`c200:${id}`);
+  assert.deepEqual([20, 21, 22, 23, 24, 25].map((id) => [info(id).ext, info(id).format]), [['rar', 'cbr'], ['rar', 'cbr'], ['zip', 'cbz'], ['7z', 'cb7'], ['cbr', 'cbr'], ['azw', 'azw3']]);
+
+  // Baixado para a pasta temporária, abre pelo conteúdo: as páginas na ordem de leitura (capítulo 2 antes do 10)
+  for (const [id, real] of [[20, 'cbr'], [21, 'cbr'], [22, 'cbz'], [24, 'cbz']]) {
+    const temp = path.join(s.root, 'visualizar', `${id}.${info(id).format}`);
+    await s.src.fetchTo(`c200:${id}`, temp);
+    assert.equal(detectFormat(temp), real, `arquivo ${id}`);
+    const listing = await archive.listPages(temp, real);
+    assert.deepEqual(listing.pages.map((p) => p.name), ['Volume 01/Capitulo 2/01.jpg', 'Volume 01/Capitulo 2/02.jpg', 'Volume 01/Capitulo 10/01.jpg'], `arquivo ${id}`);
+    const out = await archive.extractPages(temp, path.join(s.root, 'paginas', String(id)), { format: real, pages: listing.pages });
+    assert.deepEqual(out.map((f) => [path.basename(f), fs.readFileSync(f).length]), [['0001.jpg', 1501], ['0002.jpg', 1502], ['0003.jpg', 1503]], `arquivo ${id}`);
+  }
+  s.src.shutdown();
+});

@@ -10,6 +10,7 @@ import { formatBytes, plural } from './shared/format.js';
 import { research, researchWorkButton, reviewStrip, pickImageFile, imageChoice, pickUrl } from './claude-views.js';
 import { coverDialog } from './shared/claude-research.js';
 import { openCheck } from './shared/check-view.js';
+import { convertWorks } from './convert-view.js';
 import { repeatedView } from './shared/repeated-view.js';
 import { measured, verdictOf, qualityPick, qualityReason, qualityShort, qualityLines, qualityNote, pairView } from './shared/version-quality.js';
 import { T, remoteWorks, remoteById, scopeToggle, tgBadge, telegramStrips, sendButton, bringButton, telegramSection, remoteInspector, channelDupPanel, channelDupBadge } from './telegram-views.js';
@@ -347,6 +348,7 @@ export function libraryView() {
         h('span.small.muted', plural(checked.length, 'marcada', 'marcadas'), research.selectionNote()),
         sendButton(checked),
         button('Editar', { size: 'small', iconName: 'edit', disabled: !ok, onClick: () => bulkEditWorks(checked) }),
+        button('Converter ou juntar', { size: 'small', iconName: 'file-zip', disabled: !ok, title: 'Muda o formato do arquivo das obras marcadas, ou junta as marcadas num arquivo só', onClick: () => convertWorks(checked.map((id) => workById(id)).filter(Boolean)) }),
         button('Mover para a lixeira', { size: 'small', kind: 'ghost danger', iconName: 'trash', disabled: !ok, onClick: async () => {
           const yes = await confirmDialog({ title: `Tirar ${plural(checked.length, 'obra', 'obras')} do acervo?`, message: 'As pastas (arquivo, capa e ficha) vão para a lixeira da biblioteca, onde ficam 30 dias antes de serem apagadas.', confirmLabel: 'Mover para a lixeira', danger: true });
           if (!yes) return;
@@ -413,7 +415,8 @@ function filesSection(w, canEdit) {
     h('div.kv-lines',
       h('div.row', icon('folder'), h('span.ellipsis.grow.mono', { title: w.local?.dir }, w.local?.dir || '—')),
       h('div.row', icon('file'), h('span.ellipsis.grow', { title: w.local?.file }, w.local?.file || '—'), h('span.fmt', fmtName(w.format)), h('span.small.faint.mono', formatBytes(w.local?.size || 0)),
-        w.missing ? null : viewButton('work', w.id, '')),
+        w.missing ? null : viewButton('work', w.id, ''),
+        w.missing ? null : button('Converter', { size: 'small', iconName: 'file-zip', disabled: !canEdit, title: 'Muda o formato do arquivo desta obra (para CBZ, CB7, CBT ou PDF)', onClick: () => convertWorks([w]) })),
       (w.local?.alternates || []).map((a) => h('div.col.alt-file', { style: { gap: '4px' } },
         h('div.row', icon('file'), h('span.ellipsis.grow', { title: a.file }, a.file), h('span.fmt', fmtName(a.format)), h('span.small.faint.mono', formatBytes(a.size || 0))),
         h('div.row', { style: { gap: '6px', paddingLeft: '23px' } },

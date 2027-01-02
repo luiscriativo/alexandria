@@ -37,6 +37,9 @@ const tmpDir = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'alexand
 test('formato pelo conteúdo, não pela extensão', () => {
   assert.equal(f.sniff(Buffer.from('%PDF-1.7\n')), 'pdf');
   assert.equal(f.sniff(Buffer.concat([Buffer.alloc(200, 0x20), Buffer.from('%PDF-1.4')])), 'pdf');
+  // Um .zip ou .rar com um PDF guardado dentro tem "%PDF" no primeiro KB, mas é um compactado (um pacote de PDFs)
+  assert.equal(f.sniff(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(40, 1), Buffer.from('livro.pdf%PDF-1.4')])), 'cbz');
+  assert.equal(f.sniff(Buffer.concat([Buffer.from('Rar!\x1a\x07\x00', 'latin1'), Buffer.alloc(40, 1), Buffer.from('livro.pdf%PDF-1.4')])), 'cbr');
   assert.equal(f.sniff(Buffer.from('Rar!\x1a\x07\x00', 'latin1'), 'cbz'), 'cbr');
   assert.equal(f.sniff(Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 4])), 'cb7');
   assert.equal(f.sniff(Buffer.from([0x50, 0x4b, 0x03, 0x04]), 'cbr'), 'cbz');

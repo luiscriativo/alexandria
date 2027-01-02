@@ -25,6 +25,7 @@ const { SecretBox } = require('./secret-box');
 const { LibraryVolume } = require('./library-volume');
 const { LibraryStore } = require('./library-store');
 const { Inbox } = require('./inbox');
+const { ConvertService } = require('./convert-service');
 const { Imaging } = require('./imaging');
 const { Reading } = require('./reading');
 const { ReaderRequests } = require('./requests');
@@ -122,6 +123,10 @@ class ServerCore extends EventEmitter {
     this.inbox.on('state', (s) => this.send('import:state', s));
     this.inbox.on('progress', (p) => this.send('import:progress', p));
     this.inbox.on('draft', (d) => this.send('import:draft', d));
+    // Converter e juntar obras do acervo
+    this.convert = new ConvertService({ library: this.library, store: this.store, inbox: this.inbox, imaging: this.imaging, log: (m) => this.log(m) });
+    this.convert.on('state', (st) => this.send('convert:state', st));
+    this.convert.on('work', (w) => this.send('work:saved', w));
     this.inbox.on('saved', (x) => { this.send('import:saved', { draftId: x.draftId }); this.send('work:saved', x.work); });
     this.registerHandlers();
   }
@@ -298,6 +303,10 @@ class ServerCore extends EventEmitter {
       return { ok: true, ...(await this.picks.fromFiles(files)) };
     });
     this.handle('work:findCover', (id) => this.research.findCover(id));
+    this.handle('convert:run', (spec) => this.convert.run(spec));
+    this.handle('convert:state', () => this.convert.publicState());
+    this.handle('convert:cancel', () => this.convert.cancel());
+    this.handle('convert:dismiss', () => this.convert.dismiss());
     this.handle('work:makePrimary', (id, format) => saved(store.makePrimary(id, format)));
     this.handle('work:removeAlternate', (id, format) => saved(store.removeAlternate(id, format)));
     this.handle('series:setInfo', (name, info) => ({ ok: true, series: store.setSeriesInfo(name, info) }));

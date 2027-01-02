@@ -25,6 +25,7 @@ const { catalogStats } = require('./catalog-view');
 const { distinctPatch } = require('./duplicates');
 const { friendlyError, userError, floodWaitSeconds, rawMessage } = require('./errors');
 const { plural } = require('./format');
+const { FORMATS } = require('./formats');
 
 const PUBLISH_DELAY_MS = 2500;
 const CONFIRM_DELAY_MS = 4000;
@@ -392,6 +393,8 @@ class CatalogStore extends EventEmitter {
         if (extra.promote && w.file) swapPrimary(w, extra.slot);
       } else {
         w.file = file;
+        // O arquivo principal novo é de outro formato (a obra foi convertida): a obra passa a ser desse formato
+        if (extra.format && FORMATS.includes(extra.format)) w.format = extra.format;
         if (extra.pages) w.pages = Math.round(extra.pages);
         if (extra.fingerprint) w.fingerprint = extra.fingerprint;
         if (extra.sourceName) w.sourceName = extra.sourceName;

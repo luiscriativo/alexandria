@@ -30,7 +30,8 @@ let repaintImpl = () => {};
 let typing = null;
 const covers = new Map(); // ref → endereço da capa ('' = a fonte não tem capa para este arquivo)
 let coverWatch = null;
-const COMIC = ['cbz', 'cbr', 'cb7', 'cbt'];
+// HQ compactada: CBZ, CBR, CB7, CBT e os mesmos arquivos com a extensão de origem (.zip, .rar, .7z, .tar)
+const COMIC = ['cbz', 'cbr', 'cb7', 'cbt', 'zip', 'rar', '7z', 'tar'];
 const kindOf = (r) => (COMIC.includes(r.ext) ? 'comic' : 'book');
 /** O nome do arquivo sem a extensão e sem os pontos e sublinhados no lugar dos espaços. */
 const cleanName = (name) => String(name).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -393,7 +394,7 @@ function versionGroups(list) {
 }
 const versionsOf = (r) => versionGroups(T.results).find((g) => g.includes(r)) || [r];
 
-const FORMAT_RANK = ['cbz', 'cbr', 'pdf', 'epub', 'azw3', 'mobi'];
+const FORMAT_RANK = ['cbz', 'zip', 'cbr', 'rar', 'pdf', 'epub', 'azw3', 'mobi'];
 const rankOf = (r) => { const i = FORMAT_RANK.indexOf(r.ext); return i < 0 ? 9 : i; };
 /** A melhor de um grupo de versões (ou null se menos de duas têm medida). Empate: o formato mais direto, depois o arquivo menor. */
 function bestOf(group) {
@@ -528,7 +529,7 @@ const ZOOMS = [['near', 'Perto', 0.13], ['mid', 'Médio', 0.22], ['far', 'Longe'
  */
 async function compareVersions(list) {
   const versions = list.slice(0, 8);
-  const early = versions.some((r) => r.ext === 'cbr' || r.ext === 'pdf');
+  const early = versions.some((r) => r.ext === 'cbr' || r.ext === 'rar' || r.ext === 'pdf');
   const state = { turn: 0, region: 'mid', zoom: 'mid', samples: new Map(), seq: 0 };
   let order = versions; // a ordem dos cartões: a da busca até todas as páginas chegarem; depois, da melhor para a pior
   const grid = h('div.tgs-cmp');
@@ -604,7 +605,7 @@ async function compareVersions(list) {
     // A página de referência vem de uma versão só (de preferência um CBZ, que tem as páginas em
     // ordem certa); das outras vem a da mesma posição, e o cartão avisa quando ela é outra página
     // (capa dupla, créditos de quem escaneou)
-    const first = versions.find((r) => r.ext === 'cbz') || versions[0];
+    const first = versions.find((r) => r.ext === 'cbz' || r.ext === 'zip') || versions[0];
     const s0 = await api.tgs.sample(first.ref, index);
     if (seq !== state.seq || closed) return;
     put(first, s0);

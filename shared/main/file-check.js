@@ -59,7 +59,8 @@ async function checkLocal(file, format) {
     }
     const names = entries.map((e) => String(e.name).replace(/\\/g, '/'));
     if (format === 'epub' && !names.some((n) => /^META-INF\/container\.xml$/i.test(n))) return bad(NO_INDEX);
-    if (format === 'cbz' && !names.some((n) => isImageName(n))) return bad(NO_PAGES);
+    // Sem páginas soltas, mas com compactados dentro (capítulos): o leitor abre as páginas deles
+    if (format === 'cbz' && !names.some((n) => isImageName(n)) && !names.some((n) => archive.isInnerArchive(n))) return bad(NO_PAGES);
     return { ok: true };
   }
   if (format === 'pdf') {
@@ -122,7 +123,8 @@ function checkTail({ format, size, tail }) {
     // O índice diz quantos arquivos há: se a lista para antes, uma entrada do índice está estragada
     if (total !== 0xffff && names.length < total) return { ok: false, reason: DAMAGED_END, damagedEnd: true };
     if (format === 'epub' && !names.some((n) => /^META-INF\/container\.xml$/i.test(n))) return bad(NO_INDEX);
-    if (format === 'cbz' && !names.some((n) => isImageName(n))) return bad(NO_PAGES);
+    // Sem páginas soltas, mas com compactados dentro (capítulos): o leitor abre as páginas deles
+    if (format === 'cbz' && !names.some((n) => isImageName(n)) && !names.some((n) => archive.isInnerArchive(n))) return bad(NO_PAGES);
   }
   return trailingJunk ? { ok: true, trailingJunk: true } : { ok: true };
 }

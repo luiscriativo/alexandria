@@ -39,7 +39,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { readJson, writeJsonAtomic } = require('./shared/store');
 const { userError, friendlyError, floodWaitSeconds, rawMessage } = require('./shared/errors');
-const { isSupportedName, extOf } = require('./shared/formats');
+const { isSupportedName, extOf, EXT_FORMAT } = require('./shared/formats');
 const { normalizeTitle } = require('./shared/requests');
 const { probeRemote, samplePage, coverPage, peeker, PEEK } = require('./shared/remote-probe');
 const { probeImage } = require('./shared/image-probe');
@@ -72,7 +72,7 @@ const QUALITY_MAX = 30000;       // medidas guardadas; passando disso, saem as m
 const QUALITY_TIMEOUT_MS = 90 * 1000;
 const SAMPLES_MAX = 200 * 1024 * 1024; // espaço das páginas de amostra guardadas
 const SAMPLES_KEEP = 140 * 1024 * 1024;
-const EARLY_PAGE = ['cbr', 'pdf']; // formatos em que só as primeiras páginas saem baratas
+const EARLY_PAGE = ['cbr', 'rar', 'pdf']; // formatos em que só as primeiras páginas saem baratas
 const PDF_PROBE_PAGE = 2;          // a página do PDF lida na medida barata (a terceira: pula a capa e o rosto)
 // Alguns PDFs obrigam a ler um terço do arquivo para abrir uma página (um de 40 MB levou 50 s e
 // 200 pedidos por página). Na medida e na capa, que o Admin faz sozinho, passa disto e para: fica
@@ -1176,12 +1176,17 @@ class TelegramSources extends EventEmitter {
     this._changed();
   }
 
-  /** Um arquivo da fonte, para abrir sem importar: { name, ext, size, source }. */
+  /**
+   * Um arquivo da fonte, para abrir sem importar: { name, ext, format, size, source }.
+   * format: o formato que a extensão sugere, como na importação (.rar é uma HQ em RAR, .zip em
+   * ZIP, .7z em 7z); o de verdade só se sabe pelo conteúdo, depois de baixar.
+   */
   entryInfo(ref) {
     const x = this._entry(ref);
     if (!x || x.s.state !== 'ok') throw userError('Este arquivo não está mais na fonte.', 'NOT_FOUND');
     if (x.s.protected) throw userError(`"${x.s.title}" tem o conteúdo protegido: o Telegram não deixa abrir os arquivos dela.`, 'PROTECTED');
-    return { name: x.e.n, ext: extOf(x.e.n), size: x.e.s || 0, source: x.s.title };
+    const ext = extOf(x.e.n);
+    return { name: x.e.n, ext, format: EXT_FORMAT[ext] || ext, size: x.e.s || 0, source: x.s.title };
   }
 
   /**

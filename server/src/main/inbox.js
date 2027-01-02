@@ -25,6 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
 const importer = require('./shared/importer');
+const archive = require('./shared/archive');
 const covers = require('./shared/covers');
 const duplicates = require('./shared/duplicates');
 const wm = require('./shared/work-meta');
@@ -409,6 +410,32 @@ class Inbox extends EventEmitter {
           const d = await importer.analyzeEntry(e, { imaging: this.imaging, saveCover: (input) => covers.prepareImage(input, this.coverDir, this.imaging, { source: 'arquivo' }), signal: ac.signal });
           if (ac.signal.aborted) break;
           d.key = key;
+          // Pacote (um compactado com várias HQs ou livros dentro): cada arquivo de dentro sai para uma
+          // pasta da entrada com o nome do pacote e entra como uma obra; o pacote vai para a lixeira.
+          // Quem quiser uma obra só junta depois, no Acervo (Converter ou juntar).
+          if (d.bundle?.length) {
+            try {
+              this._setProgress({ stage: 'analyzing', done, total: fresh.length, current: `${e.name} · separando ${d.bundle.length === 1 ? 'o arquivo' : `os ${d.bundle.length} arquivos`} de dentro` });
+              const base = safeSegment(e.name.replace(/\.[a-z0-9]{2,5}$/i, ''), 100);
+              let dir = path.join(path.dirname(e.path), base);
+              for (let n = 2; fs.existsSync(dir); n++) dir = path.join(path.dirname(e.path), `${base} (${n})`);
+              const files = await archive.extractFiles(e.path, d.format, d.bundle, dir, { signal: ac.signal });
+              if (!files.length) throw userError('nenhum arquivo saiu de dentro dele', 'EMPTY');
+              // Os arquivos de dentro entram no fim desta mesma busca (acabaram de ser gravados, mas estão inteiros)
+              for (const f of files) {
+                this.complete.add(path.resolve(f.file));
+                const st = this._stat(f.file, false);
+                if (st) fresh.push([this._key(f.file, st.size, st.mtimeMs), { path: f.file, name: path.basename(f.file), size: st.size, folder: false, from: e.name }]);
+              }
+              this.store.trashFromInbox(e.path);
+              done++;
+              continue;
+            } catch (err) {
+              if (isCancel(err) || ac.signal.aborted) break;
+              d.error = `Este arquivo é um pacote, mas não foi possível separar o que há dentro dele: ${friendlyError(err)}`;
+            }
+          }
+          if (e.from) d.notes.unshift(`Veio de dentro do pacote "${e.from}".`);
           // Arquivo consertado na leitura (ZIP com o final estragado): o tamanho mudou, a chave também
           if (d.repaired) { const now = this._stat(e.path, false); if (now) d.key = this._key(e.path, now.size, now.mtimeMs); }
           wm.fitToCatalog(d, this.store.works);

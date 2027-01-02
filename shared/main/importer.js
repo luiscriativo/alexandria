@@ -364,8 +364,15 @@ async function analyzeEntry(entry, { imaging, saveCover, signal, copyFor } = {})
 
       if (formats.COMIC_FORMATS.has(format)) {
         const listing = await archive.listPages(entry.path, format);
-        if (!listing.pages.length) throw Object.assign(new Error('Nenhuma página (imagem) dentro do arquivo.'), { friendly: true });
+        // Pacote: sem páginas soltas, com arquivos de obra dentro (várias HQs, ou uma HQ embrulhada).
+        // A importação do Admin e a entrada do Zima põem cada arquivo de dentro no acervo como uma
+        // obra; onde isso não existe (a estante do leitor), o pacote de HQs abre como uma obra só.
+        draft.bundle = listing.bundle || [];
+        if (!listing.pages.length) throw Object.assign(new Error(archive.noPagesText(listing)), { friendly: true });
         draft.pages = listing.pages.length;
+        draft.parts = listing.parts || 0; // compactados de dentro (capítulos, ou a HQ embrulhada)
+        if (listing.parts === 1) draft.notes.push('A HQ está embrulhada: um arquivo compactado dentro de outro. O leitor abre assim mesmo.');
+        else if (listing.parts > 1) draft.notes.push(`Este arquivo tem ${listing.parts} arquivos compactados dentro (capítulos ou edições): aqui entra como uma obra só, com as páginas em sequência.`);
         if (listing.comicInfo) {
           const xml = await archive.readEntry(entry.path, listing.comicInfo, format).catch(() => null);
           if (xml) { embedded = md.parseComicInfo(xml.toString('utf8')); embedded._source = 'comicinfo'; }

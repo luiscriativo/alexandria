@@ -92,13 +92,15 @@ class UploadQueue extends EventEmitter {
    * Adiciona obras. items: [{ file (arquivo ou pasta), pack (pasta de imagens → CBZ), name
    * (nome no canal), mimeType, size, workId, label }]. Para um arquivo de obra que já existe:
    * slot (o formato, quando vai como outro formato da obra), replace (troca o arquivo que
-   * está nesse lugar; o antigo sai do canal) e pages, fingerprint, sourceName do arquivo novo.
+   * está nesse lugar; o antigo sai do canal) e pages, fingerprint, sourceName do arquivo novo;
+   * format, quando o arquivo principal trocado é de outro formato (obra convertida).
    */
   add(items) {
-    const created = items.map(({ file, pack, name, mimeType, size, workId, label, slot, replace, promote, pages, fingerprint, sourceName }) => ({
+    const created = items.map(({ file, pack, name, mimeType, size, workId, label, slot, replace, promote, pages, fingerprint, sourceName, format }) => ({
       id: crypto.randomUUID(), kind: pack ? 'pack' : 'file', file, name: name || path.basename(file), mimeType: mimeType || 'application/octet-stream',
       size: size ?? (pack ? 0 : sizeOf(file)), label: label || path.basename(file),
-      target: slot || replace ? { workId, slot: slot || 'main', replace: !!replace, promote: !!promote, pages: pages || 0, fingerprint: fingerprint || '', sourceName: sourceName || '' } : { workId },
+      // format: só quando o arquivo novo do lugar principal é de outro formato (a obra foi convertida)
+      target: slot || replace ? { workId, slot: slot || 'main', replace: !!replace, promote: !!promote, pages: pages || 0, fingerprint: fingerprint || '', sourceName: sourceName || '', ...(format ? { format } : {}) } : { workId },
       stage: 'waiting', percent: 0, overall: 0, detail: 'Na fila', speed: 0, eta: 0, error: null, createdAt: Date.now(), updatedAt: Date.now(),
     }));
     this.jobs.push(...created);

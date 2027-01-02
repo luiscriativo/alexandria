@@ -8,12 +8,12 @@ const path = require('path');
 const crypto = require('crypto');
 const { AppCore, applyDevProfile, devArg } = require('./shared/app-core');
 const { windowsIdentity } = require('./shared/win-shortcut');
-const { friendlyError, userError, floodWaitSeconds, formatWait, rawMessage } = require('./shared/errors');
+const { friendlyError, userError, floodWaitSeconds, formatWait, rawMessage, isCancel } = require('./shared/errors');
 const { plural, formatBytes } = require('./shared/format');
 const { serializeCatalog, catalogSizeStatus } = require('./shared/catalog');
 const { catalogStats, categories, tagsOf, publishers, seriesList, sortKey, displayTitle, numberLabel, referencedMessageIds, KIND_LABEL } = require('./shared/catalog-view');
 const { KINDS } = require('./shared/schema');
-const { MIME, FORMAT_LABEL, COMIC_FORMATS } = require('./shared/formats');
+const { MIME, FORMAT_LABEL, COMIC_FORMATS, detectFormat } = require('./shared/formats');
 const zipRepair = require('./shared/zip-repair');
 const archive = require('./shared/archive');
 const { readJson, writeJsonAtomic } = require('./shared/store');
@@ -39,6 +39,7 @@ const dlWire = require('./downloads/wire');
 const { ZimaInbox } = require('./downloads/zima');
 const { RequestsAdmin } = require('./requests-admin');
 const { TelegramSources } = require('./tg-sources');
+const { setupConvert } = require('./convert-jobs');
 const { indexWorks, fileProbe, findOwnedFile, findOwnedSize } = require('./downloads/owned');
 const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
 const { thumbFor } = require('./shared/book-search');
@@ -98,10 +99,19 @@ let queue;
 let imaging;
 let sources; // workId → { path, pack } (de onde veio o arquivo, só neste computador)
 let dl; // Buscar livros e Downloads (downloads/wire.js)
+let conv; // Converter e juntar (convert-jobs.js)
 let requestsAdmin; // Pedidos de quem lê (requests-admin.js)
 let tgSources; // Fontes do Telegram: arquivos de outros canais e grupos da conta (tg-sources.js)
 /** Dados que você corrigiu à mão antes de baixar: caminho do arquivo (minúsculas) → dados da ficha. */
 const importHints = new Map();
+
+/** Os caminhos (em minúsculas) que a importação e a fila de envio ainda usam: o que está neles não pode ser limpo. */
+function pathsInUse() {
+  return new Set([
+    ...(session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : []),
+    ...queue.list().filter((j) => !['done', 'canceled'].includes(j.stage)).map((j) => j.file),
+  ].filter(Boolean).map((p) => path.resolve(p).toLowerCase()));
+}
 
 /** Os dados corrigidos à mão valem na ficha assim que o arquivo é lido, antes de ele seguir para o catálogo. */
 function applyImportHint(d, s) {
@@ -163,10 +173,7 @@ function setupTgSources() {
     pageGray: (image) => imaging.tinyGray(image),
     // A capa tirada de dentro do arquivo é uma página inteira: fica guardada pequena
     shrinkImage: async (image) => (await imaging.toJpeg(image, { maxSide: 480, quality: 0.82 }))?.buffer || null,
-    inUse: () => new Set([
-      ...(session ? [...session.drafts.map((d) => d.path), ...session.todo.map((e) => e.path), ...(session.reading ? [session.reading] : [])] : []),
-      ...queue.list().filter((j) => !['done', 'canceled'].includes(j.stage)).map((j) => j.file),
-    ].filter(Boolean).map((p) => path.resolve(p).toLowerCase())),
+    inUse: pathsInUse,
     onDownloaded: async ({ file, target, meta }) => {
       if (target !== 'desktop') await zima.deliver(file, { id: 'fonte-' + Date.now().toString(36), size: fs.statSync(file).size });
       if (target !== 'zima') {
@@ -757,7 +764,26 @@ async function addToImport(paths, { remember = true } = {}) {
       core.send('import:progress', { ...s.scan, current: e.name });
       s.reading = e.path; // enquanto é lido, o arquivo não está na fila nem na lista: os Downloads precisam saber que ele ainda está aqui
       let d;
-      try { d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal, copyFor: dl?.copyFor }); } finally { s.reading = null; }
+      try {
+        d = await importer.analyzeEntry(e, { imaging, saveCover, signal: s.ac.signal, copyFor: dl?.copyFor });
+        // Pacote (um compactado com várias HQs ou livros dentro): cada arquivo de dentro entra como
+        // uma obra. Quem quiser uma obra só junta depois, no Acervo (Converter ou juntar).
+        if (conv && d.bundle?.length && (e.depth || 0) < 2) {
+          core.send('import:progress', { ...s.scan, current: `${e.name} · separando ${d.bundle.length === 1 ? 'o arquivo' : `os ${d.bundle.length} arquivos`} de dentro` });
+          try {
+            const inner = (await conv.unpack(d, { signal: s.ac.signal })).map((x) => ({ ...x, depth: (e.depth || 0) + 1 }));
+            if (session !== s) return null;
+            s.todo.unshift(...inner);
+            s.scan = { ...s.scan, done: s.scan.done + 1, total: s.scan.total + inner.length };
+            sendState();
+            continue;
+          } catch (err) {
+            if (isCancel(err) || s.ac.signal.aborted) throw err;
+            d.error = `Este arquivo é um pacote, mas não foi possível separar o que há dentro dele: ${friendlyError(err)}`;
+          }
+        }
+        if (e.from) d.notes.unshift(`Veio de dentro do pacote "${e.from}".`);
+      } finally { s.reading = null; }
       if (session !== s) return null;
       applyImportHint(d, s);
       fitToCatalog(d);
@@ -1056,7 +1082,10 @@ function previewSource(kind, id, format) {
   if (kind === 'tgs') {
     const e = tgSources.entryInfo(id);
     const title = e.name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim() || e.name;
-    const w = { id: `fonte-${crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 12)}`, title, kind: COMIC_FORMATS.has(e.ext) ? 'comic' : 'book', authors: [], format: e.ext, pages: 0, file: { messageId: 0, size: e.size, name: e.name } };
+    // e.format é o que a extensão sugere (.rar, .zip e .7z são HQs compactadas, como na importação);
+    // o formato de verdade sai do conteúdo, depois de baixado (openPreviewBook)
+    const format = e.format;
+    const w = { id: `fonte-${crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 12)}`, title, kind: COMIC_FORMATS.has(format) ? 'comic' : 'book', authors: [], format, pages: 0, file: { messageId: 0, size: e.size, name: e.name } };
     return { work: w, title, local: null, tgs: id, size: e.size };
   }
   if (kind === 'draft') {
@@ -1135,6 +1164,10 @@ async function openPreviewBook(kind, id, format) {
     if (!previews.has(previewId(kind, id, format))) { fs.rm(temp, { force: true }, () => {}); return { ok: false, canceled: true }; }
     p.temp = temp;
     work.previewFile = temp;
+    // Nas fontes a extensão engana (um ".cbr" que é ZIP, um EPUB salvo como ".zip"): vale o conteúdo
+    let real = null;
+    try { real = detectFormat(temp); } catch { /* fica o formato da extensão */ }
+    if (real) work.format = real;
   } else if (!src.local && work.format !== 'pdf') {
     if (src.size > 400 * 1024 * 1024) throw userError(`O original não está mais neste computador e o arquivo do canal tem ${formatBytes(src.size)}: grande demais para baixar só para conferir.`, 'TOO_BIG');
     const temp = path.join(previewDir(), 'arquivos', `${key}.${work.format}`);
@@ -1926,6 +1959,16 @@ app.whenReady().then(async () => {
   // As capas achadas esperam a sua escolha, mesmo depois de fechar o Admin: no máximo as de 52 obras, por 30 dias
   picks = new CoverPicks({ dir: () => userDir('capas-escolha'), imaging, exposeFiles: true, keep: review.BATCH_MAX + 2, maxAge: COVERS_KEEP_MS });
   pendingCovers = new PendingCovers({ file: () => userDir('capas-pendentes.json'), picks, getWork: (id) => store.getWork(id), titleOf: displayTitle, ready: () => !!store.catalog, withFile: true }).open();
+  conv = setupConvert({
+    core, userDir, imaging: () => imaging, store: () => store, queue, sources: () => sources, saveSources: () => writeJsonAtomic(userDir('sources.json'), sources),
+    displayTitle, inUse: pathsInUse, electron: { dialog, shell, app },
+    toImport: (paths, hints) => {
+      for (const [file, meta] of hints || []) importHints.set(path.resolve(file).toLowerCase(), meta);
+      addToImport(paths, { remember: false }).catch((err) => logImport(`importar o que foi convertido: ${rawMessage(err)}`));
+    },
+  });
+  conv.register((ch, fn) => core.handle(ch, fn));
+  conv.start();
   fs.rm(previewDir(), { recursive: true, force: true, maxRetries: 3 }, () => {}); // sobras de uma visualização que não fechou direito
   fs.rm(userDir('comparar', 'baixando'), { recursive: true, force: true, maxRetries: 3 }, () => {}); // idem, de um arquivo baixado só para medir
   // A janela escondida que desenha capas e PDFs (imaging.js) continua aberta depois de uma
