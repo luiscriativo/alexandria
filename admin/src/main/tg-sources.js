@@ -159,7 +159,7 @@ class TelegramSources extends EventEmitter {
    * @param {(image: Buffer) => Promise<Buffer|null>} [o.shrinkImage]  reduz a página que vai virar capa (a mesma janela); sem ele, a página fica guardada como veio
    * @param {(image: Buffer) => Promise<Uint8Array|null>} [o.pageGray]  a página em 9 × 8 tons de cinza (imaging.tinyGray), para reconhecer a mesma página em outra versão
    */
-  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedFile = () => null, ownedReset = () => {}, onDownloaded = async () => {}, inUse = () => new Set(), pdfPage = null, imageMetrics = null, shrinkImage = null, pageGray = null, brakeMinMs = BRAKE_MIN_MS, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
+  constructor({ dir, telegram, getFolderId, ownedOf = () => null, ownedBySize = () => null, ownedFile = () => null, ownedReset = () => {}, onDownloaded = async () => {}, fate = () => null, inUse = () => new Set(), pdfPage = null, imageMetrics = null, shrinkImage = null, pageGray = null, brakeMinMs = BRAKE_MIN_MS, pauseMs = 900, keepGoneMs = KEEP_GONE_MS, graceMs = 15 * 60 * 1000, now = Date.now }) {
     super();
     this.dir = path.join(dir, 'tg-fontes');
     this.indexDir = path.join(this.dir, 'indice');
@@ -208,6 +208,7 @@ class TelegramSources extends EventEmitter {
     this.rev = 0;               // muda quando o índice perde uma entrada ou os verificados mudam em bloco
     this.last = null;           // a última busca: { key, hideOwned, seen, list } (a lista já filtrada e em ordem)
     this.onDownloaded = onDownloaded;
+    this.fate = fate; // (download) → onde está agora o que ele trouxe: importação, fila de envio ou acervo
     this.inUse = inUse;
     this.pauseMs = pauseMs;
     this.keepGoneMs = keepGoneMs;
@@ -736,12 +737,21 @@ class TelegramSources extends EventEmitter {
     return {
       ok: true, folderId: this.getFolderId() ?? null, folderTitle: this.folderTitle, sources: this.publicSources(),
       total: this._live().reduce((n, s) => n + (s.count || 0), 0), seen: this.seenCount(), syncing: this.syncing, error: this.error, lastRefresh: this.lastRefresh,
-      downloads: this.downloads.map(({ ac, ...d }) => d),
+      // after: depois de baixado, por onde o arquivo anda (a página Downloads mostra o caminho inteiro)
+      downloads: this.downloads.map((x) => { const { ac, settled, ...d } = x; return d.state === 'done' ? { ...d, after: this._after(x) } : d; }),
       probePause: this._braked() ? this.brakeUntil : null, // o Telegram pediu pausa: até quando as capas e medidas estão paradas
     };
   }
 
   _changed() { this.emit('state', this.state()); }
+
+  /** Por onde anda o que este download trouxe. Chegou ao fim (acervo, nada novo, Zima): não pergunta de novo. */
+  _after(d) {
+    if (d.settled) return d.settled;
+    const f = this.fate(d) || null;
+    if (f && ['done', 'none', 'zima'].includes(f.state)) d.settled = f;
+    return f;
+  }
 
   // ── Pastas e fontes ──────────────────────────────────────────────────────
 
@@ -1249,6 +1259,17 @@ class TelegramSources extends EventEmitter {
     return this.state();
   }
 
+  /** Tira da lista os downloads que já acabaram (prontos, com erro ou cancelados). Os arquivos não são tocados. */
+  dropDownloads(refs) {
+    const out = new Set((refs || []).map(String));
+    this.downloads = this.downloads.filter((d) => !out.has(d.ref) || ['waiting', 'downloading', 'importing'].includes(d.state));
+    this._changed();
+    return this.state();
+  }
+
+  /** A importação, a fila de envio ou o acervo mudaram: quem já baixou pode ter andado. */
+  downloadsMoved() { if (this.downloads.some((d) => d.state === 'done' && !d.settled)) this._changed(); }
+
   clearFinished() {
     this.downloads = this.downloads.filter((d) => ['waiting', 'downloading', 'importing'].includes(d.state));
     this._changed();
@@ -1295,6 +1316,7 @@ class TelegramSources extends EventEmitter {
       fd = null;
       if (d.size && d.done !== d.size) throw userError('O arquivo chegou incompleto. Tente de novo.', 'INCOMPLETE');
       fs.renameSync(part, file);
+      d.file = file;
       d.state = 'importing';
       this._changed();
       await this.onDownloaded({ file, target: d.target, meta: d.meta, entry: { ref: d.ref, name: d.name, source: d.source } });
@@ -1312,6 +1334,7 @@ class TelegramSources extends EventEmitter {
       }
     }
     d.ac = null;
+    d.endedAt = this.now();
     this._changed();
   }
 

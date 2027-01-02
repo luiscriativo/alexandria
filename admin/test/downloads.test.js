@@ -446,6 +446,54 @@ test('fontes do Telegram: nome diferente, mesmo formato e mesmo tamanho byte a b
   assert.equal(findOwnedSize(name, 886312659, indexWorks([])), null);
 });
 
+test('fontes do Telegram: o arquivo que entrou no acervo com este nome e este tamanho é o mesmo arquivo, mesmo pequeno, de título curto ou com a extensão trocada', () => {
+  const { fileProbe, findOwnedFile, findOwnedSize } = require('../src/main/downloads/owned');
+  const idx = indexWorks([
+    // Os dois casos reais: título de uma palavra só (pelo nome não convence) e 2,5 MB (pelo tamanho sozinho também não)
+    { id: 'amigo', kind: 'comic', title: 'Amigo', format: 'pdf', sourceName: 'Amigo.pdf', file: { name: 'Amigo.pdf', size: 2600336 } },
+    // …e um ".cbr" que por dentro é 7z: no acervo o formato é o de verdade (CB7)
+    { id: 'maze', kind: 'comic', title: 'Mazebook', format: 'cb7', sourceName: 'Mazebook.cbr', file: { name: 'Mazebook.cb7', size: 26849677 } },
+    // Um volume que veio como .rar (no acervo, CBR) e o formato extra de uma obra
+    { id: 'vol', kind: 'manga', title: 'Kanojo', format: 'cbr', sourceName: 'Kanojo - Volume 01.rar', file: { size: 61000000 }, alternates: [{ format: 'pdf', size: 900000, sourceName: 'Kanojo.pdf' }] },
+  ]);
+  const has = (n, size) => findOwnedSize(n, size, idx)?.id || null;
+  assert.equal(findOwnedFile(fileProbe('Amigo.pdf'), idx), null, 'só pelo nome, uma palavra não convence');
+  assert.equal(has('Amigo.pdf', 2600336), 'amigo');
+  assert.equal(has('AMIGO.PDF', 2600336), 'amigo', 'maiúsculas não mudam o nome');
+  assert.equal(has('Amigo.pdf', 2600337), null, 'outro tamanho é outro arquivo');
+  assert.equal(has('Amiga.pdf', 2600336), null, 'arquivo pequeno com outro nome: tamanho igual por acaso não vale');
+  assert.equal(has('Mazebook.cbr', 26849677), 'maze', 'o nome com que entrou, mesmo com a extensão que não é a do formato');
+  assert.equal(has('Kanojo - Volume 01.rar', 61000000), 'vol');
+  assert.equal(has('Outro nome do mesmo volume.rar', 61000000), 'vol', '.rar vale por CBR quando o tamanho é igual (de 5 MB para cima)');
+  assert.equal(has('Outro nome.zip', 61000000), null, '.zip é CBZ: outro formato');
+  assert.equal(has('Kanojo.pdf', 900000), 'vol', 'o formato extra, pelo nome com que entrou');
+});
+
+test('fontes do Telegram: HQ do acervo só vale pelo nome igual (série e número) ou pelo mesmo arquivo; título parecido é regra de livro', () => {
+  const { fileProbe, findOwnedFile, isComicName } = require('../src/main/downloads/owned');
+  // Como no acervo de verdade: HQs com o título curto ou genérico, ao lado de livros
+  const idx = indexWorks([
+    { id: 'abril', kind: 'comic', title: 'Editora Abril', format: 'cbr', sourceName: 'O Fantástico Jaspion nº 2 - Editora Abril.cbr', file: { size: 60000000 } },
+    { id: 'patinhas', kind: 'comic', title: 'Tio Patinhas', series: 'Tio Patinhas', number: '600', format: 'cbr', sourceName: 'Tio Patinhas (Abril) 600.cbr', file: { size: 30000000 } },
+    { id: 'fuga', kind: 'book', title: 'A Fuga', authors: ['Anne Cassidy'], format: 'epub', file: { size: 400000 } },
+    { id: 'hobbit', kind: 'book', title: 'O Hobbit', authors: ['J. R. R. Tolkien'], format: 'epub', file: { size: 900000 } },
+  ]);
+  const has = (name) => findOwnedFile(fileProbe(name), idx, { comic: isComicName(name) })?.id || null;
+  // O que antes aparecia como "No acervo" sem ser
+  assert.equal(has('O Pica Pau n° 80 - Editora Abril.CBR'), null, 'o nome da editora não é o título de uma obra');
+  assert.equal(has('Os Jetsons n° 8 - Editora Abril.cbr'), null);
+  assert.equal(has('Tio Patinhas 35 (Culturama).cbr'), null, 'outro número da mesma série é outra obra');
+  assert.equal(has('A Fuga.cbr'), null, 'HQ compactada não é comparada com os livros');
+  assert.equal(has('A Fuga (2019).zip'), null);
+  // O que continua sendo reconhecido
+  assert.equal(has('Tio Patinhas (Abril) 600.cbr'), 'patinhas', 'o mesmo nome (série e número)');
+  assert.equal(has('Tio.Patinhas.600.cbz'), 'patinhas');
+  assert.equal(has('O Fantástico Jaspion nº 2 - Editora Abril.pdf'), 'abril', 'o nome com que a obra entrou, em outro formato');
+  assert.equal(has('J. R. R. Tolkien - O Hobbit.pdf'), 'hobbit', 'livro: título e autor, em qualquer ordem');
+  assert.equal(has('A Fuga - Anne Cassidy.epub'), 'fuga');
+  assert.deepEqual(['a.cbz', 'a.CBR', 'a.rar', 'a.zip', 'a.7z', 'a.pdf', 'a.epub', 'sem extensão'].map(isComicName), [true, true, true, true, true, false, false, false]);
+});
+
 // ── Destino: desktop, Zima ou os dois ────────────────────────────────────
 
 test('Zima: só grava numa biblioteca com a marca, copia sem deixar arquivo pela metade e diz por que não deu', async () => {

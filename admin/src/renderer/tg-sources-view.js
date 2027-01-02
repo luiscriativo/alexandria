@@ -5,6 +5,7 @@ import { h, clear, icon, button, busyButton, toast, banner, emptyState, confirmD
 import { formatBytes, plural } from './shared/format.js';
 import { relativeTime, coverEl, kvTable } from './shared/widgets.js';
 import { S, api, go, fileUrl, FORMAT_NAME } from './state.js';
+import { tgNeedsYou, tgActive } from './tg-downloads.js';
 
 const TARGETS = [['desktop', 'Desktop', 'Entra na importação deste Admin e vai para o canal'], ['zima', 'Zima', 'É copiado para a biblioteca do Zima (o HD de lá)'], ['both', 'Os dois', 'Importa aqui e também copia para o Zima']];
 const FORMATS = [['', 'Todos'], ['cbz', 'CBZ'], ['cbr', 'CBR'], ['pdf', 'PDF'], ['epub', 'EPUB'], ['mobi', 'MOBI'], ['other', 'Outros']];
@@ -120,7 +121,8 @@ function setSeenView(k) {
 
 export function setTgsRepaint(fn) { repaintImpl = fn; }
 /** Quantos downloads das fontes estão em andamento (o número no menu). */
-export const tgsCount = () => (T.st?.downloads || []).filter((d) => ['waiting', 'downloading', 'importing'].includes(d.state)).length;
+/** A capa que a tela das Fontes já buscou para este arquivo (a página Downloads usa a mesma). */
+export const tgCover = (ref) => covers.get(ref) || null;
 
 const target = () => (['desktop', 'zima', 'both'].includes(S.settings?.dlTarget) ? S.settings.dlTarget : 'desktop');
 const zimaReady = () => !!S.settings?.zimaInbox;
@@ -289,21 +291,13 @@ function pauseStrip() {
 function downloadsStrip() {
   const list = T.st?.downloads || [];
   const el = h('div.tgs-downloads');
-  if (!list.length) return el;
-  const active = list.some((d) => ['waiting', 'downloading', 'importing'].includes(d.state));
-  el.append(h('div.panel.pad',
-    h('div.row', { style: { marginBottom: '6px' } }, h('span.count-label', active ? 'baixando das fontes' : 'downloads das fontes'), h('span.spacer'),
-      list.some((d) => ['done', 'error', 'canceled'].includes(d.state)) ? button('Limpar concluídos', { size: 'small', kind: 'ghost', iconName: 'check', onClick: async () => { const st = await api.tgs.clear(); if (st?.ok) { T.st = st; onTgsState(st); } } }) : null,
-      button('Ver a importação', { size: 'small', kind: 'ghost', iconName: 'file-in', onClick: () => go('import') })),
-    h('div.dl-list', list.map((d) => {
-      const pct = d.size ? Math.round((d.done / d.size) * 100) : 0;
-      return h('div.dl-row',
-        h('div.grow.col', { style: { gap: '4px', minWidth: 0 } },
-          h('div.row', { style: { gap: '8px' } }, h('div.ellipsis.grow', { title: d.name }, d.name), h(`span.badge.${d.state === 'error' ? 'err' : d.state === 'done' ? 'ok' : d.state === 'canceled' ? 'outline' : 'signal'}`, DL_STATE[d.state] || d.state)),
-          d.state === 'downloading' ? h('div.progress.signal', h('div', { style: { width: `${pct}%` } })) : null,
-          h('div.small.faint.ellipsis', d.state === 'error' ? d.error : d.state === 'downloading' ? `${pct}% de ${formatBytes(d.size)} · ${d.source}` : `${formatBytes(d.size)} · ${d.source}`)),
-        ['waiting', 'downloading'].includes(d.state) ? button('', { size: 'small', kind: 'ghost', iconName: 'x', title: 'Cancelar', onClick: async () => { const st = await api.tgs.cancel(d.ref); if (st?.ok) { T.st = st; onTgsState(st); } } }) : null);
-    }))));
+  const live = list.filter(tgActive).length;
+  const you = list.filter(tgNeedsYou).length;
+  // O andamento de cada arquivo fica na página Downloads, junto com os outros; aqui, só o resumo e o caminho
+  if (!live && !you) return el;
+  const text = [live ? plural(live, 'arquivo das fontes em andamento', 'arquivos das fontes em andamento') : '', you ? plural(you, 'espera você', 'esperam você') : ''].filter(Boolean).join(' · ');
+  el.append(h('div.panel.pad', h('div.row', { style: { gap: '8px' } }, h('span.count-label', text), h('span.spacer'),
+    button('Ver em Downloads', { size: 'small', kind: 'ghost', iconName: 'download', onClick: () => go('downloads') }))));
   return el;
 }
 
@@ -315,7 +309,7 @@ async function download(items) {
   T.st = r.state;
   for (const it of items) T.checked.delete(it.ref);
   if (!r.queued) toast('info', 'Isso já está na fila de download.');
-  else toast('success', `${plural(r.queued, 'arquivo entrou', 'arquivos entraram')} na fila. ${target() === 'zima' ? 'Vão para a biblioteca do Zima.' : 'Depois de baixar, entram na importação.'}`);
+  else toast('success', `${plural(r.queued, 'arquivo entrou', 'arquivos entraram')} na fila de download. ${target() === 'zima' ? 'Vão para a biblioteca do Zima.' : 'O que não pedir uma escolha sua segue sozinho para o canal.'}`, { action: { label: 'Ver Downloads', run: () => go('downloads') } });
   repaintImpl({ keepTop: true });
   return true;
 }
@@ -544,7 +538,7 @@ function ownText(o) {
   const tip = [`No acervo: "${o.owned.title}"${fmt ? ` (${fmt}${o.owned.size ? `, ${formatBytes(o.owned.size)}` : ''})` : ''}.`,
     a ? `Este arquivo: ${sentence(qualityTip(a))}` : '', b ? `O do acervo: ${sentence(qualityTip(b))}` : '',
     'A comparação é pelas páginas (tamanho em pixels e compressão) e pela quantidade delas. O tamanho em MB não conta.'].filter(Boolean).join('\n');
-  if (o.verdict === 'same-file') return { kind: 'faint', text: 'É o mesmo arquivo do acervo', detail: '', tip: `Mesmo formato e mesmo tamanho, byte a byte, de "${o.owned.title}".` };
+  if (o.verdict === 'same-file') return { kind: 'faint', text: 'É o mesmo arquivo do acervo', detail: '', tip: `O mesmo arquivo, byte a byte, de "${o.owned.title}".` };
   if (o.verdict === 'better') return { kind: 'ok', text: 'Melhor que o do acervo', detail, tip: `${o.reason === 'pages' ? 'A página é equivalente, e este arquivo tem mais páginas.' : 'A página deste arquivo é maior ou menos comprimida.'}\n${tip}` };
   if (o.verdict === 'worse') return { kind: 'faint', text: 'Pior que o do acervo', detail, tip: `${o.reason === 'pages' ? 'A página é equivalente, e o do acervo tem mais páginas.' : 'A página do acervo é maior ou menos comprimida.'}\n${tip}` };
   if (o.verdict === 'same') return { kind: 'faint', text: 'Igual ao do acervo', detail, tip: `Página equivalente e a mesma quantidade de páginas.\n${tip}` };
@@ -803,7 +797,7 @@ const busyOf = (r) => (T.st?.downloads || []).find((d) => d.ref === r.ref && ['w
 /** Já foi baixado nesta sessão (e ainda não foi tirado da lista de downloads). */
 const doneOf = (r) => (T.st?.downloads || []).some((d) => d.ref === r.ref && d.state === 'done');
 /** Por que o arquivo aparece como "No acervo": o nome parecido ou o tamanho idêntico. */
-const ownedWhy = (o) => (o.bySize ? `Mesmo formato e mesmo tamanho, byte a byte, de "${o.title}"` : `Parece ser "${o.title}"`);
+const ownedWhy = (o) => (o.bySize ? `É o mesmo arquivo, byte a byte, de "${o.title}"` : `Parece ser "${o.title}"`);
 /** A etiqueta de um arquivo: baixando, já no acervo ou já baixado. */
 const statusBadge = (r, busy) => (busy ? h('span.badge.signal', DL_STATE[busy.state])
   : r.owned ? h('span.badge.ok', { title: `${ownedWhy(r.owned)}, que já está no acervo` }, icon('check'), 'No acervo')

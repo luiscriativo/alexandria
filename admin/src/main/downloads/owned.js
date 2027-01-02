@@ -3,10 +3,13 @@
 // cortado (o BJ-Share corta em ~30 letras) e a ordem "Autor - Título" ou "Título - Autor".
 // Depois de baixado, a importação confere de novo pelo conteúdo do arquivo.
 // Quem sabe o tamanho exato do arquivo (as fontes do Telegram) confere também por ele: o nome pode
-// ser outro e o arquivo, o mesmo.
+// ser outro e o arquivo, o mesmo. E o arquivo que entrou no acervo com este mesmo nome e este mesmo
+// tamanho é o mesmo arquivo, qualquer que seja o tamanho e o que o nome pareça: é o caso do que foi
+// baixado das próprias fontes ("Amigo.pdf", de título curto demais para convencer só pelo nome).
 'use strict';
 
 const { key, issueKey, parseRelease } = require('./release-title');
+const { EXT_FORMAT } = require('../shared/formats');
 
 const MIN_PREFIX = 12; // o acervo guarda o título sem o subtítulo: só vale a partir deste tamanho
 const MIN_CUT = 22; // título cortado no site (o BJ-Share corta em ~31 letras): só com bastante texto igual
@@ -26,6 +29,8 @@ function indexWorks(works) {
   const exact = new Map(); // título inteiro → obras com esse título, na ordem em que entraram
   const issues = new Map(); // HQs e revistas: "série número", título e nome do arquivo → obra
   const sizes = new Map(); // tamanho em bytes (de SAME_SIZE_MIN para cima) → [{ format, entry }]
+  const named = new Map(); // "nome do arquivo|tamanho em bytes" → obra (o arquivo que entrou no acervo com este nome e este tamanho)
+  const addNamed = (name, size, entry) => { const k = name && size > 0 ? `${String(name).toLowerCase()}|${size}` : ''; if (k && !named.has(k)) named.set(k, entry); };
   const authors = new Set();
   let pos = 0;
   const addSize = (size, format, entry) => {
@@ -50,16 +55,21 @@ function indexWorks(works) {
     };
     const titles = new Set([key(w.title), key(String(w.title).split(/[:–—]| - /)[0]), key(w.originalTitle)]);
     if (w.series && w.title && !key(w.title).startsWith(key(w.series))) titles.add(key(`${w.series} ${w.title}`));
-    for (const k of titles) if (k) add(k, entry);
+    // Título e autor, com tolerância, é regra de livro. HQ, mangá e revista só valem pelo nome
+    // igual (série e número, abaixo) ou pelo mesmo arquivo: no acervo há HQs com o título curto ou
+    // genérico ("Tio Patinhas", "Editora Abril"), e pela semelhança qualquer "Tio Patinhas 35" ou
+    // "Pica-Pau nº 80 - Editora Abril" das fontes aparecia como já no acervo.
+    if (!w.kind || w.kind === 'book') for (const k of titles) if (k) add(k, entry);
     for (const a of w.authors || []) if (key(a)) authors.add(key(a));
     addSize(w.file?.size, w.format, entry);
-    for (const a of w.alternates || []) addSize(a.size, a.format, entry);
+    addNamed(w.sourceName, w.file?.size, entry);
+    for (const a of w.alternates || []) { addSize(a.size, a.format, entry); addNamed(a.sourceName, a.size, entry); }
     if (w.kind && w.kind !== 'book') {
       const names = [w.sourceName, w.file?.name, w.title, w.series && w.number ? `${w.series} ${w.number}` : '', w.series && w.number && w.title && !key(w.title).startsWith(key(w.series)) ? `${w.series} ${w.number} ${w.title}` : ''];
       for (const n of names) { const k = issueKey(n); if (k && k.split(' ').length >= 2 && !issues.has(k)) issues.set(k, entry); }
     }
   }
-  return { byWord, exact, sorted: null, authors, issues, sizes, size: (works || []).length };
+  return { byWord, exact, sorted: null, authors, issues, sizes, named, size: (works || []).length };
 }
 
 /** O texto é um autor do acervo? (para o palpite de quem é o autor no nome do torrent) */
@@ -155,22 +165,31 @@ const fileProbe = (name) => [issueKey(name), ...ownedKeys(parseRelease(name))];
 /**
  * A obra do acervo que um arquivo com este nome parece ser, ou null. Primeiro como HQ ou revista
  * (o nome igual, série e número), depois como livro (título e autor).
+ * comic: o arquivo é uma HQ compactada (CBZ, CBR, .zip, .rar…): não é comparado com os livros
+ * ("A Fuga.cbr" não é o romance "A Fuga").
  * @param {string[]} probe  de fileProbe
  */
-const findOwnedFile = ([issue, ...keys], index) => findOwnedIssueKey(issue, index) || findOwnedKeys(keys, index);
+const findOwnedFile = ([issue, ...keys], index, { comic = false } = {}) => findOwnedIssueKey(issue, index) || (comic ? null : findOwnedKeys(keys, index));
+
+/** O nome é de uma HQ compactada? (pela extensão: CBZ, CBR, CB7, CBT e as de origem .zip, .rar, .7z, .tar) */
+const isComicName = (name) => { const ext = (/\.([a-z0-9]{2,5})$/i.exec(String(name || '')) || [])[1]?.toLowerCase(); return ['cbz', 'cbr', 'cb7', 'cbt'].includes(EXT_FORMAT[ext] || ext); };
 
 /**
- * Nome diferente, arquivo igual: a obra do acervo que tem um arquivo deste formato com exatamente
- * este tamanho em bytes, ou null. Só de 5 MB para cima (SAME_SIZE_MIN).
+ * O mesmo arquivo, pelo tamanho exato em bytes: a obra do acervo cujo arquivo entrou com este
+ * mesmo nome e este mesmo tamanho (qualquer tamanho); ou, com outro nome, a que tem um arquivo
+ * deste formato com exatamente este tamanho (só de 5 MB para cima, SAME_SIZE_MIN). Ou null.
+ * A extensão de origem vale pelo formato que ela é no acervo (.rar é CBR, .zip é CBZ, .7z é CB7).
  * @param {string} name  nome do arquivo (vale a extensão)
  * @param {number} size  tamanho em bytes
  */
 function findOwnedSize(name, size, index) {
+  const same = size > 0 ? index?.named?.get(`${String(name || '').toLowerCase()}|${size}`) : null;
+  if (same) return { id: same.id, title: same.title, formats: same.formats, size: same.size, exact: true };
   const list = size >= SAME_SIZE_MIN ? index?.sizes?.get(size) : null;
   if (!list) return null;
   const ext = (/\.([a-z0-9]{2,5})$/i.exec(String(name || '')) || [])[1]?.toLowerCase();
-  const e = ext && list.find((x) => x.format === ext)?.entry;
+  const e = ext && list.find((x) => x.format === ext || x.format === EXT_FORMAT[ext])?.entry;
   return e ? { id: e.id, title: e.title, formats: e.formats, size: e.size, exact: true } : null;
 }
 
-module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, fileProbe, findOwnedFile, findOwnedSize, knownAuthor, SAME_SIZE_MIN };
+module.exports = { indexWorks, findOwned, findOwnedKeys, ownedKeys, findOwnedIssue, findOwnedIssueKey, fileProbe, findOwnedFile, findOwnedSize, isComicName, knownAuthor, SAME_SIZE_MIN };

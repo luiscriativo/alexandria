@@ -40,7 +40,7 @@ const { ZimaInbox } = require('./downloads/zima');
 const { RequestsAdmin } = require('./requests-admin');
 const { TelegramSources } = require('./tg-sources');
 const { setupConvert } = require('./convert-jobs');
-const { indexWorks, fileProbe, findOwnedFile, findOwnedSize } = require('./downloads/owned');
+const { indexWorks, fileProbe, findOwnedFile, findOwnedSize, isComicName } = require('./downloads/owned');
 const { NOTE_TAG, formatNote, parseNote } = require('./shared/requests');
 const { thumbFor } = require('./shared/book-search');
 
@@ -148,7 +148,7 @@ function setupTgSources() {
   };
   const ownedOf = (name) => {
     idx = idx || indexWorks(works());
-    const has = findOwnedFile(probe(name).split('\n'), idx);
+    const has = findOwnedFile(probe(name).split('\n'), idx, { comic: isComicName(name) });
     return has ? { id: has.id, title: has.title } : null;
   };
   // O nome é outro, mas o arquivo tem o mesmo formato e o mesmo tamanho, byte a byte, de um do acervo
@@ -176,6 +176,7 @@ function setupTgSources() {
     // A capa tirada de dentro do arquivo é uma página inteira: fica guardada pequena
     shrinkImage: async (image) => (await imaging.toJpeg(image, { maxSide: 480, quality: 0.82 }))?.buffer || null,
     inUse: pathsInUse,
+    fate: tgFate,
     onDownloaded: async ({ file, target, meta }) => {
       if (target !== 'desktop') await zima.deliver(file, { id: 'fonte-' + Date.now().toString(36), size: fs.statSync(file).size });
       if (target !== 'zima') {
@@ -223,6 +224,7 @@ function setupTgSources() {
   core.handle('tgs:download', (items, target) => tgSources.download(items, target));
   core.handle('tgs:cancel', (ref) => tgSources.cancel(ref));
   core.handle('tgs:clear', () => tgSources.clearFinished());
+  core.handle('tgs:dropDownloads', (refs) => tgSources.dropDownloads(Array.isArray(refs) ? refs.slice(0, 2000) : []));
   core.on('channel-ready', () => { if (core.settings.get('tgSourceFolder') != null) tgSources.refresh().catch(() => {}); });
   core.on('logged-out', () => tgSources.stop());
   tgSources.startAuto();
@@ -420,7 +422,22 @@ const canonicalMeta = (meta) => wm.canonicalMeta(meta, works());
 let catIndex = null;
 // O índice do acervo para achar obras repetidas, idem (a cada arquivo lido a comparação roda várias vezes)
 let dupIndex = null;
-const findDups = (drafts) => duplicates.findDuplicates(drafts, works(), (dupIndex = dupIndex || duplicates.indexWorks(works())));
+let ownIndex = null; // o índice do "já tenho" (downloads/owned.js), para a importação perguntar quando um arquivo parece uma obra do acervo
+/**
+ * A obra do acervo que este rascunho parece ser, pelo nome do arquivo: o mesmo reconhecimento do
+ * selo "No acervo" das fontes. O que o selo reconhece, a importação não deixa entrar sem perguntar.
+ */
+const likeCache = new WeakMap(); // rascunho → { idx, id }
+function looksLikeWork(d) {
+  if (d.folder || !d.name) return null;
+  ownIndex = ownIndex || indexWorks(works());
+  const had = likeCache.get(d);
+  if (had && had.idx === ownIndex) return had.id;
+  const id = findOwnedFile(fileProbe(d.name), ownIndex, { comic: COMIC_FORMATS.has(d.format) })?.id || null;
+  likeCache.set(d, { idx: ownIndex, id });
+  return id;
+}
+const findDups = (drafts) => duplicates.findDuplicates(drafts, works(), (dupIndex = dupIndex || duplicates.indexWorks(works())), { looksLike: looksLikeWork });
 const fitToCatalog = (d) => wm.fitToCatalog(d, works(), (catIndex = catIndex || wm.catalogIndex(works())));
 const { workFromDraft } = wm;
 
@@ -457,7 +474,59 @@ function planOf(s, dups) {
   return duplicates.autoPlan(s.drafts, dups, { blocked: (d) => (d.sendError ? 'failed' : !d.pack && d.size > limit ? 'big' : null) });
 }
 
+// Pacote separado na importação: arquivo que saiu de dentro → o pacote de onde veio
+const packRoot = new Map();
+const pathKeys = new Map(); // os mesmos caminhos são comparados a cada mudança: a conta é feita uma vez
+const pathKey = (p) => {
+  let k = pathKeys.get(p);
+  if (k == null) { if (pathKeys.size > 60000) pathKeys.clear(); k = path.resolve(String(p)).toLowerCase(); pathKeys.set(p, k); }
+  return k;
+};
+
+/**
+ * Onde está agora o que um download das Fontes do Telegram trouxe. state: 'importing' (reading:
+ * sendo lido ou a caminho da fila; senão espera você, e why diz o quê) | 'pending' (na fila de
+ * envio) | 'attention' (envio com erro ou parado) | 'done' (no acervo) | 'none' (nada novo
+ * entrou) | 'zima' (foi só para o Zima) | 'unknown'.
+ */
+function tgFate(d) {
+  if (d.target === 'zima') return { state: 'zima' };
+  if (!d.file) return { state: 'unknown' };
+  const root = pathKey(d.file);
+  const mine = (p) => { if (!p) return false; const k = pathKey(p); return k === root || packRoot.get(k) === root; };
+  const s = session;
+  const jobs = queue ? queue.list().filter((j) => mine(j.file)) : [];
+  const ids = new Set(jobs.map((j) => j.target?.workId).filter(Boolean));
+  for (const [id, src] of Object.entries(sources || {})) if (mine(src?.path)) ids.add(id);
+  const found = [...ids].map((id) => store?.getWork(id)).filter(Boolean);
+  // A capa: a da obra que entrou no acervo, ou a que a importação tirou do arquivo
+  const out = (state, more = {}) => ({ state, works: found.length, title: found[0] ? displayTitle(found[0]) : '', coverRef: found[0]?.cover || null, ...more });
+  if (s && (s.todo.some((e) => mine(e.path)) || mine(s.reading))) return out('importing', { reading: true });
+  const drafts = s ? s.drafts.filter((x) => mine(x.path)) : [];
+  if (drafts.length) {
+    // Sem o envio direto, tudo espera o botão de enviar; com ele, só o que pede uma decisão
+    if (!canAuto() || s.autoOff) return out('importing', { reading: false, why: drafts.some((x) => x.error) ? 'error' : 'review', drafts: drafts.length, coverFile: drafts[0].cover?.file || null });
+    const { pending } = planOf(s, findDups(s.drafts));
+    const whys = drafts.map((x) => pending.get(x.id)).filter(Boolean);
+    return whys.length ? out('importing', { reading: false, why: whys.includes('ask') ? 'ask' : whys[0], drafts: whys.length, coverFile: drafts[0].cover?.file || null }) : out('importing', { reading: true, coverFile: drafts[0].cover?.file || null });
+  }
+  if (jobs.some((j) => !['done', 'canceled', 'error', 'interrupted'].includes(j.stage))) return out('pending');
+  if (jobs.some((j) => ['error', 'interrupted'].includes(j.stage))) return out('attention');
+  if (!store?.catalog) return out('unknown');
+  return out(found.length ? 'done' : 'none');
+}
+
+// A importação, a fila ou o acervo mudaram: a página Downloads confere por onde andam os arquivos
+// das Fontes (junta as mudanças de um mesmo instante numa conferência só)
+let tgMovedTimer = null;
+function tgMoved() {
+  if (tgMovedTimer) return;
+  tgMovedTimer = setTimeout(() => { tgMovedTimer = null; tgSources?.downloadsMoved(); }, 300);
+  tgMovedTimer.unref?.();
+}
+
 function publicState() {
+  tgMoved(); // todo estado novo da importação passa por aqui (ler, escolher, tirar da lista, enviar)
   if (!session) return null;
   const dups = findDups(session.drafts);
   const { pending } = planOf(session, dups);
@@ -510,7 +579,7 @@ let stateTimer = null;
 let lastScanSent = 0;
 function sendState() {
   if (stateTimer) return;
-  stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); dl?.changed(); }, 250);
+  stateTimer = setTimeout(() => { stateTimer = null; core.send('import:state', publicState()); dl?.changed(); tgMoved(); }, 250);
   stateTimer.unref?.();
   compareCoversSoon();
   measureVersionsSoon();
@@ -777,6 +846,8 @@ async function addToImport(paths, { remember = true } = {}) {
           try {
             const inner = (await conv.unpack(d, { signal: s.ac.signal })).map((x) => ({ ...x, depth: (e.depth || 0) + 1 }));
             if (session !== s) return null;
+            // O que saiu de dentro continua sendo "daquele download" (a página Downloads acompanha pelo pacote)
+            for (const x of inner) packRoot.set(pathKey(x.path), packRoot.get(pathKey(e.path)) || pathKey(e.path));
             s.todo.unshift(...inner);
             s.scan = { ...s.scan, done: s.scan.done + 1, total: s.scan.total + inner.length };
             sendState();
@@ -1897,8 +1968,10 @@ app.whenReady().then(async () => {
   store.on('catalog', () => {
     catIndex = null;
     dupIndex = null;
+    ownIndex = null;
     dl?.catalogChanged();
     tgSources?.catalogChanged();
+    tgMoved();
     if (catTimer) return;
     catTimer = setTimeout(() => { catTimer = null; core.send('catalog', store.catalog); }, 1500);
     catTimer.unref?.();
@@ -1919,7 +1992,7 @@ app.whenReady().then(async () => {
     if (parts.length) core.toast('info', `O catálogo mudou em outro lugar: ${parts.join(' e ')}. As suas alterações continuam e já estão sendo publicadas.`);
   });
   store.on('warnings', (w) => core.toast('warn', `${plural(w.length, 'obra do catálogo do canal foi ignorada', 'obras do catálogo do canal foram ignoradas')} por estar com problema.`));
-  queue.on('job', (j) => { core.send('queue:job', j); if (['done', 'error', 'canceled', 'interrupted', 'waiting'].includes(j.stage)) dl?.changed(); });
+  queue.on('job', (j) => { core.send('queue:job', j); if (['done', 'error', 'canceled', 'interrupted', 'waiting'].includes(j.stage)) { dl?.changed(); tgMoved(); } });
   queue.on('removed', (id) => core.send('queue:removed', id));
   libraryCheck.on('state', (s) => core.send('check:state', s));
   queue.on('reset', (jobs) => core.send('queue:reset', jobs));

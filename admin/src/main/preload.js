@@ -158,6 +158,7 @@ contextBridge.exposeInMainWorld('api', {
     download: (items, target) => invoke('tgs:download', items, target),
     cancel: (ref) => invoke('tgs:cancel', ref),
     clear: () => invoke('tgs:clear'),
+    dropDownloads: (refs) => invoke('tgs:dropDownloads', refs),
   },
   // Pedidos de obras de quem lê (Telegram e Zima)
   requests: {

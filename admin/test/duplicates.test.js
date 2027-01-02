@@ -326,3 +326,46 @@ test('acervo: "são obras diferentes" fica guardado no catálogo e vale depois d
   assert.deepEqual(again.getWork(b.id).distinctFrom, [a.id]);
   assert.deepEqual(repeatedGroups(again.catalog.works), []);
 });
+
+test('parece uma obra do acervo (o reconhecimento do selo "No acervo"): nunca entra sozinho, nem como formato extra; espera a escolha', () => {
+  const { autoPlan } = require('../src/main/duplicates');
+  const { indexWorks, fileProbe, findOwnedFile } = require('../src/main/downloads/owned');
+  // O acervo: um livro em EPUB e uma HQ de edição única em CBZ (sem série nem número)
+  const works = [
+    { id: 'hobbit', kind: 'book', format: 'epub', title: 'O Hobbit', authors: ['J. R. R. Tolkien'], sourceName: 'O Hobbit - Tolkien (Z-Library).epub', fingerprint: 'h1', file: { messageId: 1, size: 900000, name: 'O Hobbit.epub' }, alternates: [] },
+    { id: 'ogiva', kind: 'comic', format: 'cbz', title: 'Ogiva - Bruno Zago e Guilherme Petreca', sourceName: 'Ogiva - Bruno Zago e Guilherme Petreca.cbz', fingerprint: 'o1', file: { messageId: 2, size: 186000000, name: 'Ogiva.cbz' }, alternates: [] },
+  ];
+  const idx = indexWorks(works);
+  const looksLike = (d) => findOwnedFile(fileProbe(d.name), idx, { comic: ['cbz', 'cbr', 'cb7', 'cbt'].includes(d.format) })?.id || null;
+  const drafts = [
+    // O mesmo livro em outro arquivo, com outro nome: as regras exatas não acham (o autor lido do nome é outro texto)
+    draft({ id: 'pdf', name: 'J. R. R. Tolkien - O Hobbit.pdf', format: 'pdf', fingerprint: 'x1' }, { kind: 'book', title: 'J. R. R. Tolkien - O Hobbit', series: '', number: '', authors: [] }),
+    draft({ id: 'epub', name: 'O Hobbit - Tolkien (outra edição).epub', format: 'epub', fingerprint: 'x2' }, { kind: 'book', title: 'O Hobbit - Tolkien', series: '', number: '', authors: [] }),
+    // Um livro que não está no acervo, e uma HQ com nome que só lembra um livro
+    draft({ id: 'novo', name: 'Isaac Asimov - Fundação.epub', format: 'epub', fingerprint: 'x3' }, { kind: 'book', title: 'Fundação', series: '', number: '', authors: ['Isaac Asimov'] }),
+    draft({ id: 'hq', name: 'O Hobbit.cbr', format: 'cbr', fingerprint: 'x4' }, { kind: 'comic', title: 'O Hobbit', series: '', number: '' }),
+  ];
+  // Sem o reconhecimento, todos entrariam como obras novas (o livro viraria duas obras)
+  assert.equal(findDuplicates(drafts, works).size, 0);
+
+  const dups = findDuplicates(drafts, works, null, { looksLike });
+  assert.deepEqual([...dups.keys()].sort(), ['epub', 'pdf']);
+  const pdf = dups.get('pdf');
+  assert.deepEqual([pdf.type, pdf.workId, pdf.loose, pdf.action, pdf.existing.format], ['format', 'hobbit', true, 'ask', 'epub'], 'outro formato: em vez de entrar sozinho como formato extra, pergunta');
+  const epub = dups.get('epub');
+  assert.deepEqual([epub.type, epub.workId, epub.loose, epub.action], ['version', 'hobbit', true, 'ask'], 'mesmo formato: a escolha de qual fica, como qualquer versão');
+  const plan = autoPlan(drafts, dups);
+  assert.deepEqual(plan.ids, ['novo', 'hq'], 'só entra sozinho o que não parece nada do acervo; a HQ não é comparada com o livro');
+  assert.deepEqual([...plan.pending], [['pdf', 'ask'], ['epub', 'ask']]);
+
+  // As escolhas: é a mesma (formato extra, ou fica o novo) ou é outra obra
+  drafts[0].resolution = 'alternate';
+  drafts[1].resolution = 'new';
+  const after = findDuplicates(drafts, works, null, { looksLike });
+  assert.deepEqual([after.get('pdf').action, after.get('epub').action], ['alternate', 'new']);
+  assert.deepEqual(autoPlan(drafts, after).ids, ['pdf', 'epub', 'novo', 'hq']);
+
+  // Quando as regras exatas reconhecem, elas valem (e o formato extra continua entrando sozinho)
+  const exact = findDuplicates([draft({ id: 'e', name: 'Ogiva - Bruno Zago e Guilherme Petreca.pdf', format: 'pdf', fingerprint: 'x5' }, { kind: 'comic', title: 'Ogiva', series: '', number: '' })], works, null, { looksLike: () => { throw new Error('não era para perguntar'); } }).get('e');
+  assert.deepEqual([exact.type, exact.workId, exact.loose, exact.action], ['format', 'ogiva', undefined, 'alternate']);
+});

@@ -47,13 +47,15 @@ async function setup({ docs = 230 } = {}) {
   const delivered = [];
   const used = new Set();
   let folder = 7;
+  const hooks = {};
   const src = new TelegramSources({
+    fate: (d) => hooks.fate?.(d) || null,
     dir: root, telegram: tg, getFolderId: () => folder, pauseMs: 0, graceMs: 0, now: () => now,
     ownedOf: (name) => (/Dom Casmurro/.test(name) ? { id: 'w1', title: 'Dom Casmurro' } : null),
     onDownloaded: async (x) => { delivered.push(x); used.add(path.resolve(x.file).toLowerCase()); }, // a importação passa a usar o arquivo
     inUse: () => used,
   });
-  return { root, conta, tg, src, write, saveSources, chats, delivered, used, tick: (ms) => { now += ms; }, setFolder: (v) => { folder = v; } };
+  return { root, conta, tg, src, write, saveSources, chats, delivered, used, hooks, tick: (ms) => { now += ms; }, setFolder: (v) => { folder = v; } };
 }
 
 const until = async (fn, ms = 6000) => { const end = Date.now() + ms; for (;;) { if (await fn()) return; if (Date.now() > end) throw new Error('não aconteceu a tempo'); await new Promise((r) => setTimeout(r, 20)); } };
@@ -168,6 +170,44 @@ test('fonte fora do ar: some da busca na hora, o índice espera uns dias e depoi
   await t.src.refresh();
   assert.match(t.src.state().error, /não existe mais/);
   assert.equal(t.src.search({}).total, 0);
+});
+
+test('depois de baixar: a lista diz por onde o arquivo anda, até chegar ao acervo, e sai da lista quando você tira', async () => {
+  const s = await setup();
+  await s.src.refresh();
+  const a = s.src.search({ q: 'incriveis' }).results[0];
+  const b = s.src.search({ q: 'dom casmurro' }).results[0];
+  let where = { state: 'importing', reading: false, why: 'ask' };
+  let asked = 0;
+  s.hooks.fate = (d) => { asked++; assert.ok(fs.existsSync(d.file) || where.state === 'done', 'a pergunta vem com o caminho do arquivo baixado'); return where; };
+  s.src.download([{ ref: a.ref }]);
+  await until(() => s.src.state().downloads[0]?.state === 'done');
+  const first = s.src.state().downloads[0];
+  assert.deepEqual([first.after, path.basename(first.file), first.ac, first.settled], [where, path.basename(s.delivered[0].file), undefined, undefined]);
+  assert.ok(first.endedAt > 0);
+
+  // A importação andou: quem escuta recebe o estado novo (só quando há download esperando um fim)
+  const seen = [];
+  s.src.on('state', (st) => seen.push(st.downloads[0]?.after?.state));
+  where = { state: 'pending', works: 1, title: 'Os Incríveis' };
+  s.src.downloadsMoved();
+  assert.deepEqual(seen, ['pending']);
+  where = { state: 'done', works: 1, title: 'Os Incríveis' };
+  s.src.downloadsMoved();
+  assert.deepEqual(s.src.state().downloads[0].after, where);
+
+  // Chegou ao fim: não pergunta de novo, nem avisa a tela à toa
+  const before = asked;
+  where = { state: 'none' };
+  s.src.downloadsMoved();
+  assert.deepEqual([s.src.state().downloads[0].after.state, asked, seen.length], ['done', before, 2]);
+
+  // Tirar da lista: só o que acabou sai; o que ainda baixa fica. Esquecer uma FONTE continua sendo outra coisa
+  s.src.download([{ ref: b.ref }]);
+  assert.deepEqual(s.src.dropDownloads([a.ref, b.ref]).downloads.map((d) => d.ref), [b.ref]);
+  await until(() => s.src.state().downloads[0]?.state === 'done');
+  assert.equal(s.src.dropDownloads([b.ref]).downloads.length, 0);
+  assert.equal(typeof (await s.src.refresh()).total, 'number', 'reler as fontes continua funcionando');
 });
 
 test('baixar: o arquivo chega inteiro, vai para quem pediu com os dados corrigidos, e a pasta de trabalho é limpa', async () => {

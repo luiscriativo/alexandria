@@ -5,6 +5,11 @@
 //  version — a mesma obra no mesmo formato, mas outro arquivo (outro scan, outro tamanho):
 //            o app pergunta qual deixar.
 //  format  — a obra já existe em outro formato: o arquivo vai como opção de download dela.
+//
+// Além dessas regras exatas, quem chama pode dizer que um arquivo PARECE uma obra do acervo
+// (looksLike: o mesmo reconhecimento do selo "No acervo" das fontes de download, por título e
+// autor). Parecer não é certeza: esse nunca entra sozinho, nem como formato extra. Fica esperando
+// a escolha (loose: true) — é a mesma obra, ou é outra.
 'use strict';
 
 const { normalize: slowNormalize, displayTitle, numberLabel } = require('./catalog-view');
@@ -147,9 +152,12 @@ function indexWorks(works) {
  * Devolve Map draftId → { type, workId | draftId, title, slot, existing, resolution, action }.
  * action: 'new' (obra nova), 'skip', 'alternate', 'replace' ou 'ask' (falta você escolher).
  * index: o índice do acervo (indexWorks), para quem chama muitas vezes sem o acervo ter mudado.
+ * looksLike(d): o código da obra do acervo que este rascunho parece ser, ou null (só é perguntado
+ * quando as regras exatas não acham nada). O que vem daí leva loose: true e espera a escolha.
  */
-function findDuplicates(drafts, works, index = null) {
+function findDuplicates(drafts, works, index = null, { looksLike = null } = {}) {
   const out = new Map();
+  let byId = null;
   // Índice de outra lista, ou de antes de entrar/sair uma obra: não serve (ele guarda posições)
   const { printOf, inCatalog } = index && index.works === works && index.size === works.length ? index : indexWorks(works);
   // Rascunhos anteriores: os que vão virar obras novas (base para os seguintes), a mesma cópia
@@ -183,6 +191,15 @@ function findDuplicates(drafts, works, index = null) {
       const i = inFresh.find(d);
       if (i >= 0) match = fromDraft(fresh[i], fresh[i].format === d.format ? 'version' : 'format');
     }
+    // Nada pelas regras exatas: parece alguma obra do acervo? ("é outra obra" já escolhido não pergunta de novo)
+    if (!match && looksLike) {
+      const id = looksLike(d);
+      if (id) {
+        byId = byId || new Map(works.map((x) => [x.id, x]));
+        const like = byId.get(id);
+        if (like) match = { ...classify(d, slotsOf(like)), workId: like.id, title: workLabel(like), coverRef: like.cover || null, addedAt: like.addedAt, loose: true };
+      }
+    }
     if (match?.type === 'format') {
       // Outro rascunho já vai como este mesmo formato da obra: os dois disputam o lugar
       const rival = alternateOf.get(`${match.workId || match.draftId}\u0000${d.format}`);
@@ -191,7 +208,7 @@ function findDuplicates(drafts, works, index = null) {
     if (d.fingerprint && !seenPrint.has(d.fingerprint)) seenPrint.set(d.fingerprint, d);
     if (!match) { addFresh(d); continue; }
     // 'primary' (outro formato de obra do acervo que passa a ser o principal) só vale para obra do acervo
-    const resolution = (d.resolution === 'primary' && !(match.type === 'format' && match.workId) ? null : d.resolution) || DEFAULT[match.type];
+    const resolution = (d.resolution === 'primary' && !(match.type === 'format' && match.workId) ? null : d.resolution) || (match.loose ? null : DEFAULT[match.type]);
     const action = resolution === 'new' ? 'new' : resolution === 'replace' ? 'replace' : resolution === 'alternate' || resolution === 'primary' ? 'alternate' : resolution === 'skip' ? 'skip' : 'ask';
     out.set(d.id, { ...match, resolution, action, promote: resolution === 'primary' });
     if (action === 'alternate') { const key = `${match.workId || match.draftId}\u0000${d.format}`; if (!alternateOf.has(key)) alternateOf.set(key, d); }

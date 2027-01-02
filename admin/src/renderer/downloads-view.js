@@ -1,10 +1,13 @@
-// Downloads: o que o Admin baixou (etiqueta "alexandria" no Transmission) e ainda está no servidor.
+// Downloads: o que o Admin baixou (etiqueta "alexandria" no Transmission) e ainda está no servidor,
+// e o que veio das Fontes do Telegram (tudo o que é baixado passa por aqui, venha de onde vier).
 // Do download até entrar no acervo, e depois o semeio, com a contagem para a sua meta e o
 // "Excluir do servidor". Mesmos quatro grupos e mesmas palavras do Pergamus.
 import { h, clear, icon, button, busyButton, toast, emptyState, modal } from './shared/ui.js';
 import { formatBytes, formatEta, plural } from './shared/format.js';
 import { coverEl } from './shared/widgets.js';
-import { S, api, go } from './state.js';
+import { S, api, go, imageUrl, fileUrl } from './state.js';
+import { tgDownloads, tgStep, tgNeedsYou, tgActive, tgDetail, TG_BADGE } from './tg-downloads.js';
+import { tgCover } from './tg-sources-view.js';
 
 const LIVE = ['downloading', 'downloaded', 'importing', 'uploading'];
 const ON_SERVER = [...LIVE, 'sent'];
@@ -75,9 +78,10 @@ const canRemove = (r) => r.state === 'sent' && (r.seed?.reached || r.seed?.gone)
 
 export function dlCounts() {
   const items = S.downloads || [];
+  const tg = tgDownloads();
   return {
-    active: items.filter((r) => LIVE.includes(r.state)).length,
-    attention: items.filter((r) => zimaFailed(r) || (r.state === 'downloaded' && (r.pathError || r.importError)) || r.state === 'removed' || (LIVE.includes(r.state) && r.error) || (r.state === 'uploading' && r.attention)).length,
+    active: items.filter((r) => LIVE.includes(r.state)).length + tg.filter(tgActive).length,
+    attention: tg.filter(tgNeedsYou).length + items.filter((r) => zimaFailed(r) || (r.state === 'downloaded' && (r.pathError || r.importError)) || r.state === 'removed' || (LIVE.includes(r.state) && r.error) || (r.state === 'uploading' && r.attention)).length,
   };
 }
 
@@ -163,6 +167,29 @@ function itemEl(r) {
       h('div.detail.ellipsis', { title: `${r.name}\n${detailText(r)}\n${r.localPath || r.remotePath || ''}` }, [d.author && !r.workTitle ? d.author : '', siteOf(r), formatBytes(r.size), detailText(r)].filter(Boolean).join(' · ')),
       bar != null ? h(`div.progress${r.state === 'downloading' ? '.signal' : ''}`, h('div', { style: { width: `${bar}%` } })) : null),
     h('div.dl-right', destChips(r), seedEl(r), h('div.row.dl-acts', acts)));
+}
+
+// ── Das Fontes do Telegram ──────────────────────────────────────────────
+
+const setTgs = (st) => { if (st?.ok && S.tgs) { S.tgs.st = st; redrawList?.(); } };
+
+/** Um arquivo baixado de uma fonte do Telegram, na mesma linha dos outros downloads. */
+function tgItemEl(d) {
+  const step = tgStep(d);
+  const [label, color] = TG_BADGE[step];
+  const acts = [];
+  if (step === 'you') acts.push(button('Abrir Importar', { size: 'small', kind: 'primary', iconName: 'arrow-right', onClick: () => go('import') }));
+  if (step === 'upload' || step === 'stuck') acts.push(button('Fila de envio', { size: 'small', iconName: 'cloud-upload', onClick: () => go('queue') }));
+  if (step === 'failed') acts.push(busyButton('Tentar de novo', { size: 'small', kind: 'primary', iconName: 'refresh' }, async () => { const x = await api.tgs.download([{ ref: d.ref, meta: d.meta || undefined }], d.target); if (x?.error) toast('error', x.error); else setTgs(x.state); }));
+  if (step === 'wait' || step === 'down') acts.push(busyButton('Cancelar', { size: 'small', kind: 'ghost danger' }, async () => setTgs(await api.tgs.cancel(d.ref))));
+  else if (d.state !== 'importing') acts.push(button('', { size: 'small', kind: 'ghost', iconName: 'x', title: step === 'you' ? 'Tirar desta lista (a obra continua esperando em Importar)' : 'Tirar desta lista', onClick: async () => setTgs(await api.tgs.dropDownloads([d.ref])) }));
+  return h(`div.job.dl${step === 'down' || step === 'upload' ? '.active' : ''}${['done', 'none', 'zima', 'canceled', 'got'].includes(step) ? '.done' : ''}${step === 'failed' ? '.error' : ''}`, { dataset: { ref: d.ref, state: step } },
+    h('div.dl-cover', coverEl({ kind: 'book', title: d.name }, imageUrl(d.after?.coverRef) || fileUrl(d.after?.coverFile) || tgCover(d.ref), { label: false })),
+    h('div', { style: { minWidth: 0 } },
+      h('div.row', { style: { gap: '8px' } }, h('div.name.ellipsis', { title: d.name }, d.name), h(`span.badge${color ? `.${color}` : '.outline'}`, label)),
+      h('div.detail.ellipsis', { title: `${d.name}\n${tgDetail(d)}` }, [d.source, step === 'down' ? '' : formatBytes(d.size), tgDetail(d)].filter(Boolean).join(' · ')),
+      step === 'down' ? h('div.progress.signal', h('div', { style: { width: `${d.size ? (d.done / d.size) * 100 : 0}%` } })) : null),
+    h('div.dl-right', h('div.dl-dests', h('span.dl-dest', { title: `Veio de "${d.source}", nas Fontes do Telegram` }, icon('send'), 'Telegram')), h('div.row.dl-acts', acts)));
 }
 
 // ── Excluir do servidor ──────────────────────────────────────────────────
@@ -316,7 +343,8 @@ export function downloadsView() {
   const actions = [button('Buscar livros', { size: 'small', iconName: 'search', onClick: () => go('search') }), button('', { size: 'small', kind: 'ghost', iconName: 'settings', title: 'Configurar os downloads', onClick: () => go('settings', { section: 'downloads' }) })];
   const setup = needsSetup();
   redrawList = null;
-  if (setup) return { actions, body: h('div.page', setup) };
+  // As Fontes do Telegram não dependem do Prowlarr nem do Transmission: com download de lá, a página aparece
+  if (setup && !tgDownloads().length) return { actions, body: h('div.page', setup) };
 
   const leadEl = h('p.muted', { style: { margin: '0' } });
   const statusEl = h('div.row', { style: { flexWrap: 'wrap', gap: '10px' } });
@@ -334,12 +362,15 @@ export function downloadsView() {
   };
 
   const draw = () => {
-    const items = (S.downloads || []).filter((r) => r.state !== 'cleared');
-    const you = items.filter(needsYou);
-    const rest = items.filter((r) => !you.includes(r));
+    const tg = tgDownloads().map((d) => ({ ...d, fromTg: true }));
+    const tgRest = tg.filter((d) => !tgNeedsYou(d) && !tgActive(d)).sort((a, b) => (b.endedAt || 0) - (a.endedAt || 0));
+    const own = (S.downloads || []).filter((r) => r.state !== 'cleared');
+    const items = [...own, ...tg];
+    const you = [...own.filter(needsYou), ...tg.filter(tgNeedsYou)];
+    const rest = own.filter((r) => !you.includes(r));
     const ready = rest.filter(canRemove);
     const seeding = rest.filter((r) => r.state === 'sent' && !ready.includes(r)).sort((a, b) => (a.seed?.leftSec || 0) - (b.seed?.leftSec || 0));
-    const groups = { you, active: rest.filter((r) => LIVE.includes(r.state)), seeding, ready };
+    const groups = { you, active: [...tg.filter(tgActive), ...rest.filter((r) => LIVE.includes(r.state))], seeding, ready };
     const st = S.dlStatus || {};
     clear(leadEl, lead(items, groups));
     clear(statusEl,
@@ -353,22 +384,23 @@ export function downloadsView() {
       const shown = folded ? list.slice(0, 3) : list;
       return h('div.col.dl-group', { dataset: { group: key }, style: { gap: '6px' } },
         h('div.row', { style: { gap: '8px' } }, h(`h2.dl-h${cls}`, title), h('span.badge.outline', String(list.length)), h('span.spacer'), extra),
-        h('div.panel', h('div.jobs', { style: { padding: '0 12px' } }, shown.map(itemEl))),
+        h('div.panel', h('div.jobs', { style: { padding: '0 12px' } }, shown.map((r) => (r.fromTg ? tgItemEl(r) : itemEl(r))))),
         folded ? button(`Ver os ${list.length}`, { size: 'small', kind: 'ghost', iconName: 'chevron-down', onClick: () => { open.add(key); draw(); } })
           : fold && list.length > FOLD_AT ? button('Mostrar só os primeiros', { size: 'small', kind: 'ghost', onClick: () => { open.delete(key); draw(); } }) : null);
     };
     clear(listEl,
       st.saveError ? h('div.banner.error', icon('alert'), h('div.grow', h('div.title', 'Não consegui gravar'), h('div.text', `${st.saveError} O acompanhamento continua; libere espaço para não perder o andamento se o app fechar.`))) : null,
       st.online === false && items.length ? h('div.banner.warn', icon('wifi-off'), h('div.grow', h('div.title', 'O Transmission não responde'), h('div.text', `${st.error || ''} Nada é marcado como perdido enquanto ele estiver fora; tento de novo a cada 30 segundos.`))) : null,
-      zimaBanner(items),
+      zimaBanner(own),
       items.length
         ? [
           group('you', 'Precisam de você', groups.you, { cls: '.warn' }),
           group('active', 'Em andamento', groups.active),
           group('seeding', 'Semeando', groups.seeding, { fold: true, extra: h('span.small.faint', 'os mais perto da meta primeiro') }),
           group('ready', 'Já pode excluir', groups.ready, { fold: true, cls: '.ok', extra: groups.ready.length > 1 ? button(`Excluir os ${groups.ready.length} do servidor…`, { size: 'small', kind: 'ghost danger', iconName: 'trash', onClick: () => removeReady(groups.ready) }) : null }),
+          group('tgdone', 'Concluídos das Fontes do Telegram', tgRest, { fold: true, extra: button('Limpar esta lista', { size: 'small', kind: 'ghost', iconName: 'check', title: 'Só a lista: o que entrou no acervo continua lá', onClick: async () => setTgs(await api.tgs.dropDownloads(tgRest.map((d) => d.ref))) }) }),
         ]
-        : emptyState('download', 'Nenhum download ainda', 'Os livros que você mandar baixar aparecem aqui: primeiro baixando, depois na importação e por fim semeando até cumprir a meta do site.', button('Buscar livros', { kind: 'primary', iconName: 'search', onClick: () => go('search') })));
+        : emptyState('download', 'Nenhum download ainda', 'O que você mandar baixar, pela busca de livros ou pelas Fontes do Telegram, aparece aqui: primeiro baixando, depois na importação e na fila de envio. O que vem de torrent fica semeando até cumprir a meta do site.', button('Buscar livros', { kind: 'primary', iconName: 'search', onClick: () => go('search') })));
   };
 
   // Vários downloads mudam na mesma rodada: redesenha uma vez só
@@ -380,6 +412,8 @@ export function downloadsView() {
   };
   redrawList = refresh;
   draw();
+  // Aberta antes das Fontes nesta sessão: pede uma vez o que há de download de lá
+  if (S.tgs && !S.tgs.st) api.tgs.state().then((st) => { if (st?.ok && !S.tgs.st) { S.tgs.st = st; refresh(); } }).catch(() => {});
 
   const page = h('div.page', h('div.row', { style: { gap: '14px', marginBottom: '18px', flexWrap: 'wrap' } }, h('div.grow', leadEl), statusEl), listEl);
   // Com a tela aberta, o andamento vem a cada poucos segundos; fechou, volta ao ritmo normal

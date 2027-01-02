@@ -74,6 +74,7 @@ const GROUPS = [
   { key: 'differ', title: 'Capas diferentes: olhe antes', why: 'podem ser obras diferentes que o acervo confundiu', cls: '.warn' },
   { key: 'keep', title: 'Repetidas: fica o do acervo', why: 'o que já está lá é melhor ou igual pela medida das duas versões (sem medida: é o maior)' },
   { key: 'replace', title: 'Repetidas: fica o novo', why: 'o novo é melhor pela medida das duas versões (sem medida: é o maior), ou o do acervo não abre' },
+  { key: 'like', title: 'Parece repetida: é a mesma obra?', why: 'o nome parece o de uma obra que já está no acervo em outro formato; nada entra sem você dizer', cls: '.warn' },
   { key: 'error', title: 'Não deu para ler', why: 'o arquivo original não é tocado', cls: '.err' },
   { key: 'other', title: 'Esperando', why: '' },
 ];
@@ -101,6 +102,8 @@ const where = (m) => (m.workId ? 'no acervo' : 'na lista');
 function dupBadge(d) {
   const m = d.duplicateOf;
   const tip = `Parece com "${m.title}", que já está ${where(m)}.`;
+  // Parece uma obra do acervo (pelo nome), em outro formato: nada entra sem você dizer se é a mesma
+  if (m.action === 'ask' && m.type === 'format') return h('span.badge.warn', { title: `${tip} Lá está em ${fmtName(m.existing?.format)}; este é ${fmtName(d.format)}. Diga se é a mesma obra ou outra.` }, icon('alert'), 'parece repetida');
   if (m.action === 'ask') return h('span.badge.warn', { title: `${tip} Mesmo formato, outro arquivo: escolha qual deixar.` }, icon('alert'), 'escolher versão');
   if (m.action === 'skip') return h('span.badge.outline', { title: `${tip} É o mesmo arquivo: fica de fora do envio.` }, m.workId ? 'já no acervo' : 'já na lista');
   if (m.promote) return h('span.badge.ok', { title: `${tip} Vira o arquivo principal; o que está lá vira opção de download.` }, icon('check'), 'novo principal');
@@ -132,6 +135,14 @@ function dupPanel(d) {
   }
   // Outro formato
   const separate = small('Cadastrar como obra separada', () => resolve(d.id, 'new'), 'ghost');
+  // Parece uma obra do acervo, pelo nome: espera você dizer se é a mesma (entra nela) ou outra
+  if (m.action === 'ask') {
+    return panel('warn', 'Parece uma obra que já está no acervo', `${t} está no acervo em ${fmtName(ex.format)}${ex.size ? ` (${formatBytes(ex.size)})` : ''}. Este arquivo é ${fmtName(d.format)} (${formatBytes(d.size)}). Se for a mesma obra, ele entra nela como mais um formato, sem criar outra obra. Se não for, vira uma obra separada.`,
+      button('É a mesma: guardar como outro formato', { size: 'small', kind: 'primary', onClick: () => resolve(d.id, 'alternate') }),
+      small('É a mesma: usar este como principal', () => resolve(d.id, 'primary')),
+      small('É outra obra', () => resolve(d.id, 'new'), 'ghost'),
+      small('Não importar', async () => { await apply(api.importer.remove([d.id])); toast('info', `"${d.name}" saiu da lista. O arquivo no computador não foi apagado.`); }, 'ghost'));
+  }
   if (m.promote) {
     return panel('info', `Vai ser o arquivo principal de ${t}`, `O Alexandria passa a abrir este ${fmtName(d.format)} para ler; o ${fmtName(ex.format)} que está no acervo continua como opção de download.`,
       small('Deixar como formato extra', () => resolve(d.id, 'alternate')), separate);
@@ -202,6 +213,36 @@ const downloadToMeasure = (d, first) => (q) => (q.download ? busyButton(`Baixar 
 const sampleSrc = (s) => fileUrl(s.file);
 
 /** Mesmo formato, outro arquivo: mostra os dois lado a lado e pergunta qual deixar. Devolve false se cancelar. */
+/**
+ * Parece uma obra do acervo, em outro formato: as duas lado a lado e as quatro saídas. Nada entra
+ * sem esta escolha (o nome parecer não é certeza de que é a mesma obra).
+ */
+async function chooseFormat(d) {
+  const m = d.duplicateOf;
+  const ex = m.existing || {};
+  const w = asWork(d);
+  const oldWork = (S.catalog?.works || []).find((x) => x.id === m.workId) || null;
+  const v = await modal({
+    title: 'Parece uma obra que já está no acervo', iconName: 'copy', wide: true,
+    body: h('div.col', { style: { gap: '14px' } },
+      h('p.muted', `Pelo nome, este arquivo parece "${m.title}", que já está no acervo em ${fmtName(ex.format)}. Olhe as duas e diga se é a mesma obra. Se for, o arquivo entra nela como mais um formato, sem criar outra obra.`),
+      h('div.dup-compare',
+        versionCard({ label: 'No acervo', w: oldWork || w, coverUrl: imageUrl(m.coverRef), format: ex.format, size: ex.size, pages: ex.pages, name: ex.name, other: null, note: null }),
+        h('div.dup-vs', 'e'),
+        versionCard({ label: 'Novo arquivo', w, coverUrl: fileUrl(d.cover?.file), format: d.format, size: d.size, pages: d.pages, name: d.name, other: null, note: null }))),
+    actions: [
+      { label: 'Não importar', value: 'drop', kind: 'ghost' },
+      { label: 'É outra obra', value: 'new', kind: 'ghost' },
+      { label: `É a mesma: ${fmtName(d.format)} como principal`, value: 'primary' },
+      { label: `É a mesma: guardar o ${fmtName(d.format)}`, value: 'alternate', kind: 'primary', autofocus: true },
+    ],
+  });
+  if (!v) return false;
+  if (v === 'drop') { await apply(api.importer.remove([d.id])); toast('info', `"${d.name}" saiu da lista. O arquivo no computador não foi apagado.`); return true; }
+  await resolve(d.id, v);
+  return true;
+}
+
 async function chooseVersion(d) {
   const m = d.duplicateOf;
   const ex = m.existing || {};
@@ -251,6 +292,8 @@ function shortSig(text) { let a = 0; let b = 0; for (let i = 0; i < text.length;
 
 /** Repetida no mesmo formato, esperando a escolha de qual arquivo fica. */
 const isAsk = (d) => d.duplicateOf?.type === 'version' && d.duplicateOf.action === 'ask';
+/** Parece uma obra do acervo (pelo nome), em outro formato: espera você dizer se é a mesma ou outra. */
+const isLike = (d) => d.duplicateOf?.type === 'format' && d.duplicateOf.action === 'ask';
 /** As capas dos dois arquivos são bem diferentes? (comparadas pelo app em segundo plano; sem resposta ainda: não) */
 const coversDiffer = (d) => !!d.coverMatch?.different;
 /** O arquivo que já está no acervo não abre? (conferido pelo app em segundo plano; sem resposta ainda: não) */
@@ -316,6 +359,7 @@ function askRow(d) {
 /** O grupo de uma obra da lista. */
 function groupOf(d) {
   if (isAsk(d)) return coversDiffer(d) ? 'differ' : suggestionOf(d) === 'keep' ? 'keep' : 'replace';
+  if (isLike(d)) return 'like';
   return d.error ? 'error' : 'other';
 }
 
@@ -375,7 +419,8 @@ function row(d) {
     h('span.chip', KIND_LABEL[d.meta.kind] || '—'),
     h('span.fmt', FORMAT_NAME[d.format] || '?'),
     h('span.small.faint.mono', { style: { width: '64px', textAlign: 'right' } }, formatBytes(d.size)),
-    h('div', { style: { width: '150px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px' } }, statusOf(d),
+    h('div', { style: { width: isLike(d) ? 'auto' : '150px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px' } }, statusOf(d),
+      isLike(d) ? button('Decidir', { size: 'small', kind: 'primary', title: 'Ver as duas lado a lado e dizer se é a mesma obra ou outra', onClick: (e) => { e.stopPropagation(); chooseFormat(d); } }) : null,
       // Com erro não há o que decidir: sai da lista com um clique (o arquivo original não é tocado)
       d.error ? button('', { kind: 'ghost', size: 'small', iconName: 'x', title: 'Tirar da lista (o arquivo original não é tocado)', onClick: (e) => { e.stopPropagation(); apply(api.importer.remove([d.id])); } }) : null));
 }
@@ -467,11 +512,12 @@ async function commit(ids) {
   const list = ids.length ? drafts().filter((d) => ids.includes(d.id)) : drafts();
   let ready = readyOf(list);
   if (!ready.length) { toast('warn', 'Nenhuma obra pronta (as com erro ficam de fora).'); return; }
-  // Repetidas no mesmo formato: pergunta uma a uma qual arquivo deixar
+  // Repetidas esperando escolha: pergunta uma a uma (qual arquivo deixar, ou se é a mesma obra)
   for (const d of ready.filter((x) => x.duplicateOf?.action === 'ask')) {
     S.impSelected = d.id;
     repaint();
-    if (!(await chooseVersion(draftById(d.id) || d))) return;
+    const now = draftById(d.id) || d;
+    if (!(await (isLike(now) ? chooseFormat(now) : chooseVersion(now)))) return;
   }
   ready = readyOf(drafts().filter((d) => ready.some((x) => x.id === d.id)));
   if (!ready.length) return;
@@ -563,6 +609,7 @@ export function importView() {
   const summary = grouped && list.length ? h('div.imp-sums',
     tile(count('differ'), 'com capas diferentes: olhe antes', '.warn'),
     tile(clear, clear === 1 ? 'repetida com sugestão clara' : 'repetidas com sugestão clara', '.warn'),
+    tile(count('like'), count('like') === 1 ? 'parece uma obra que já está no acervo' : 'parecem obras que já estão no acervo', '.warn'),
     tile(count('error'), count('error') === 1 ? 'arquivo que não deu para ler' : 'arquivos que não deu para ler', '.err'),
     tile(count('other'), 'esperando outra coisa'),
     tile(sentN, sentN === 1 ? 'já foi para a fila de envio' : 'já foram para a fila de envio', '.quiet')) : null;

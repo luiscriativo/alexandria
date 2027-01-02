@@ -13,7 +13,7 @@ import { queueView } from './queue-view.js';
 import { searchView, searchInspector, searchPanelOpen, searchPanelKey, setSearchRepaint, onDownloadChange, searchKey } from './search-view.js';
 import { downloadsView, dlCounts } from './downloads-view.js';
 import { requestsView, requestsCount, setRequestsRepaint, onRequestsSummary } from './requests-view.js';
-import { tgSourcesView, tgsCount, setTgsRepaint, onTgsState } from './tg-sources-view.js';
+import { tgSourcesView, setTgsRepaint, onTgsState } from './tg-sources-view.js';
 import { convertDialog, watchConvert } from './convert-view.js';
 import { seriesView, seriesInspector, seriesPanelOpen, seriesPanelKey, setSeriesRepaint, seriesKey } from './series-view.js';
 import { settingsDownloads, secret as secretField, tester as testerRow } from './downloads-settings.js';
@@ -94,7 +94,7 @@ function rail() {
     h('span.rail-sep'),
     item('search', 'Buscar livros, revistas e HQs (Amigos Share, BJ-Share, CapybaraBR)', 'search'),
     item('downloads', 'Downloads', 'download', dl.active || dl.attention, !dl.active && dl.attention),
-    item('tgsources', 'Fontes do Telegram (canais e grupos da sua pasta)', 'send', tgsCount()),
+    item('tgsources', 'Fontes do Telegram (canais e grupos da sua pasta)', 'send'),
     item('requests', 'Pedidos de quem lê', 'inbox', requestsCount()),
     h('span.spacer'),
     h('button.r', { title: `${label}${st.revision ? ` · revisão ${st.revision}` : ''}`, onclick: () => go('diagnostics') }, h(`span.led.${led}`)),
@@ -1075,7 +1075,16 @@ async function boot() {
   api.on('dl:show', () => go('downloads'));
   api.on('requests:show', () => go('requests'));
   watchConvert();
-  api.on('tgs:state', (st) => { const n = tgsCount(); onTgsState(st); if (n !== tgsCount()) refreshRail(); });
+  // Os downloads das Fontes aparecem na página Downloads: o contador do menu e a lista de lá acompanham
+  api.on('tgs:state', (st) => {
+    const sig = () => { const c = dlCounts(); return `${c.active}|${c.attention}`; };
+    const before = sig();
+    const had = (S.tgs?.st?.downloads || []).length;
+    onTgsState(st);
+    if (before !== sig()) refreshRail();
+    if (S.view.name !== 'downloads') return;
+    if (current?.refreshDownloads) current.refreshDownloads(); else if (!had && (st?.downloads || []).length) renderContent();
+  });
   api.on('requests:summary', (s) => { onRequestsSummary(s); refreshRail(); });
   api.requests.list({}).then((st) => { if (st?.ok) { Object.assign(S.requests, { enabled: st.enabled, summary: st.summary }); refreshRail(); } });
   api.on('dl:zima', (z) => { S.dlZima = z; if (S.view.name === 'downloads') current?.refreshDownloads?.(); else if (S.view.name === 'search') renderContent({ keepTop: true }); });
