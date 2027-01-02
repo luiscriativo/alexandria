@@ -1,4 +1,50 @@
-# ✨ Alexandria 0.12.0 — Favoritar séries e pela capa, filtros em Séries, e o app reconecta sozinho
+# ✨ Alexandria 0.13.0 — Converter e juntar obras, nada repetido entra sem você decidir, e as Fontes do Telegram mostram a qualidade antes de baixar
+
+### 🔁 Converter e juntar (Admin e Gerenciar do Zima)
+- **Converta o arquivo de uma obra** para CBZ, CB7, CBT ou PDF. No Acervo, marque a obra e use "Converter ou juntar" (ou "Converter", na ficha). Você escolhe o que fazer com o resultado: trocar o arquivo da obra, guardar como mais um formato da mesma obra ou salvar numa pasta.
+- **Junte duas ou mais obras num arquivo só**, na ordem que você escolher. O resultado vira uma obra nova; as originais ficam como estão.
+- **As imagens passam como estão**, sem perder qualidade. Só o PDF que não é uma imagem por página precisa ser desenhado de novo: demora mais e o arquivo pode crescer. A janela avisa quando isso acontece.
+- Ao trocar o arquivo, o antigo só sai do canal depois que o novo chegou (no Zima, vai para a lixeira).
+- Livro de texto (EPUB, MOBI) não é convertido, e não dá para gravar CBR: o formato RAR é fechado.
+- A conversão é feita no Acervo, depois de importar. No Alexandria e no Android ela ainda não existe.
+
+### 📦 Pacotes e compactados
+- **Um compactado com várias HQs, PDFs ou livros dentro entra como uma obra para cada arquivo** (Admin e entrada do Zima). Se quiser uma obra só, junte depois no Acervo.
+- **Arquivos .rar, .zip e .7z abrem como HQ** no Visualizar das Fontes do Telegram. Antes aparecia "File type not supported".
+- **Compactado dentro de compactado abre em sequência**, como o volume de mangá que traz um compactado por capítulo. Vale no Admin, no Alexandria, no Ler do servidor e no Android.
+- No nome do arquivo de mangá, "Cap. 12", "Capítulo 12" e "c012" viram o número da edição.
+
+### 🧹 Nada repetido no acervo sem você decidir (Admin)
+- **O que parece uma obra que você já tem pergunta antes de entrar.** Na Importar, o grupo "Parece repetida: é a mesma obra?" mostra as duas lado a lado e você escolhe: guardar como outro formato da mesma obra, usar como principal, dizer que é outra obra ou não importar. Antes, esse arquivo virava uma obra duplicada sem pergunta.
+- **Repetida no mesmo formato: as duas versões são medidas** (Admin e Zima) e a sugestão de qual fica segue a medida. Na HQ, pelo detalhe das páginas e pela compressão, com o mesmo trecho das duas lado a lado. No livro, pela quantidade de texto, parágrafos quebrados e sumário. Sem medida, continua valendo o arquivo maior.
+- **O selo "No acervo" das Fontes ficou mais rígido para HQ, mangá e revista**: só vale pelo nome igual (série e número) ou pelo mesmo arquivo. Ele marcava como "No acervo" edições que você não tem, por parecerem com o título de outra.
+- O selo também reconhece o arquivo que você acabou de enviar, mesmo quando a ficha ganhou outro título.
+- No Gerenciar do Zima, o "parece repetida" ainda não existe: a entrada de lá continua com as regras exatas.
+
+### ✈️ Fontes do Telegram (Admin)
+- **Qualidade antes de baixar.** Cópias iguais do mesmo arquivo aparecem juntas, e cada cartão mostra páginas, tamanho e compressão sem baixar o arquivo. "Comparar qualidade" e "Ver uma página" baixam só uma página para você julgar.
+- **No que já está no acervo, o cartão diz se vale a troca**: "Melhor que o do acervo", "Igual ao do acervo", "Pior que o do acervo" ou "É o mesmo arquivo do acervo".
+- **Visualizar sem importar**: abre o arquivo numa janela de leitura e apaga a cópia ao fechar.
+- **Cada cartão diz o que está acontecendo com a capa**: buscando, em pausa a pedido do Telegram, sem capa ou "não veio agora".
+- **Marcar "Já verifiquei" desiste da capa e da medida** que ainda esperavam na fila. Em Verificados, a lista vem do último marcado para trás.
+- A capa certa aparece quando o canal posta um álbum de capas antes dos arquivos.
+- Quando o Telegram pede uma pausa, as capas e as medidas param e a tela avisa até quando.
+
+### ⬇️ Downloads (Admin)
+- **Os arquivos baixados das Fontes do Telegram aparecem na página Downloads**, junto com os outros, com a etapa de cada um: na fila, baixando, entrando na importação, enviando ao canal e no acervo. O que pede uma escolha sua fica em "Precisam de você", com o botão "Abrir Importar".
+- Nas Fontes, a lista de downloads virou uma linha de resumo com o atalho "Ver em Downloads". Cancelar um download das Fontes agora é na página Downloads.
+- **"Excluir" funciona quando o mesmo livro veio de dois sites.** Antes o Admin mandava resolver no Transmission. Agora sai só o torrent, e os arquivos saem do servidor quando você excluir o último que os usa.
+
+### 🔧 Acertos (Admin)
+- Clicar numa obra abre de novo a ficha lateral que estava oculta, e o botão da ficha não fica mais morto sem obra escolhida.
+
+### 📚 Alexandria e Android
+- Abrem os compactados que trazem outros compactados dentro. No resto, acompanham a versão dos outros apps.
+
+### 🗂️ Servidor
+- O Gerenciar recebe "Converter ou juntar", o pacote que entra separado e a medida das duas versões de uma obra repetida.
+
+## Na 0.12.0 — Favoritar séries e pela capa, filtros em Séries, e o app reconecta sozinho
 
 ### ❤️ Favoritos (Alexandria, Android e Ler do servidor)
 - **Favorite uma série inteira.** Na página da série, use "Favoritar série". Ela fica em Minha estante › Favoritos, junto das obras: as séries primeiro, as obras depois.
